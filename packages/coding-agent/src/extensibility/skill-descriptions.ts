@@ -42,6 +42,17 @@ const VALIDATION_REVISION = 2;
 const STORE_CLOSE_GRACE_MS = 4_000;
 const inFlight = new Map<string, Promise<void>>();
 const compressionSlots = new Semaphore(4);
+const SKILL_BATCH_SIZE = 25;
+const PREFERRED_SKILL_FALLBACK_PATTERNS = [
+	/gemini-4-hydrogen/i,
+	/gemini-4-neon/i,
+	/claude-sonnet/i,
+	/gpt-.*-sol/i,
+] as const;
+
+function isDisallowedSkillCompressionModel(model: Pick<Model<Api>, "id">): boolean {
+	return /gemini.*flash/i.test(model.id);
+}
 
 /** Background compression through a fast model; the model key scopes cached unusable answers. */
 export interface SkillDescriptionCompressor {
@@ -49,6 +60,8 @@ export interface SkillDescriptionCompressor {
 	modelKey(): string | undefined;
 	/** @throws on transport failures, missing models or credentials, and non-`stop` completions. */
 	compress(name: string, description: string, request: string): Promise<string>;
+	/** Optional single-call batch compression returning `name -> hint` for a chunk of skills. */
+	compressBatch?(requests: readonly { name: string; description: string }[]): Promise<Map<string, string>>;
 }
 
 /** A completed request exhausted its output budget, rather than failing in transit. */
@@ -102,15 +115,79 @@ export function createSkillDescriptionCompressor(
 				if (provider && id) {
 					const scoped = registry.getAvailableForProviders(new Set([provider]));
 					const exact = resolveProviderModelReference(provider, id, scoped);
-					if (exact) return exact;
+					if (exact && !isDisallowedSkillCompressionModel(exact)) return exact;
 				}
 			}
 			available = registry.getAvailable();
 		}
-		return (
+		// Never use Gemini Flash for background routing-hint compression.
+		available = available.filter(model => !isDisallowedSkillCompressionModel(model));
+		const roleMatch =
 			resolveRoleChain("smol", settings, available)[0]?.model ??
-			resolveRoleSelection(["tiny"], settings, available)?.model
-		);
+			resolveRoleSelection(["tiny"], settings, available)?.model;
+		if (roleMatch) return roleMatch;
+		for (const pattern of PREFERRED_SKILL_FALLBACK_PATTERNS) {
+			const fallback = available.find(model => pattern.test(model.id));
+			if (fallback) return fallback;
+		}
+		return undefined;
+	};
+	const runOneShot = async (request: string, maxTokens: number): Promise<string> => {
+		const model = select();
+		if (!model) throw new Error("No smol or tiny model available");
+		const apiKey = await registry.getApiKey(model, options.sessionId);
+		if (!apiKey) throw new Error(`No credential for ${model.provider}/${model.id}`);
+		const gate = options.getCostGate?.();
+		gate?.admit();
+		// A refusal inside a provider's retry loop aborts the request, so no retry
+		// layer (`fetchWithRetry`, SDK clients) treats it as a transient network error.
+		const refused = new AbortController();
+		const refuseAttempt = (): void => {
+			const refusal = gate?.check();
+			if (!refusal) return;
+			const error = new CostCapError(refusal);
+			refused.abort(error);
+			throw error;
+		};
+		const journal = journalCompletion(options.usageLedger, { purpose: options.purpose ?? "skill-description" });
+		let response: AssistantMessage;
+		try {
+			response = await instrumentedCompleteSimple(
+				model,
+				{
+					messages: [{ role: "user", content: request, timestamp: Date.now() }],
+				},
+				{
+					apiKey: registry.resolver(model, options.sessionId),
+					sessionId: options.sessionId,
+					maxTokens,
+					disableReasoning: true,
+					temperature: 0,
+					signal: AbortSignal.any([AbortSignal.timeout(45_000), refused.signal]),
+					beforeDispatch: gate ? refuseAttempt : undefined,
+					fetch: gate ? transportFetch(model, undefined, refuseAttempt) : undefined,
+					onAttempt: message => {
+						gate?.record(message.usage.cost.total);
+						journal?.(message, request);
+					},
+				},
+				{ telemetry: options.getTelemetry?.(), oneshotKind: options.oneshotKind ?? "skill_description" },
+			);
+		} catch (error) {
+			if (refused.signal.aborted) throw refused.signal.reason;
+			throw error;
+		}
+		if (refused.signal.aborted) throw refused.signal.reason;
+		if (response.stopReason === "length") {
+			throw new SkillDescriptionLengthError("Model stopped: length");
+		}
+		if (response.stopReason !== "stop") {
+			throw new Error(`Model stopped: ${response.stopReason} ${response.errorMessage ?? ""}`);
+		}
+		return response.content
+			.filter(block => block.type === "text")
+			.map(block => block.text)
+			.join("");
 	};
 	return {
 		modelKey() {
@@ -118,63 +195,41 @@ export function createSkillDescriptionCompressor(
 			return model ? `${model.provider}/${model.id}` : undefined;
 		},
 		async compress(_name, _description, request) {
-			const model = select();
-			if (!model) throw new Error("No smol or tiny model available");
-			const apiKey = await registry.getApiKey(model, options.sessionId);
-			if (!apiKey) throw new Error(`No credential for ${model.provider}/${model.id}`);
-			const gate = options.getCostGate?.();
-			gate?.admit();
-			// A refusal inside a provider's retry loop aborts the request, so no retry
-			// layer (`fetchWithRetry`, SDK clients) treats it as a transient network error.
-			const refused = new AbortController();
-			const refuseAttempt = (): void => {
-				const refusal = gate?.check();
-				if (!refusal) return;
-				const error = new CostCapError(refusal);
-				refused.abort(error);
-				throw error;
-			};
-			const journal = journalCompletion(options.usageLedger, { purpose: options.purpose ?? "skill-description" });
-			let response: AssistantMessage;
-			try {
-				response = await instrumentedCompleteSimple(
-					model,
-					{
-						messages: [{ role: "user", content: request, timestamp: Date.now() }],
-					},
-					{
-						apiKey: registry.resolver(model, options.sessionId),
-						sessionId: options.sessionId,
-						maxTokens: 1024,
-						disableReasoning: true,
-						temperature: 0,
-						signal: AbortSignal.any([AbortSignal.timeout(30_000), refused.signal]),
-						beforeDispatch: gate ? refuseAttempt : undefined,
-						fetch: gate ? transportFetch(model, undefined, refuseAttempt) : undefined,
-						onAttempt: message => {
-							gate?.record(message.usage.cost.total);
-							journal?.(message, request);
-						},
-					},
-					{ telemetry: options.getTelemetry?.(), oneshotKind: options.oneshotKind ?? "skill_description" },
-				);
-			} catch (error) {
-				if (refused.signal.aborted) throw refused.signal.reason;
-				throw error;
-			}
-			if (refused.signal.aborted) throw refused.signal.reason;
-			if (response.stopReason === "length") {
-				throw new SkillDescriptionLengthError("Model stopped: length");
-			}
-			if (response.stopReason !== "stop") {
-				throw new Error(`Model stopped: ${response.stopReason} ${response.errorMessage ?? ""}`);
-			}
-			return response.content
-				.filter(block => block.type === "text")
-				.map(block => block.text)
-				.join("");
+			return runOneShot(request, 1024);
+		},
+		async compressBatch(requests) {
+			const list = requests
+				.map(item => `- ${JSON.stringify(item.name)}: ${item.description.replace(/\s+/g, " ").trim()}`)
+				.join("\n");
+			const batchPrompt = [
+				"Compress each skill description below into ONE routing hint of at most 12 words: WHEN to use; WHEN NOT only if it prevents confusion.",
+				"Retain recognizable trigger words. Do not restate the skill name or market it.",
+				'Return ONLY a JSON object mapping each exact skill name to its single-line hint string (no markdown fences, no commentary).',
+				"",
+				list,
+			].join("\n");
+			const raw = await runOneShot(batchPrompt, Math.min(4096, Math.max(1024, requests.length * 96)));
+			return parseBatchCompressionJson(raw);
 		},
 	};
+}
+
+function parseBatchCompressionJson(raw: string): Map<string, string> {
+	const cleaned = raw
+		.trim()
+		.replace(/^```(?:json)?\s*/i, "")
+		.replace(/\s*```$/, "")
+		.trim();
+	const start = cleaned.indexOf("{");
+	const end = cleaned.lastIndexOf("}");
+	if (start === -1 || end <= start) return new Map();
+	const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return new Map();
+	const out = new Map<string, string>();
+	for (const [key, value] of Object.entries(parsed)) {
+		if (typeof value === "string") out.set(key, value);
+	}
+	return out;
 }
 
 function keyFor(skill: Pick<Skill, "name" | "description">): string {
@@ -526,9 +581,27 @@ export class RoutingHintCatalog {
 		// synchronous prompt rendering has finished.
 		const lock = this.#lock;
 		let batchModel: Promise<string | undefined> | undefined;
+		const queued: RoutingHintRequest[] = [];
 		for (const [key, request] of misses) {
 			const job = `${store.path}:${key}`;
 			if (inFlight.has(job)) continue;
+			queued.push(request);
+		}
+		if (queued.length === 0) return;
+
+		if (queued.length > 1 && compressor.compressBatch) {
+			batchModel = Promise.resolve().then(() => compressor.modelKey());
+			const batchPending = compressHintBatches(store, compressor, batchModel, queued, lock).finally(() => {
+				for (const request of queued) inFlight.delete(`${store.path}:${request.key}`);
+			});
+			for (const request of queued) {
+				inFlight.set(`${store.path}:${request.key}`, batchPending);
+			}
+			return;
+		}
+
+		for (const request of queued) {
+			const job = `${store.path}:${request.key}`;
 			batchModel ??= Promise.resolve().then(() => compressor.modelKey());
 			const pending = compressHint(store, compressor, batchModel, request, lock && (() => lock(job))).finally(() =>
 				inFlight.delete(job),
@@ -590,6 +663,67 @@ export class SkillDescriptionCatalog {
 	/** Await background writes already scheduled by this catalog (for shutdown or tests). */
 	waitForPending(): Promise<void> {
 		return this.#hints.waitForPending();
+	}
+}
+
+/**
+ * Compresses a set of uncached routing hints sequentially in single-threaded batches
+ * (up to {@link SKILL_BATCH_SIZE} skills per LLM call) so opening a repo with dozens of skills
+ * uses 1–2 sequential requests on 1 thread instead of 40+ parallel requests.
+ */
+async function compressHintBatches(
+	store: SkillDescriptionStore,
+	compressor: SkillDescriptionCompressor,
+	batchModel: Promise<string | undefined>,
+	requests: readonly RoutingHintRequest[],
+	lock: RoutingHintLock | undefined,
+): Promise<void> {
+	const batchFn = compressor.compressBatch;
+	if (!batchFn) return;
+	const candidate = await batchModel;
+	if (candidate === undefined || store.isClosing) return;
+	const eligible = requests.filter(
+		req => store.get(req.key) === undefined && store.get(unusableKey(req.key, candidate)) === undefined,
+	);
+	if (eligible.length === 0) return;
+
+	for (let offset = 0; offset < eligible.length; offset += SKILL_BATCH_SIZE) {
+		if (store.isClosing) return;
+		const chunk = eligible.slice(offset, offset + SKILL_BATCH_SIZE);
+		const activity = chunk.find(req => req.activity !== undefined)?.activity;
+		const settle = activity !== undefined ? trackStep(activity) : undefined;
+		let failure: string | undefined;
+		await compressionSlots.acquire();
+		let unlock: (() => void) | undefined;
+		try {
+			if (store.isClosing) return;
+			unlock = await lock?.(`${store.path}:batch:${offset}`);
+			if (store.isClosing) return;
+			const model = compressor.modelKey();
+			if (model === undefined) return;
+			const pending = chunk.filter(
+				req => store.get(req.key) === undefined && store.get(unusableKey(req.key, model)) === undefined,
+			);
+			if (pending.length === 0) continue;
+			const answers = await batchFn(pending.map(req => ({ name: req.name, description: req.description })));
+			if (store.isClosed) return;
+			for (const req of pending) {
+				const raw = answers.get(req.name);
+				const valid = raw !== undefined ? validCompression(raw) : null;
+				if (valid !== null) {
+					store.put(req.key, valid);
+				} else {
+					store.put(unusableKey(req.key, model), req.placeholder);
+				}
+			}
+		} catch (error) {
+			failure = toError(error).message;
+			logger.warn("Batched routing hint compression failed", { count: chunk.length, error: String(error) });
+		} finally {
+			unlock?.();
+			compressionSlots.release();
+			settle?.(failure);
+		}
 	}
 }
 

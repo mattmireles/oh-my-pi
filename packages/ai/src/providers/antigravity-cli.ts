@@ -102,7 +102,8 @@ async function runStep(
 	try {
 		await host.step(model, context, stepOptions, writer);
 	} finally {
-		if (host.hasPendingTurn || options.sessionId) {
+		const keepAlive = host.hasPendingTurn || (Boolean(options.sessionId) && (context.tools?.length ?? 0) > 0);
+		if (keepAlive) {
 			retireWhenIdle(implicitKey, entry);
 		} else {
 			implicitSessions.delete(implicitKey);
