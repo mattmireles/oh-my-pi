@@ -292,10 +292,15 @@ class RemoteCredentials implements CredentialsApi {
 class RemoteKeys implements KeysApi {
 	readonly #remote: AuthRemote;
 	readonly #availability: RemoteAuthAvailability;
+	#oauthOnly: boolean | undefined;
 
 	constructor(remote: AuthRemote, availability: RemoteAuthAvailability) {
 		this.#remote = remote;
 		this.#availability = availability;
+	}
+
+	get oauthOnly(): boolean {
+		return (this.#oauthOnly ??= this.#remote.callSync("keys.oauthOnly"));
 	}
 
 	/** Drop the cached auth availability; the next read refetches it from main. */

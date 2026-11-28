@@ -43,6 +43,10 @@ export const launchHelp = {
 		"plan-yolo-into": Flags.string({ description: 'Target model for plan-yolo execution (default the "smol" role)' }),
 		provider: Flags.string({ description: "Provider to use (legacy; prefer --model)" }),
 		"api-key": Flags.string({ description: "API key (defaults to env vars)" }),
+		"oauth-only": Flags.boolean({
+			description:
+				"Only allow OAuth subscription credentials; forbid API key, env var, and models.yml fallback (or OMP_OAUTH_ONLY=1)",
+		}),
 		"system-prompt": Flags.string({ description: "System prompt (default: coding assistant prompt)" }),
 		"system-prompt-template": Flags.string({
 			description: "Handlebars system prompt template (mutually exclusive with --system-prompt)",

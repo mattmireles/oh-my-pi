@@ -55,10 +55,12 @@ import type {
 } from "./auth/types";
 import { UsageService } from "./auth/usage";
 import { DEFAULT_USAGE_REQUEST_TIMEOUT_MS, UsageCache } from "./auth/usage-cache";
+import { isOAuthOnlyEnv } from "./env-api-key";
 import type { UsageLogger } from "./usage";
 import { defaultRankingStrategy, defaultUsageProvider } from "./usage/registry";
 
 export { OAUTH_ORG_POLICY_BLOCK_SCOPE } from "./auth/blocks";
+export { formatOAuthOnlyMissingCredentialError } from "./auth/cascade";
 export {
 	isSameOAuthAccount,
 	isSqliteBusyError,
@@ -244,6 +246,7 @@ export class AuthStorage {
 /** The single-process backend: credential modules composed over one store. */
 class LocalAuthStorageBackend implements AuthStorageBackend {
 	readonly #options: AuthStorageOptions;
+	readonly #oauthOnly: boolean;
 	readonly #overrides: KeyOverrides;
 	readonly #policies: AccountPolicies;
 	readonly #restrictions: SessionRestrictions = new Map();
@@ -251,6 +254,7 @@ class LocalAuthStorageBackend implements AuthStorageBackend {
 
 	constructor(store: AuthCredentialStore, options: AuthStorageOptions) {
 		this.#options = options;
+		this.#oauthOnly = options.oauthOnly ?? isOAuthOnlyEnv();
 		this.#overrides = new KeyOverrides(options.configValueResolver);
 		this.#policies = new AccountPolicies(options.accountPolicies ?? [], options.defaultReservePct);
 		this.#modules = this.#compose(store, options.sourceLabel);
@@ -334,7 +338,7 @@ class LocalAuthStorageBackend implements AuthStorageBackend {
 			override: options.refreshOAuthCredential,
 			overrideMints: options.refreshOAuthCredentialMints,
 		});
-		const affinity = new SessionAffinity(store, pool, overrides, this.#restrictions);
+		const affinity = new SessionAffinity(store, pool, overrides, this.#restrictions, this.#oauthOnly);
 		const usage = new UsageService({
 			store,
 			pool,
@@ -377,8 +381,17 @@ class LocalAuthStorageBackend implements AuthStorageBackend {
 				if (options.copilotBillingProbe !== false) void usage.learnCopilotBillingMode(provider, resolved);
 			},
 			sourceLabel,
+			oauthOnly: this.#oauthOnly,
 		});
-		const oauth = new OAuthAccounts({ pool, overrides, policies, selector, affinity, refresher });
+		const oauth = new OAuthAccounts({
+			pool,
+			overrides,
+			policies,
+			selector,
+			affinity,
+			refresher,
+			oauthOnly: this.#oauthOnly,
+		});
 
 		return {
 			pool,

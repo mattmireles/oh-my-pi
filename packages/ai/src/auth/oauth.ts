@@ -44,6 +44,7 @@ export interface OAuthAccountsDeps {
 	selector: CredentialSelector;
 	affinity: SessionAffinity;
 	refresher: OAuthRefresher;
+	oauthOnly?: boolean;
 }
 
 /** OAuth login, per-account access resolution, and account listings. */
@@ -177,7 +178,13 @@ export class OAuthAccounts implements OAuthApi {
 		// user has pinned an API key, they expect the OAuth identity to be
 		// suppressed (same contract as account identity lookup). A session
 		// restricted to an account pool never uses a runtime key.
-		if (this.#deps.overrides.suppressesOAuth(provider, this.#deps.affinity.isRestricted(provider, sessionId))) {
+		if (
+			this.#deps.overrides.suppressesOAuth(
+				provider,
+				this.#deps.affinity.isRestricted(provider, sessionId),
+				this.#deps.oauthOnly === true,
+			)
+		) {
 			return undefined;
 		}
 		const resolved = await this.#deps.selector.resolveOAuth(provider, sessionId, options);
@@ -291,7 +298,13 @@ export class OAuthAccounts implements OAuthApi {
 	 * credential.
 	 */
 	accounts(provider: string, sessionId?: string): OAuthAccountSummary[] {
-		if (this.#deps.overrides.suppressesOAuth(provider, this.#deps.affinity.isRestricted(provider, sessionId))) {
+		if (
+			this.#deps.overrides.suppressesOAuth(
+				provider,
+				this.#deps.affinity.isRestricted(provider, sessionId),
+				this.#deps.oauthOnly === true,
+			)
+		) {
 			return [];
 		}
 		const sessionCredential = this.#deps.affinity.get(provider, sessionId);
@@ -326,7 +339,7 @@ export class OAuthAccounts implements OAuthApi {
 	 * exercise each stored account exactly once.
 	 */
 	async accessAll(provider: string, options?: AuthApiKeyOptions): Promise<OAuthAccessResolution[]> {
-		if (this.#deps.overrides.has(provider)) {
+		if (!this.#deps.oauthOnly && this.#deps.overrides.has(provider)) {
 			return [];
 		}
 		const providerKey = providerTypeKey(provider, "oauth");
@@ -354,7 +367,7 @@ export class OAuthAccounts implements OAuthApi {
 		credentialId: number,
 		options?: AuthApiKeyOptions,
 	): Promise<OAuthAccessResolution | undefined> {
-		if (this.#deps.overrides.has(provider)) {
+		if (!this.#deps.oauthOnly && this.#deps.overrides.has(provider)) {
 			return undefined;
 		}
 		const selection = this.#getStoredOAuthSelections(provider).find(

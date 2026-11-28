@@ -106,6 +106,8 @@ const PREPAINT_SAFE_FLAGS: Record<string, true> = {
 	"--no-judge": true,
 	"--no-spotlight": true,
 	"--offline": true,
+	"--oauth-only": true,
+	"--no-mcp": true,
 	"--no-lsp": true,
 	"--no-title": true,
 	"--no-prewalk": true,

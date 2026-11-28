@@ -52,6 +52,8 @@ export interface Args {
 	warnCost?: number;
 	maxCost?: number;
 	apiKey?: string;
+	oauthOnly?: boolean;
+	noMcp?: boolean;
 	systemPrompt?: string;
 	systemPromptTemplate?: string;
 	appendSystemPrompt?: string;
@@ -398,6 +400,10 @@ export function parseArgs(inputArgs: string[], extensionFlags?: Map<string, { ty
 			result.noSpotlight = true;
 		} else if (arg === "--offline") {
 			result.offline = true;
+		} else if (arg === "--oauth-only") {
+			result.oauthOnly = true;
+		} else if (arg === "--no-mcp") {
+			result.noMcp = true;
 		} else if (arg === "--hide-thinking") {
 			result.hideThinking = true;
 		} else if (arg === "--advisor") {
@@ -489,6 +495,9 @@ export function parseArgs(inputArgs: string[], extensionFlags?: Map<string, { ty
 		throw new CliUsageError("--no-tools cannot be combined with --extension, -e, --hook, or --trusted-extension");
 	}
 
+	if (result.oauthOnly && result.apiKey !== undefined) {
+		throw new CliUsageError("--oauth-only cannot be combined with --api-key");
+	}
 	if (result.systemPrompt !== undefined && result.systemPromptTemplate !== undefined) {
 		throw new CliUsageError("--system-prompt and --system-prompt-template cannot be combined");
 	}

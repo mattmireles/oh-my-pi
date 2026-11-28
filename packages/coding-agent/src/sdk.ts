@@ -30,6 +30,7 @@ import type {
 	TextContent,
 } from "@oh-my-pi/pi-ai";
 import { resolveApiKeyOnce, withRequestServiceTier } from "@oh-my-pi/pi-ai/auth-retry";
+import { isOAuthOnlyEnv } from "@oh-my-pi/pi-ai/env-api-key";
 import type { Dialect } from "@oh-my-pi/pi-ai/dialect";
 import { anthropicHostRunsTool } from "@oh-my-pi/pi-ai/providers/anthropic";
 import { prewarmModelConnection } from "@oh-my-pi/pi-ai/providers/connection-prewarm";
@@ -637,6 +638,12 @@ export interface CreateAgentSessionOptions {
 	authStorage?: AuthStorage;
 	/** Model registry. Default: constructed from <agentDir>/models.yml */
 	modelRegistry?: ModelRegistry;
+	/**
+	 * Enforce OAuth-only credential resolution (`--oauth-only` / `OMP_OAUTH_ONLY=1`).
+	 * Forbids API key, env var, and `models.yml` fallback so only stored OAuth
+	 * credentials can be selected.
+	 */
+	oauthOnly?: boolean;
 	/**
 	 * Request credential resolver. Defaults to the model registry's normal
 	 * session-affine resolver. Security scans use this narrow seam to keep one
@@ -1372,7 +1379,11 @@ export async function resolvePrewalkTarget(
 	} else if (disabledProviders.has(resolved.model.provider)) {
 		warnings.push(`prewalk disabled — provider "${resolved.model.provider}" is disabled`);
 	} else if (!modelRegistry.hasConfiguredAuth(resolved.model)) {
-		warnings.push(`prewalk disabled — no API key for ${resolved.model.provider}/${resolved.model.id}`);
+		warnings.push(
+			modelRegistry.oauthOnly
+				? `prewalk disabled — no OAuth credential for ${resolved.model.provider}/${resolved.model.id} (--oauth-only is enabled)`
+				: `prewalk disabled — no API key for ${resolved.model.provider}/${resolved.model.id}`,
+		);
 	} else {
 		return { prewalk: { target: resolved.model, thinkingLevel: resolved.thinkingLevel }, warnings, deferred: false };
 	}
@@ -2045,17 +2056,25 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		extensionRoots?.configuredLevel ?? settings.extensionsSourceLevel(),
 	);
 
+	const oauthOnly =
+		options.oauthOnly ?? options.modelRegistry?.oauthOnly ?? options.authStorage?.keys.oauthOnly ?? isOAuthOnlyEnv();
 	// Pin authStorage to modelRegistry.authStorage: ModelRegistry.getApiKey() routes refresh
 	// failures through that instance, so any divergent storage handed to the bridge / mcpManager
 	// / session would silently miss credential_disabled events.
 	let modelRegistry =
 		options.modelRegistry ??
 		new ModelRegistry(
-			options.authStorage ?? (await logger.time("discoverModels", discoverAuthStorage, agentDir, { settings, cwd })),
+			options.authStorage ??
+				(await logger.time("discoverModels", discoverAuthStorage, agentDir, {
+					settings,
+					cwd,
+					authStorageOptions: { oauthOnly },
+				})),
 			path.join(agentDir, "models.yml"),
 			{
 				settings,
 				cacheDbPath: getModelDbPath(agentDir),
+				oauthOnly,
 			},
 		);
 	let prewalk = options.prewalk;
@@ -3896,8 +3915,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				const patterns = cfgEnabledModels.get(settings);
 				modelFallbackMessage =
 					patterns && patterns.length > 0
-						? `No model available matching enabledModels (${patterns.join(", ")}) with usable credentials. Configure auth for an allowed provider or adjust enabledModels.`
-						: "No default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model.";
+						? modelRegistry.oauthOnly
+							? `No model available matching enabledModels (${patterns.join(", ")}) with OAuth credentials (--oauth-only is enabled; API key fallback is disabled). Sign in with /login or adjust enabledModels.`
+							: `No model available matching enabledModels (${patterns.join(", ")}) with usable credentials. Configure auth for an allowed provider or adjust enabledModels.`
+						: modelRegistry.oauthOnly
+							? "No default model selected (--oauth-only is enabled; API key fallback is disabled). Use /login to sign in with an OAuth subscription."
+							: "No default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model.";
 			}
 		}
 

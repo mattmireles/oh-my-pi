@@ -10108,9 +10108,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const model = this.model;
 			if (!model) {
 				throw new PromptPreflightError(
-					"No model selected.\n\n" +
-						`Use /login, set an API key environment variable, or create ${getAgentDbPath()}\n\n` +
-						"Then use /model to select a model.",
+					this.#modelRegistry.oauthOnly
+						? "No model selected (--oauth-only is enabled; API key fallback is disabled).\n\n" +
+								"Use /login to sign in with an OAuth subscription, then use /model to select a model."
+						: "No model selected.\n\n" +
+								`Use /login, set an API key environment variable, or create ${getAgentDbPath()}\n\n` +
+								"Then use /model to select a model.",
 				);
 			}
 
@@ -10119,8 +10122,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (!apiKey && !(await this.#recovery.applyMissingCredentialFallback(setupAbort.signal))) {
 				if (setupAbort.signal.aborted) return false;
 				throw new PromptPreflightError(
-					`No API key found for ${model.provider}.\n\n` +
-						`Use /login, set an API key environment variable, or create ${getAgentDbPath()}`,
+					this.#modelRegistry.oauthOnly
+						? `No valid OAuth credential found for ${model.provider} (--oauth-only is enabled; API key fallback is disabled).\n\n` +
+								`Run \`omp login ${model.provider}\` or use /login to sign in with an OAuth subscription.`
+						: `No API key found for ${model.provider}.\n\n` +
+								`Use /login, set an API key environment variable, or create ${getAgentDbPath()}`,
 				);
 			}
 

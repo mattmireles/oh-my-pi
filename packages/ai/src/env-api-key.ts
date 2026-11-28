@@ -5,7 +5,7 @@
  * usage) can resolve env keys without importing the whole provider stack.
  */
 import { providerEntries } from "@oh-my-pi/pi-catalog/compat/providers";
-import { $env, $pickenv } from "@oh-my-pi/pi-utils";
+import { $env, $pickenv, parseFlag } from "@oh-my-pi/pi-utils";
 import { PROVIDER_REGISTRY } from "./registry";
 
 type KeyResolver = string | (() => string | undefined);
@@ -44,13 +44,20 @@ const serviceProviderMap: Record<string, KeyResolver> = {
 	...LEGACY_ENV_KEYS,
 };
 
+/** True when `OMP_OAUTH_ONLY` is enabled in the environment (`1`, `true`, `yes`, `on`). */
+export function isOAuthOnlyEnv(): boolean {
+	return parseFlag($env.OMP_OAUTH_ONLY);
+}
+
 /**
  * Get API key for provider from known environment variables, e.g. OPENAI_API_KEY.
  *
- * Will not return API keys for providers that require OAuth tokens.
+ * Will not return API keys for providers that require OAuth tokens, or when
+ * `OMP_OAUTH_ONLY` is enabled.
  * Checks Bun.env, then cwd/.env, then ~/.env.
  */
 export function getEnvApiKey(provider: string): string | undefined {
+	if (isOAuthOnlyEnv()) return undefined;
 	const resolver = serviceProviderMap[provider];
 	if (typeof resolver === "string") {
 		return $env[resolver];

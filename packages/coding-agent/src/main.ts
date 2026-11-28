@@ -8,6 +8,8 @@ import * as fsSync from "node:fs";
 import * as os from "node:os";
 import type { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
 import type { ImageContent, Model } from "@oh-my-pi/pi-ai";
+import { formatOAuthOnlyMissingCredentialError } from "@oh-my-pi/pi-ai/auth-storage";
+import { isOAuthOnlyEnv } from "@oh-my-pi/pi-ai/env-api-key";
 import { getModelPricingStatus, modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { ModelKind } from "@oh-my-pi/pi-catalog/types";
 import { ensureSqliteLockShim, errorMessage, isEnoent, isEnotdir } from "@oh-my-pi/pi-utils";
@@ -1903,7 +1905,11 @@ export async function buildSessionOptions(
 			);
 		}
 		if (!modelRegistry.hasConfiguredAuth(resolved.model)) {
-			throw new Error(`No API key for ${resolved.model.provider}/${resolved.model.id}`);
+			throw new Error(
+				modelRegistry.oauthOnly
+					? formatOAuthOnlyMissingCredentialError(resolved.model.provider)
+					: `No API key for ${resolved.model.provider}/${resolved.model.id}`,
+			);
 		}
 		options.planYolo = { target: resolved.model, thinkingLevel: resolved.thinkingLevel };
 	}
@@ -1926,6 +1932,10 @@ export async function buildSessionOptions(
 		options.titleSystemPrompt = titleSystemPrompt;
 	}
 
+	if (parsed.oauthOnly) {
+		options.oauthOnly = true;
+	}
+
 	// Tools
 	if (parsed.noTools) {
 		// `--tools` is the whole tool surface: no MCP, extensions, custom tools,
@@ -1940,6 +1950,10 @@ export async function buildSessionOptions(
 
 	if (parsed.noLsp) {
 		options.enableLsp = false;
+	}
+
+	if (parsed.noMcp) {
+		options.enableMCP = false;
 	}
 
 	// Skills
@@ -2147,6 +2161,16 @@ export async function runRootCommand(
 		if (!isInteractive) {
 			stopPendingStartupComposer();
 		}
+		const oauthOnly = parsedArgs.oauthOnly === true || isOAuthOnlyEnv();
+		if (oauthOnly && parsedArgs.apiKey !== undefined) {
+			process.stderr.write(
+				`${chalk.red("Error: --oauth-only / OMP_OAUTH_ONLY cannot be combined with --api-key")}\n`,
+			);
+			process.exit(2);
+		}
+		if (parsedArgs.oauthOnly) {
+			Bun.env.OMP_OAUTH_ONLY = "1";
+		}
 		// Account routing must use the effective settings, including `--config` and
 		// `PI_CONFIG_FILES` overlays, rather than independently re-reading only the
 		// main config file during auth discovery.
@@ -2162,6 +2186,7 @@ export async function runRootCommand(
 				undefined,
 				{
 					settings: settingsInstance,
+					authStorageOptions: { oauthOnly },
 				},
 			);
 		} catch (error) {
@@ -2198,7 +2223,7 @@ export async function runRootCommand(
 		// extended-context window caps, so it must receive the finalized settings.
 		const modelRegistry = logger.time(
 			"modelRegistry:init",
-			() => new ModelRegistry(authStorage, undefined, { settings: settingsInstance }),
+			() => new ModelRegistry(authStorage, undefined, { settings: settingsInstance, oauthOnly }),
 		);
 		// Process-lifetime: broker/account-policy/paused-provider edits reconfigure the shared credential store.
 		createAuthStorageSettingsSync(settingsInstance, authStorage, modelRegistry);

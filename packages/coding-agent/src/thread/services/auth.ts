@@ -216,6 +216,7 @@ function serveAuthStorage(state: PeerAuthState): RpcServe<AuthStorage, AuthStora
 		"credentials.listDisabled": (storage, provider, signal) => storage.credentials.listDisabled(provider, signal),
 		"credentials.snapshot": storage => storage.credentials.snapshot(),
 
+		"keys.oauthOnly": storage => storage.keys.oauthOnly,
 		"keys.get": (storage, provider, sessionId, options) => storage.keys.get(provider, sessionId, options),
 		"keys.prefetchUsage": (storage, provider, sessionId, options) =>
 			storage.keys.prefetchUsage(provider, sessionId, options),
@@ -400,6 +401,7 @@ function mirrorModelRegistry(remote: RemoteObject<ModelRegistryProtocol>): Model
 		ignoreLocalModelConfig: wire.ignoreLocalModelConfig,
 		cacheDbPath: wire.cacheDbPath,
 		settings: wire.settings,
+		oauthOnly: wire.oauthOnly,
 		owner: new RemoteModelRegistryOwner(remote),
 	});
 	registry.applyMirrorBatch(fromWireMirrorBatch(wire.snapshot));

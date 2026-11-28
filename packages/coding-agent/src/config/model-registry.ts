@@ -188,6 +188,19 @@ setCodexAttestationProvider(generateCodexAttestation);
 
 /** One built-in discovery pass rewriting more payload rows than this is debug-logged. */
 const MODEL_CACHE_REWRITE_LOG_THRESHOLD = 5;
+/** Header names that carry static API-key credentials and must be stripped under `--oauth-only`. */
+const CREDENTIAL_HEADER_NAMES = new Set(["authorization", "x-api-key", "api-key", "x-goog-api-key"]);
+
+function stripCredentialHeaders(headers: Record<string, string> | undefined): Record<string, string> | undefined {
+	if (!headers) return undefined;
+	let filtered: Record<string, string> | undefined;
+	for (const [name, value] of Object.entries(headers)) {
+		if (CREDENTIAL_HEADER_NAMES.has(name.toLowerCase())) continue;
+		filtered ??= {};
+		filtered[name] = value;
+	}
+	return filtered;
+}
 /** Minimum spacing of {@link ModelRegistry.retryUnavailableDiscovery} passes. */
 const DISCOVERY_RETRY_INTERVAL_MS = 60_000;
 /** `scheme://user:pass@` in free text (e.g. a fetch error echoing the request URL). */
@@ -626,6 +639,7 @@ export class ModelRegistry {
 	// Keyed by provider name; use the same SQLite cache path as builtins.
 	#runtimeModelManagers: Map<string, { options: ModelManagerOptions<Api>; sourceId: string }> = new Map();
 	#ignoreLocalModelConfig: boolean;
+	#oauthOnly: boolean;
 	#fetch: FetchImpl;
 	#settings: Settings | undefined;
 	/** Registry this one mirrors (on another thread); see the constructor option. */
@@ -783,6 +797,7 @@ export class ModelRegistry {
 	}
 
 	#installProviderApiKey(provider: string, keyConfig: string, options?: { fallback?: boolean }): void {
+		if (this.#oauthOnly) return;
 		this.#customProviderApiKeys.set(provider, keyConfig);
 		if (!this.#owner) this.authStorage.keys.setConfig(provider, keyConfig, options);
 	}
@@ -829,6 +844,11 @@ export class ModelRegistry {
 			cacheDbPath?: string;
 			fetch?: FetchImpl;
 			/**
+			 * Enforce OAuth-only credential resolution (`--oauth-only` / `OMP_OAUTH_ONLY=1`).
+			 * Defaults to `authStorage.keys.oauthOnly`.
+			 */
+			oauthOnly?: boolean;
+			/**
 			 * Make this registry a mirror of `owner` (a worker thread's replica of a
 			 * main-thread registry built from its {@link mirrorInputs}). `authStorage`
 			 * is shared with the owner: read it, but never install the config-value
@@ -842,12 +862,14 @@ export class ModelRegistry {
 		},
 	) {
 		this.#ignoreLocalModelConfig = options?.ignoreLocalModelConfig ?? false;
+		this.#oauthOnly = options?.oauthOnly ?? authStorage.keys.oauthOnly;
 		this.#owner = options?.owner;
 		this.#mirrorInputs = {
 			modelsPath,
 			ignoreLocalModelConfig: this.#ignoreLocalModelConfig,
 			cacheDbPath: options?.cacheDbPath,
 			settings: options?.settings,
+			oauthOnly: this.#oauthOnly,
 		};
 		this.#settings = options?.settings;
 		this.#fetch =
@@ -886,6 +908,11 @@ export class ModelRegistry {
 	/** Database shared by model discovery and request-time thinking capability probes. */
 	get modelsDbPath(): string | undefined {
 		return this.#cacheDbPath;
+	}
+
+	/** True when this registry enforces OAuth-only credentials (`--oauth-only` / `OMP_OAUTH_ONLY=1`). */
+	get oauthOnly(): boolean {
+		return this.#oauthOnly;
 	}
 
 	/**
@@ -2779,12 +2806,17 @@ export class ModelRegistry {
 				baseUrlApis.add(providerConfig.api);
 			}
 			const baseUrlScope = baseUrlApis.size > 0 ? [...baseUrlApis] : undefined;
+			const providerHeaders = this.#oauthOnly
+				? stripCredentialHeaders(providerConfig.headers)
+				: providerConfig.headers;
+			const providerApiKey = this.#oauthOnly ? undefined : providerConfig.apiKey;
+			const providerAuthHeader = this.#oauthOnly ? undefined : providerConfig.authHeader;
 			// Always set overrides when baseUrl/headers/apiKey/authHeader/compat/disableStrictTools/guardrail*/transport are present
 			if (
 				providerConfig.baseUrl ||
-				providerConfig.headers ||
-				providerConfig.apiKey ||
-				providerConfig.authHeader !== undefined ||
+				providerHeaders ||
+				providerApiKey ||
+				providerAuthHeader !== undefined ||
 				providerConfig.compat ||
 				providerConfig.disableStrictTools ||
 				providerConfig.guardrailIdentifier ||
@@ -2802,9 +2834,9 @@ export class ModelRegistry {
 								  providerConfig.discovery.injectV1 === false
 								? normalizeBareDiscoveryBaseUrl(providerConfig.baseUrl)
 								: providerConfig.baseUrl,
-					headers: providerConfig.headers,
-					apiKey: providerConfig.apiKey,
-					authHeader: providerConfig.authHeader,
+					headers: providerHeaders,
+					apiKey: providerApiKey,
+					authHeader: providerAuthHeader,
 					compat: mergeCompat(providerConfig.compat, disableStrictCompat),
 					remoteCompaction: providerConfig.remoteCompaction,
 					transport: providerConfig.transport,
@@ -2829,7 +2861,7 @@ export class ModelRegistry {
 					// fallback for entries that don't advertise one.
 					api: (providerConfig.api ?? "openai-completions") as Api,
 					baseUrl: providerConfig.baseUrl,
-					headers: providerConfig.headers,
+					headers: providerHeaders,
 					compat: mergeCompat(providerConfig.compat, disableStrictCompat),
 					remoteCompaction: providerConfig.remoteCompaction,
 					discovery: providerConfig.discovery,
@@ -2841,8 +2873,8 @@ export class ModelRegistry {
 			// so it wins over OAuth tokens from the broker — when the user pins a
 			// bearer in models.yml (e.g. for an auth-gateway baseUrl), that bearer
 			// must authenticate the outbound request.
-			if (providerConfig.apiKey) {
-				this.#installProviderApiKey(providerName, providerConfig.apiKey);
+			if (providerApiKey) {
+				this.#installProviderApiKey(providerName, providerApiKey);
 			}
 
 			// Parse per-model overrides. Header values stay raw (`!cmd` intact)
@@ -2851,8 +2883,12 @@ export class ModelRegistry {
 			if (providerConfig.modelOverrides) {
 				const perModel = new Map<string, ModelOverride>();
 				for (const [modelId, override] of Object.entries(providerConfig.modelOverrides)) {
-					this.#collectCommandConfigValues(commandConfigs, undefined, override.headers);
-					perModel.set(modelId, override);
+					const effectiveOverride =
+						this.#oauthOnly && override.headers
+							? { ...override, headers: stripCredentialHeaders(override.headers) }
+							: override;
+					this.#collectCommandConfigValues(commandConfigs, undefined, effectiveOverride.headers);
+					perModel.set(modelId, effectiveOverride);
 				}
 				allModelOverrides.set(providerName, perModel);
 			}
@@ -4208,10 +4244,19 @@ export class ModelRegistry {
 		for (const [providerName, providerConfig] of Object.entries(config.providers ?? {})) {
 			const modelDefs = providerConfig.models ?? [];
 			if (modelDefs.length === 0) continue; // Override-only, no custom models
-			if (providerConfig.apiKey) {
-				this.#installProviderApiKey(providerName, providerConfig.apiKey);
+			const providerHeaders = this.#oauthOnly
+				? stripCredentialHeaders(providerConfig.headers)
+				: providerConfig.headers;
+			const providerApiKey = this.#oauthOnly ? undefined : providerConfig.apiKey;
+			const providerAuthHeader = this.#oauthOnly ? undefined : providerConfig.authHeader;
+			if (providerApiKey) {
+				this.#installProviderApiKey(providerName, providerApiKey);
 			}
 			for (const modelDef of modelDefs) {
+				const effectiveModelDef =
+					this.#oauthOnly && modelDef.headers
+						? { ...modelDef, headers: stripCredentialHeaders(modelDef.headers) }
+						: modelDef;
 				const providerCompat = providerConfig.disableStrictTools
 					? mergeCompat(providerConfig.compat, { disableStrictTools: true })
 					: providerConfig.compat;
@@ -4219,13 +4264,13 @@ export class ModelRegistry {
 					providerName,
 					providerConfig.baseUrl!,
 					providerConfig.api as Api | undefined,
-					providerConfig.headers,
-					providerConfig.apiKey,
-					providerConfig.authHeader,
+					providerHeaders,
+					providerApiKey,
+					providerAuthHeader,
 					providerCompat,
 					(providerConfig.auth as ProviderAuthMode | undefined) ?? undefined,
 					providerConfig.remoteCompaction,
-					modelDef as CustomModelDefinitionLike,
+					effectiveModelDef as CustomModelDefinitionLike,
 				);
 				if (!model) continue;
 				models.push(model);
@@ -4366,9 +4411,11 @@ export class ModelRegistry {
 				// by `#keylessProviders`.
 				available =
 					!disabledProviders.has(provider) &&
-					(this.#keylessProviders.has(provider) ||
-						this.authStorage.keys.source(provider) !== undefined ||
-						this.authStorage.keys.keyless(provider));
+					(this.#oauthOnly
+						? this.#hasOAuthProviderAuth(provider)
+						: this.#keylessProviders.has(provider) ||
+							this.authStorage.keys.source(provider) !== undefined ||
+							this.authStorage.keys.keyless(provider));
 				byProvider.set(provider, available);
 			}
 			return available;
@@ -4444,7 +4491,14 @@ export class ModelRegistry {
 	 * Default-model availability still uses {@link AuthStorage.keys.source}, which
 	 * ignores that alias so SuperGrok is not auto-selected from a paid key.
 	 */
+	#hasOAuthProviderAuth(provider: string): boolean {
+		return this.authStorage.keys.oauthOnly
+			? this.authStorage.keys.source(provider) !== undefined
+			: this.authStorage.credentials.hasOAuth(provider);
+	}
+
 	hasConfiguredAuth(model: Model<Api>): boolean {
+		if (this.#oauthOnly) return this.#hasOAuthProviderAuth(model.provider);
 		const keyConfig = this.#customProviderApiKeys.get(model.provider);
 		return (
 			keyConfig !== undefined ||
@@ -4464,6 +4518,7 @@ export class ModelRegistry {
 	 * and issue #9967.
 	 */
 	hasConcreteAuth(provider: string): boolean {
+		if (this.#oauthOnly) return this.#hasOAuthProviderAuth(provider);
 		const keyConfig = this.#customProviderApiKeys.get(provider);
 		return (
 			keyConfig !== undefined ||
@@ -4625,16 +4680,22 @@ export class ModelRegistry {
 			this.#providerOverrides.get(provider)?.headers,
 			this.#runtimeProviderOverrides.get(provider)?.headers,
 		]);
-		return await resolver?.();
+		const resolved = await resolver?.();
+		return this.#oauthOnly ? stripCredentialHeaders(resolved) : resolved;
 	}
 
 	/** Materialize a model's complete configured header chain for one request. */
 	async resolveModelHeaders(model: Model<Api>, signal?: AbortSignal): Promise<Record<string, string> | undefined> {
-		if (model.resolveHeaders) return await model.resolveHeaders(signal);
-		return model.headers ? { ...model.headers } : undefined;
+		const resolved = model.resolveHeaders
+			? await model.resolveHeaders(signal)
+			: model.headers
+				? { ...model.headers }
+				: undefined;
+		return this.#oauthOnly ? stripCredentialHeaders(resolved) : resolved;
 	}
 
 	#isKeylessProvider(provider: string): boolean {
+		if (this.#oauthOnly) return false;
 		return (
 			(this.#keylessProviders.has(provider) || this.authStorage.keys.keyless(provider)) &&
 			this.authStorage.keys.source(provider) === undefined
@@ -4658,6 +4719,7 @@ export class ModelRegistry {
 			modelId: model.id,
 			accountIds: model.accountAccess && Object.keys(model.accountAccess),
 			signal: options?.signal,
+			...(this.#oauthOnly ? { oauthOnly: true } : {}),
 		});
 	}
 
@@ -4727,6 +4789,7 @@ export class ModelRegistry {
 			refreshReason: options?.refreshReason,
 			rejectedAccessToken: options?.rejectedAccessToken,
 			signal: options?.signal,
+			...(this.#oauthOnly ? { oauthOnly: true } : {}),
 		});
 	}
 
@@ -4752,10 +4815,14 @@ export class ModelRegistry {
 	}
 
 	async #peekApiKeyForProvider(provider: string, options?: AuthPeekOptions): Promise<string | undefined> {
-		if (this.#keylessProviders.has(provider) && this.authStorage.keys.source(provider) === undefined) {
+		if (
+			!this.#oauthOnly &&
+			this.#keylessProviders.has(provider) &&
+			this.authStorage.keys.source(provider) === undefined
+		) {
 			return kNoAuth;
 		}
-		return this.authStorage.keys.peek(provider, options);
+		return this.authStorage.keys.peek(provider, this.#oauthOnly ? { ...options, oauthOnly: true } : options);
 	}
 
 	/** The extension web search registered for `provider`'s models, which the web search tool runs in place of their grounding backend. */
@@ -4985,17 +5052,20 @@ export class ModelRegistry {
 		if (config.usage && !this.#owner) {
 			this.authStorage.usage.setProvider(providerName, config.usage, config.apiKey);
 		}
+		const runtimeApiKey = this.#oauthOnly ? undefined : config.apiKey;
+		const runtimeAuthHeader = this.#oauthOnly ? undefined : config.authHeader;
+		const runtimeHeaders = this.#oauthOnly ? stripCredentialHeaders(config.headers) : config.headers;
 		const previousGateway = config.models?.length ? this.#piNativeGateway(providerName) : undefined;
-		if (config.apiKey) {
+		if (runtimeApiKey) {
 			// A provider that owns a /login flow must not let its default key
 			// reference shadow the credential that login stores. Its apiKey is
 			// typically an env-var name; unset, it resolves to its literal text
 			// and would otherwise be sent (and passed to fetchDynamicModels)
 			// instead of the saved key.
 			const fallback = config.oauth !== undefined;
-			this.#installProviderApiKey(providerName, config.apiKey, { fallback });
+			this.#installProviderApiKey(providerName, runtimeApiKey, { fallback });
 			// Persist runtime API keys so they survive #reloadStaticModels() cycles
-			this.#runtimeProviderApiKeys.set(providerName, { keyConfig: config.apiKey, fallback });
+			this.#runtimeProviderApiKeys.set(providerName, { keyConfig: runtimeApiKey, fallback });
 		}
 		this.#recordRuntimeCommandConfigs(providerName, config);
 		let { baseUrl, transport } = config;
@@ -5011,7 +5081,7 @@ export class ModelRegistry {
 					...existing,
 					baseUrl,
 					transport,
-					apiKey: config.apiKey ?? existing?.apiKey,
+					apiKey: runtimeApiKey ?? existing?.apiKey,
 				});
 			}
 			const gateway = this.#piNativeGateway(providerName);
@@ -5037,17 +5107,21 @@ export class ModelRegistry {
 			// Build model overlays that persist across refresh() cycles
 			const newOverlays: CustomModelOverlay[] = [];
 			for (const modelDef of config.models) {
+				const effectiveModelDef =
+					this.#oauthOnly && modelDef.headers
+						? { ...modelDef, headers: stripCredentialHeaders(modelDef.headers) }
+						: modelDef;
 				const overlay = buildCustomModelOverlay(
 					providerName,
 					config.baseUrl!,
 					config.api,
-					config.headers,
-					config.apiKey,
-					config.authHeader,
+					runtimeHeaders,
+					runtimeApiKey,
+					runtimeAuthHeader,
 					config.compat,
 					undefined,
 					config.remoteCompaction,
-					modelDef as CustomModelDefinitionLike,
+					effectiveModelDef as CustomModelDefinitionLike,
 				);
 				if (!overlay) {
 					throw new Error(`Provider ${providerName}, model ${modelDef.id}: no "api" specified.`);
@@ -5172,17 +5246,17 @@ export class ModelRegistry {
 
 		if (
 			config.baseUrl ||
-			config.headers ||
-			config.apiKey ||
-			config.authHeader !== undefined ||
+			runtimeHeaders ||
+			runtimeApiKey ||
+			runtimeAuthHeader !== undefined ||
 			config.remoteCompaction !== undefined ||
 			config.transport !== undefined
 		) {
 			const transportOverride = {
 				baseUrl,
-				headers: config.headers,
-				apiKey: config.apiKey,
-				authHeader: config.authHeader,
+				headers: runtimeHeaders,
+				apiKey: runtimeApiKey,
+				authHeader: runtimeAuthHeader,
 				remoteCompaction: config.remoteCompaction,
 				transport,
 			};
@@ -5294,6 +5368,8 @@ export interface ModelRegistryMirrorInputs {
 	readonly cacheDbPath: string | undefined;
 	/** Explicit settings source, or undefined for the process settings. */
 	readonly settings: Settings | undefined;
+	/** Whether the registry enforces OAuth-only credential resolution. */
+	readonly oauthOnly: boolean;
 }
 
 /** A runtime change of an owner registry before it is numbered. */

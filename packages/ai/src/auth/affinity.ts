@@ -63,17 +63,20 @@ export class SessionAffinity implements SessionsApi {
 	#pool: CredentialPool;
 	#overrides: KeyOverrides;
 	#restrictions: SessionRestrictions;
+	#oauthOnly: boolean;
 
 	constructor(
 		store: AuthCredentialStore,
 		pool: CredentialPool,
 		overrides: KeyOverrides,
 		restrictions: SessionRestrictions,
+		oauthOnly = false,
 	) {
 		this.#store = store;
 		this.#pool = pool;
 		this.#overrides = overrides;
 		this.#restrictions = restrictions;
+		this.#oauthOnly = oauthOnly;
 	}
 
 	restrict(provider: string, sessionId: string, identityKeys: readonly string[]): SessionRestrictionLease {
@@ -263,9 +266,10 @@ export class SessionAffinity implements SessionsApi {
 	sticky(provider: string, sessionId: string | undefined): SessionCredential | undefined {
 		const pin = this.get(provider, sessionId);
 		if (!pin) return undefined;
+		if (this.#oauthOnly && pin.type !== "oauth") return undefined;
 		const restricted = this.isRestricted(provider, sessionId);
-		if (this.#overrides.suppressesOAuth(provider, restricted)) return undefined;
-		if (!restricted && getEnvApiKey(provider)) return undefined;
+		if (this.#overrides.suppressesOAuth(provider, restricted, this.#oauthOnly)) return undefined;
+		if (!restricted && !this.#oauthOnly && getEnvApiKey(provider)) return undefined;
 		return pin;
 	}
 
@@ -365,7 +369,7 @@ export class SessionAffinity implements SessionsApi {
 		// A restricted session skips a runtime key, and a config key fails it
 		// closed (see `KeyCascade.get`).
 		const restricted = this.isRestricted(provider, sessionId);
-		if (this.#overrides.suppressesOAuth(provider, restricted)) return undefined;
+		if (this.#overrides.suppressesOAuth(provider, restricted, this.#oauthOnly)) return undefined;
 
 		// Prefer the session-sticky credential when available.
 		const sessionPref = this.get(provider, sessionId);
@@ -378,7 +382,7 @@ export class SessionAffinity implements SessionsApi {
 		// would misattribute traffic. Only apply this guard when sessionPref is absent; a
 		// recorded OAuth sticky (sessionPref.type === "oauth") must NOT be blocked even if an
 		// env key also happens to exist.
-		if (!restricted && !sessionPref && getEnvApiKey(provider)) return undefined;
+		if (!restricted && !this.#oauthOnly && !sessionPref && getEnvApiKey(provider)) return undefined;
 		// Resolve the sticky index against the full credential list — the index is
 		// recorded against the unfiltered provider array (by record /
 		// CredentialSelector.tryOAuth), not the OAuth-only subset, so dereferencing it into the
@@ -402,7 +406,10 @@ export class SessionAffinity implements SessionsApi {
 	 * account, a stale resume re-ranks.
 	 */
 	pin(provider: string, sessionId: string, credentialId: number, options?: { restoredAtMs?: number }): boolean {
-		if (!sessionId || this.#overrides.suppressesOAuth(provider, this.isRestricted(provider, sessionId))) {
+		if (
+			!sessionId ||
+			this.#overrides.suppressesOAuth(provider, this.isRestricted(provider, sessionId), this.#oauthOnly)
+		) {
 			return false;
 		}
 		const stored = this.#pool.entries(provider);

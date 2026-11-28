@@ -407,6 +407,13 @@ export type AuthStorageOptions = {
 	 * - `"broker http://omp.internal:8765"`
 	 */
 	sourceLabel?: string;
+	/**
+	 * Enforce OAuth-only credential resolution (CLI `--oauth-only` / `OMP_OAUTH_ONLY=1`).
+	 * Skips runtime overrides, config overrides (`models.yml` `apiKey`), env API keys,
+	 * keyless fallbacks, and stored `api_key` rows so only stored OAuth credentials
+	 * (`type === "oauth"`) may be selected. Defaults to `isOAuthOnlyEnv()`.
+	 */
+	oauthOnly?: boolean;
 };
 
 /**
@@ -543,6 +550,8 @@ export type AuthApiKeyOptions = {
 	rejectedAccessToken?: string;
 	/** When false, select as `sessionId` would without recording the choice as that session's sticky credential. */
 	recordAffinity?: boolean;
+	/** When true, reject all non-OAuth credential sources for this resolution. */
+	oauthOnly?: boolean;
 };
 
 /**
@@ -781,6 +790,8 @@ export interface AuthPeekOptions {
 	 * offline model-cache lookup on the account it names.
 	 */
 	includeExpired?: boolean;
+	/** When true, ignore runtime/config/env/api_key sources and peek only OAuth credentials. */
+	oauthOnly?: boolean;
 }
 
 /** Where a provider's auth comes from ({@link CredentialOrigin}) plus whether any leg holds a concrete key. */
@@ -1013,6 +1024,8 @@ export interface CredentialsApi {
 
 /** Provider API-key resolution and runtime/configuration overrides. */
 export interface KeysApi {
+	/** True when this storage enforces OAuth-only resolution (`--oauth-only` / `OMP_OAUTH_ONLY=1`). */
+	readonly oauthOnly: boolean;
 	/**
 	 * Get API key for a provider.
 	 * Priority (first match wins):
