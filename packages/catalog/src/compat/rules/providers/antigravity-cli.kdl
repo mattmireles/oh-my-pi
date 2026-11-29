@@ -10,6 +10,8 @@ provider "antigravity-cli" {
 	preserves-max-output-tokens #false
 	// agy executes its control tools internally alongside the IDE MCP tools.
 	requires-native-tools #true
+	// Antigravity's gateway rejects requests carrying OMP's hashline edit tool with a bare 429.
+	default-edit-mode "replace"
 	// Every row carries a zero rate card because plan quota covers the request,
 	// so an undeclared zero would render as `free` pricing. These models are
 	// included in the signed-in plan instead.

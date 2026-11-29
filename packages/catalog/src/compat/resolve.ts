@@ -126,14 +126,14 @@ class IdentityFacts {
  * (`review-alias` → `gpt-6-luna`) thereby gets the wire model's reviewed rules
  * at build time.
  */
-function policyModelId(spec: CatalogPolicyInputs): string {
+function policyModelId(spec: CatalogAxesInputs): string {
 	const wireId = spec.requestModelId;
 	if (wireId === undefined || wireId === spec.id) return spec.id;
 	if (classifyModel(spec.provider, spec.id).class !== "unknown") return spec.id;
 	return classifyModel(spec.provider, wireId).class === "unknown" ? spec.id : wireId;
 }
 
-function resolveIdentity(spec: CatalogPolicyInputs): ModelIdentity {
+function resolveIdentity(spec: CatalogAxesInputs): ModelIdentity {
 	// Strict on purpose: ambiguous identity is a rule-authoring defect surfaced
 	// at build/CI time, never silently degraded to `unknown`. Discovery
 	// normalization opts into leniency through `classifyModel` directly.
@@ -1348,14 +1348,17 @@ function fillExplicitThinking<TApi extends Api>(
 // Entry
 // ---------------------------------------------------------------------------
 
+/** Inputs for catalog-only axis lookup; callers with only a `provider/id` selector may omit `api`. */
+export type CatalogAxesInputs = Omit<CatalogPolicyInputs, "api"> & { api?: Api };
+
 function buildResolveTarget(
-	spec: CatalogPolicyInputs,
+	spec: CatalogAxesInputs,
 	identity: ModelIdentity,
 	providerType = spec.providerType ?? spec.provider,
 ): ResolveTarget {
 	const target: ResolveTarget = {
 		provider: providerType,
-		api: spec.api,
+		api: spec.api ?? "",
 		class: identity.class,
 		model: policyModelId(spec),
 		reasoning: Boolean(spec.reasoning),
@@ -1381,7 +1384,7 @@ export function resolveDiscoveryApi(spec: ModelSpec<Api>, providerType: string):
  * {@link resolveModelPolicy} without resolving the compat and thinking
  * policies, which dominate its cost on catalog-wide scans.
  */
-export function resolveCatalogAxes(spec: CatalogPolicyInputs, route?: ResolveRoute): Record<string, unknown> {
+export function resolveCatalogAxes(spec: CatalogAxesInputs, route?: ResolveRoute): Record<string, unknown> {
 	const target = buildResolveTarget(spec, resolveIdentity(spec));
 	target.upstream = route?.upstream;
 	return resolveCascade(target).catalog;

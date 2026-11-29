@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { cfgEditFuzzyMatch, cfgEditMode, cfgEditModelVariants } from "@oh-my-pi/pi-coding-agent/edit/settings";
 import { type EditMode } from "@oh-my-pi/pi-coding-agent/tools/details/edit";
@@ -170,6 +171,117 @@ describe("resolveEditMode", () => {
 		expect(resolveEditMode(createSession({ activeModel: "openrouter/moonshotai/Kimi-K2-Instruct" }))).toBe(
 			"hashline",
 		);
+	});
+
+	test("falls back from hashline to replace for antigravity-cli models while respecting explicit overrides", () => {
+		expect(resolveEditMode(createSession({ activeModel: "antigravity-cli/gemini-4-neon" }))).toBe("replace");
+		expect(resolveEditMode(createSession({ activeModel: "antigravity-cli/unknown-discovered-model" }))).toBe(
+			"replace",
+		);
+		expect(resolveEditMode(createSession({ activeModel: "google/gemini-4-neon" }))).toBe("hashline");
+		expect(
+			resolveEditMode(createSession({ activeModel: "antigravity-cli/gemini-4-neon", modelVariant: "hashline" })),
+		).toBe("hashline");
+
+		Bun.env.PI_STRICT_EDIT_MODE = "1";
+		expect(resolveEditMode(createSession({ activeModel: "antigravity-cli/gemini-4-neon" }))).toBe("hashline");
+	});
+
+	test("preserves pinned upstream routes for overrides without breaking family fallbacks", () => {
+		const neonModel = getBundledModel("antigravity-cli", "gemini-4-neon");
+		const overrideSettings = Settings.isolated();
+		cfgEditMode.set(overrideSettings, "hashline");
+		cfgEditModelVariants.set(overrideSettings, {
+			"antigravity-cli/gemini-4-neon": "hashline",
+			"openrouter/z-ai/glm-4.7@cerebras": "apply_patch",
+		});
+		expect(resolveEditMode({ settings: overrideSettings, getActiveModel: () => neonModel })).toBe("hashline");
+
+		const baseOpenRouterModel = getBundledModel<"openai-completions">("openrouter", "z-ai/glm-4.7");
+		const pinnedGlm = {
+			...baseOpenRouterModel,
+			compat: { ...baseOpenRouterModel.compat, openRouterRouting: { only: ["cerebras"] } },
+		};
+		expect(resolveEditMode({ settings: overrideSettings, getActiveModel: () => pinnedGlm })).toBe("apply_patch");
+
+		// A tiered upstream pin on Qwen 3.8 must not alter its unpinned family fallback.
+		const baseQwen = getBundledModel<"openai-completions">("openrouter", "qwen/qwen3.8-27b");
+		const pinnedQwen = {
+			...baseQwen,
+			compat: { ...baseQwen.compat, openRouterRouting: { only: ["deepinfra/turbo"] } },
+		};
+		const defaultSettings = Settings.isolated();
+		cfgEditMode.set(defaultSettings, "hashline");
+		expect(resolveEditMode({ settings: defaultSettings, getActiveModel: () => pinnedQwen })).toBe("replace");
+		expect(resolveEditMode(createSession({ activeModel: "openrouter/qwen/qwen3.8-27b:high@deepinfra/turbo" }))).toBe(
+			"replace",
+		);
+		expect(resolveEditMode(createSession({ activeModel: "openrouter/qwen/qwen3.8-27b@deepinfra/turbo:high" }))).toBe(
+			"replace",
+		);
+		expect(resolveEditMode(createSession({ activeModel: "openrouter/qwen/qwen3.8-27b:nitro@deepinfra/turbo" }))).toBe(
+			"replace",
+		);
+
+		// Route-specific overrides apply consistently regardless of whether :high precedes or follows @upstream,
+		// whether one or both getters are supplied, and longest-key-wins still beats shorter generic patterns.
+		const routeOverrideSettings = Settings.isolated();
+		cfgEditMode.set(routeOverrideSettings, "hashline");
+		cfgEditModelVariants.set(routeOverrideSettings, {
+			qwen: "patch",
+			"openrouter/qwen/qwen3.8-27b@deepinfra/turbo": "apply_patch",
+		});
+		expect(
+			resolveEditMode({
+				settings: routeOverrideSettings,
+				getActiveModelString: () => "openrouter/qwen/qwen3.8-27b:high@deepinfra/turbo",
+			}),
+		).toBe("apply_patch");
+		expect(
+			resolveEditMode({
+				settings: routeOverrideSettings,
+				getActiveModelString: () => "openrouter/qwen/qwen3.8-27b@deepinfra/turbo:high",
+			}),
+		).toBe("apply_patch");
+		expect(
+			resolveEditMode({
+				settings: routeOverrideSettings,
+				getActiveModel: () => pinnedQwen,
+				getActiveModelString: () => "openrouter/qwen/qwen3.8-27b:high@deepinfra/turbo",
+			}),
+		).toBe("apply_patch");
+
+		const exactOverrideSettings = Settings.isolated();
+		cfgEditMode.set(exactOverrideSettings, "hashline");
+		cfgEditModelVariants.set(exactOverrideSettings, {
+			qwen: "patch",
+			"openrouter/qwen/qwen3.8-27b:high@deepinfra/turbo": "apply_patch",
+		});
+		expect(
+			resolveEditMode({
+				settings: exactOverrideSettings,
+				getActiveModelString: () => "openrouter/qwen/qwen3.8-27b:high@deepinfra/turbo",
+			}),
+		).toBe("apply_patch");
+	});
+
+	test("handles ambiguous custom model IDs without throwing while retaining provider defaults", () => {
+		expect(resolveEditMode(createSession({ activeModel: "local/qwen3-next-qwen3-omni" }))).toBe("hashline");
+		expect(resolveEditMode(createSession({ activeModel: "antigravity-cli/qwen3-next-qwen3-omni" }))).toBe("replace");
+	});
+
+	test("preserves literal @ model IDs in string-only edit-mode resolution", () => {
+		const cfDeepSeekId = "workers-ai/@cf/deepseek-ai/deepseek-v4-flash-0731";
+		const cfDeepSeek = getBundledModel("cloudflare-ai-gateway", cfDeepSeekId);
+		const defaultSettings = Settings.isolated();
+		cfgEditMode.set(defaultSettings, "hashline");
+		expect(resolveEditMode({ settings: defaultSettings, getActiveModel: () => cfDeepSeek })).toBe("replace");
+		expect(resolveEditMode(createSession({ activeModel: `cloudflare-ai-gateway/${cfDeepSeekId}` }))).toBe("replace");
+		expect(resolveEditMode(createSession({ activeModel: `cloudflare-ai-gateway/${cfDeepSeekId}:high` }))).toBe(
+			"replace",
+		);
+		expect(resolveEditMode(createSession({ activeModel: `my-gateway/${cfDeepSeekId}` }))).toBe("replace");
+		expect(resolveEditMode(createSession({ activeModel: `my-gateway/${cfDeepSeekId}:high` }))).toBe("replace");
 	});
 });
 

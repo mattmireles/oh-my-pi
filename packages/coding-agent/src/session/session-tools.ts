@@ -1166,10 +1166,7 @@ export class SessionTools {
 	#getEditModeSession() {
 		return {
 			settings: this.#host.settings,
-			getActiveModelString: () => {
-				const model = this.#host.model();
-				return model ? formatModelString(model) : undefined;
-			},
+			getActiveModel: () => this.#host.model(),
 		} as const;
 	}
 

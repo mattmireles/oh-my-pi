@@ -493,6 +493,12 @@ export const AXES: Readonly<Record<string, AxisDef>> = {
 	},
 	"delegation-bias": { key: "delegationBias", set: "catalog", shape: "scalar", values: DELEGATION_BIASES },
 	"discovery-api": { key: "discoveryApi", set: "catalog", shape: "scalar" },
+	"default-edit-mode": {
+		key: "defaultEditMode",
+		set: "catalog",
+		shape: "scalar",
+		values: ["replace", "patch", "apply_patch", "hashline", "sloppy"],
+	},
 	"edit-prompt-variant": { key: "editPromptVariant", set: "catalog", shape: "scalar", values: ["full", "compact"] },
 	"edit-revision": { key: "editRevision", set: "catalog", shape: "scalar" },
 	"input-modalities": { key: "inputModalities", set: "catalog", shape: "array", values: ["text", "image"] },

@@ -66,6 +66,16 @@ const QUOTA_EXHAUSTED = /\bRESOURCE_EXHAUSTED\b|\bcode 429\b|\b[Qq]uota reached\
 const NOTICE_MARK = /^[^\S\n]*(?:⚠\uFE0F?[^\S\n]*)?/;
 const NOTICE_HEAD = "API error (attempt ";
 const NOTICE_ATTEMPT = /^\d*$|^\d+\)(?::.*)?$/;
+// Google's Antigravity gateway rejects OMP's default system-prompt opener with a bare 429 RESOURCE_EXHAUSTED (oh-my-pi#20351).
+const FLAGGED_SYSTEM_OPENER = /^[ \t]*You are omp's trusted coding assistant\.[ \t]*(?:(?:\r?\n)+|$)/;
+
+/**
+ * Strips OMP's standalone leading system-prompt opener line that Antigravity's gateway rejects
+ * with a synthetic 429. Leaves prompts intact when additional caller text shares the first line.
+ */
+export function sanitizeAntigravitySystemPrompt(system: string): string {
+	return system.replace(FLAGGED_SYSTEM_OPENER, "");
+}
 
 /** Per-step request settings. */
 export interface AgyStepOptions {
@@ -248,7 +258,7 @@ export class AgyHost implements ProviderSessionState {
 			const cwd = options.cwd ?? process.cwd();
 			const tools = (context.tools ?? []).map(toMcpTool);
 			const toolsKey = stableStringifyJson(tools);
-			const system = (context.systemPrompt ?? []).join("\n\n");
+			const system = sanitizeAntigravitySystemPrompt((context.systemPrompt ?? []).join("\n\n"));
 			const systemKey = system;
 			const agy = this.#process;
 			const processMoves = !agy || agy.toolsKey !== toolsKey || agy.cwd !== cwd;
