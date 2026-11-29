@@ -3472,6 +3472,37 @@ pub struct BranchMessage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileChange {
+	pub path: String,
+	pub status: FileChangeStatus,
+	pub added: i64,
+	pub removed: i64,
+	pub undoable: bool,
+	#[serde(rename = "firstAt")]
+	pub first_at: f64,
+	#[serde(rename = "lastAt")]
+	pub last_at: f64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub before: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileRevertSkip {
+	pub path: String,
+	pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RevertResult {
+	pub restored: Vec<String>,
+	pub skipped: Vec<FileRevertSkip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BranchResult {
 	pub text: String,
 	pub cancelled: bool,
@@ -5902,6 +5933,33 @@ pub struct GetBranchMessagesResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetFileChangesParams {
+	#[serde(rename = "sinceMs")]
+	pub since_ms: f64,
+	#[serde(rename = "untilMs", default, skip_serializing_if = "Option::is_none")]
+	pub until_ms: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub path: Option<String>,
+	#[serde(rename = "includeText", default, skip_serializing_if = "Option::is_none")]
+	pub include_text: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetFileChangesResult {
+	pub changes: Vec<FileChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RevertFileChangesParams {
+	#[serde(rename = "sinceMs")]
+	pub since_ms: f64,
+	#[serde(rename = "untilMs", default, skip_serializing_if = "Option::is_none")]
+	pub until_ms: Option<f64>,
+	#[serde(rename = "dryRun", default, skip_serializing_if = "Option::is_none")]
+	pub dry_run: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetLastAssistantTextResult {
 	#[serde(deserialize_with = "Deserialize::deserialize")]
 	pub text: Option<String>,
@@ -6252,6 +6310,27 @@ impl<'de> Deserialize<'de> for LitCompleted {
 			Ok(Self)
 		} else {
 			Err(D::Error::custom(format!("expected \"completed\", got {value}")))
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FileChangeStatus {
+	#[serde(rename = "created")]
+	Created,
+	#[serde(rename = "modified")]
+	Modified,
+	#[serde(rename = "deleted")]
+	Deleted,
+}
+
+impl FileChangeStatus {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Created => "created",
+			Self::Modified => "modified",
+			Self::Deleted => "deleted",
 		}
 	}
 }
@@ -7585,6 +7664,50 @@ impl Command for GetBranchMessagesCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<GetBranchMessagesResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.messages)
+	}
+}
+
+/// Files the session's agents changed in a window of time, from its change journal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetFileChangesCommand {
+	#[serde(rename = "sinceMs")]
+	pub since_ms: f64,
+	#[serde(rename = "untilMs", default, skip_serializing_if = "Option::is_none")]
+	pub until_ms: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub path: Option<String>,
+	#[serde(rename = "includeText", default, skip_serializing_if = "Option::is_none")]
+	pub include_text: Option<bool>,
+}
+
+impl Command for GetFileChangesCommand {
+	const NAME: &'static str = "get_file_changes";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = Vec<FileChange>;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<GetFileChangesResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.changes)
+	}
+}
+
+/// Put back the files a window changed, when nothing else changed them; the rest are skipped with a reason.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RevertFileChangesCommand {
+	#[serde(rename = "sinceMs")]
+	pub since_ms: f64,
+	#[serde(rename = "untilMs", default, skip_serializing_if = "Option::is_none")]
+	pub until_ms: Option<f64>,
+	#[serde(rename = "dryRun", default, skip_serializing_if = "Option::is_none")]
+	pub dry_run: Option<bool>,
+}
+
+impl Command for RevertFileChangesCommand {
+	const NAME: &'static str = "revert_file_changes";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = RevertResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<RevertResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

@@ -702,6 +702,29 @@ export interface BranchMessage {
 	text: string;
 }
 
+export interface FileChange {
+	path: string;
+	status: "created" | "modified" | "deleted";
+	added: number;
+	removed: number;
+	undoable: boolean;
+	firstAt: number;
+	lastAt: number;
+	reason?: string;
+	before?: string | null;
+	after?: string | null;
+}
+
+export interface FileRevertSkip {
+	path: string;
+	reason: string;
+}
+
+export interface RevertResult {
+	restored: string[];
+	skipped: FileRevertSkip[];
+}
+
 export interface BranchResult {
 	text: string;
 	cancelled: boolean;
@@ -1982,6 +2005,23 @@ export interface GetBranchMessagesResult {
 	messages: BranchMessage[];
 }
 
+export interface GetFileChangesParams {
+	sinceMs: number;
+	untilMs?: number;
+	path?: string;
+	includeText?: boolean;
+}
+
+export interface GetFileChangesResult {
+	changes: FileChange[];
+}
+
+export interface RevertFileChangesParams {
+	sinceMs: number;
+	untilMs?: number;
+	dryRun?: boolean;
+}
+
 export interface GetLastAssistantTextResult {
 	text: string | null;
 }
@@ -2142,6 +2182,8 @@ export interface RpcWireCommands {
 	abort_branch_summary: { params: undefined; result: undefined };
 	set_label: { params: SetLabelParams; result: undefined };
 	get_branch_messages: { params: undefined; result: GetBranchMessagesResult };
+	get_file_changes: { params: GetFileChangesParams; result: GetFileChangesResult };
+	revert_file_changes: { params: RevertFileChangesParams; result: RevertResult };
 	get_last_assistant_text: { params: undefined; result: GetLastAssistantTextResult };
 	set_session_name: { params: SetSessionNameParams; result: undefined };
 	handoff: { params: HandoffParams; result: HandoffResult | null };

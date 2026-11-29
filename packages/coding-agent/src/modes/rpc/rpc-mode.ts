@@ -11,6 +11,8 @@
  * - Prompt completion: one `prompt_result` per accepted prompt, correlated by the command `id`
  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
  */
+import { fileChanges, revertFileChanges } from "../../commit/selective/file-history";
+import { ChangeJournal } from "../../commit/selective/journal";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
@@ -2988,6 +2990,28 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			case "get_branch_messages": {
 				const messages = session.getUserMessagesForBranching();
 				return success(id, "get_branch_messages", { messages });
+			}
+
+			// Borg's Files changed card, Undo and "rewind conversation and code" (file-history.ts).
+			case "get_file_changes":
+			case "revert_file_changes": {
+				if (typeof command.sinceMs !== "number") return error(id, command.type, "sinceMs must be a number");
+				const dir = session.sessionManager.getArtifactsDir();
+				if (!dir) return error(id, command.type, "This session keeps no change journal");
+				const journal = ChangeJournal.at(dir);
+				if (command.type === "get_file_changes") {
+					const changes = await fileChanges(journal, command);
+					return success(id, "get_file_changes", { changes });
+				}
+				if (session.isBusyForSnapshot && command.dryRun !== true) {
+					return error(
+						id,
+						"revert_file_changes",
+						new SessionBusyError("undo file changes").message,
+						"session_busy",
+					);
+				}
+				return success(id, "revert_file_changes", await revertFileChanges(journal, command));
 			}
 
 			case "get_last_assistant_text": {

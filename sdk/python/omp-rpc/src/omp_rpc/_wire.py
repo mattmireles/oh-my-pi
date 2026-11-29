@@ -878,6 +878,32 @@ class BranchMessage:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class FileChange:
+    path: str
+    status: Literal["created", "modified", "deleted"]
+    added: int
+    removed: int
+    undoable: bool
+    first_at: float
+    last_at: float
+    reason: str | None = None
+    before: str | None = None
+    after: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class FileRevertSkip:
+    path: str
+    reason: str
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class RevertResult:
+    restored: tuple[str, ...]
+    skipped: tuple[FileRevertSkip, ...]
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class BranchResult:
     text: str
     cancelled: bool
@@ -2390,6 +2416,38 @@ def parse_branch_message(value: object, path: str = "BranchMessage") -> BranchMe
     return BranchMessage(
         entry_id=required(payload, "entryId", decode_str, path),
         text=required(payload, "text", decode_str, path),
+    )
+
+
+def parse_file_change(value: object, path: str = "FileChange") -> FileChange:
+    payload = expect_object(value, path)
+    return FileChange(
+        path=required(payload, "path", decode_str, path),
+        status=required(payload, "status", cast('Decoder[Literal["created", "modified", "deleted"]]', literal(frozenset({"created", "modified", "deleted"}))), path),
+        added=required(payload, "added", decode_int, path),
+        removed=required(payload, "removed", decode_int, path),
+        undoable=required(payload, "undoable", decode_bool, path),
+        first_at=required(payload, "firstAt", decode_float, path),
+        last_at=required(payload, "lastAt", decode_float, path),
+        reason=optional(payload, "reason", decode_str, path),
+        before=optional(payload, "before", nullable(decode_str), path),
+        after=optional(payload, "after", nullable(decode_str), path),
+    )
+
+
+def parse_file_revert_skip(value: object, path: str = "FileRevertSkip") -> FileRevertSkip:
+    payload = expect_object(value, path)
+    return FileRevertSkip(
+        path=required(payload, "path", decode_str, path),
+        reason=required(payload, "reason", decode_str, path),
+    )
+
+
+def parse_revert_result(value: object, path: str = "RevertResult") -> RevertResult:
+    payload = expect_object(value, path)
+    return RevertResult(
+        restored=required(payload, "restored", array(decode_str), path),
+        skipped=required(payload, "skipped", array(parse_file_revert_skip), path),
     )
 
 
@@ -4002,6 +4060,28 @@ class WireClient:
         params: dict[str, object] = {}
         return required(expect_object(self._command("get_branch_messages", params), "get_branch_messages"), "messages", array(parse_branch_message), "get_branch_messages")
 
+    def get_file_changes(self, since_ms: float, *, until_ms: float | None = None, path: str | None = None, include_text: bool | None = None) -> tuple[FileChange, ...]:
+        """Files the session's agents changed in a window of time, from its change journal."""
+        params: dict[str, object] = {}
+        params["sinceMs"] = since_ms
+        if until_ms is not None:
+            params["untilMs"] = until_ms
+        if path is not None:
+            params["path"] = path
+        if include_text is not None:
+            params["includeText"] = include_text
+        return required(expect_object(self._command("get_file_changes", params), "get_file_changes"), "changes", array(parse_file_change), "get_file_changes")
+
+    def revert_file_changes(self, since_ms: float, *, until_ms: float | None = None, dry_run: bool | None = None) -> RevertResult:
+        """Put back the files a window changed, when nothing else changed them; the rest are skipped with a reason."""
+        params: dict[str, object] = {}
+        params["sinceMs"] = since_ms
+        if until_ms is not None:
+            params["untilMs"] = until_ms
+        if dry_run is not None:
+            params["dryRun"] = dry_run
+        return parse_revert_result(self._command("revert_file_changes", params), "revert_file_changes")
+
     def get_last_assistant_text(self) -> str | None:
         """Text of the last assistant message, if any."""
         params: dict[str, object] = {}
@@ -4391,8 +4471,10 @@ __all__ = [
     "ExtensionUiRequest",
     "FallbackContent",
     "FastModeResult",
+    "FileChange",
     "FileMentionItem",
     "FileMentionMessage",
+    "FileRevertSkip",
     "FormUiRequest",
     "GetPendingInteractionsResult",
     "GetSessionLeaseResult",
@@ -4462,6 +4544,7 @@ __all__ = [
     "RestoredQueuedMessage",
     "RetryFallbackAppliedEvent",
     "RetryFallbackSucceededEvent",
+    "RevertResult",
     "RpcAgentEvent",
     "RpcFrameErrorEvent",
     "RpcNotification",
@@ -4594,8 +4677,10 @@ __all__ = [
     "parse_extension_ui_request",
     "parse_fallback_content",
     "parse_fast_mode_result",
+    "parse_file_change",
     "parse_file_mention_item",
     "parse_file_mention_message",
+    "parse_file_revert_skip",
     "parse_form_ui_request",
     "parse_get_pending_interactions_result",
     "parse_get_session_lease_result",
@@ -4655,6 +4740,7 @@ __all__ = [
     "parse_restored_queued_message",
     "parse_retry_fallback_applied_event",
     "parse_retry_fallback_succeeded_event",
+    "parse_revert_result",
     "parse_rpc_agent_event",
     "parse_rpc_frame_error_event",
     "parse_rpc_reconnect_capabilities",

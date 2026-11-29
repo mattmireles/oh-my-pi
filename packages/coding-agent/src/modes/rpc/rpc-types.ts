@@ -4,6 +4,7 @@
  * Commands are sent as JSON lines on stdin.
  * Responses and events are emitted as JSON lines on stdout.
  */
+import type { FileChange, RevertResult } from "../../commit/selective/file-history";
 import type { AgentMessage, AgentToolResult, ThinkingLevel, ToolLoadMode } from "@oh-my-pi/pi-agent-core";
 import type { CompactionResult } from "@oh-my-pi/pi-agent-core/compaction";
 import type {
@@ -150,6 +151,8 @@ export type RpcCommand =
 	| { id?: string; type: "abort_branch_summary" }
 	| { id?: string; type: "set_label"; entryId: string; label?: string }
 	| { id?: string; type: "get_branch_messages" }
+	| { id?: string; type: "get_file_changes"; sinceMs: number; untilMs?: number; path?: string; includeText?: boolean }
+	| { id?: string; type: "revert_file_changes"; sinceMs: number; untilMs?: number; dryRun?: boolean }
 	| { id?: string; type: "get_last_assistant_text" }
 	| { id?: string; type: "set_session_name"; name: string }
 	| { id?: string; type: "handoff"; customInstructions?: string }
@@ -642,6 +645,14 @@ export type RpcResponse =
 			success: true;
 			data: { messages: Array<{ entryId: string; text: string }> };
 	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "get_file_changes";
+			success: true;
+			data: { changes: FileChange[] };
+	  }
+	| { id?: string; type: "response"; command: "revert_file_changes"; success: true; data: RevertResult }
 	| {
 			id?: string;
 			type: "response";

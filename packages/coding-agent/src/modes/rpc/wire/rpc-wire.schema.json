@@ -727,6 +727,28 @@
 				"clientOmit": []
 			},
 			{
+				"name": "get_file_changes",
+				"doc": "Files the session's agents changed in a window of time, from its change journal.",
+				"params": "GetFileChangesParams",
+				"result": "GetFileChangesResult",
+				"nullable": false,
+				"unwrap": "changes",
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "revert_file_changes",
+				"doc": "Put back the files a window changed, when nothing else changed them; the rest are skipped with a reason.",
+				"params": "RevertFileChangesParams",
+				"result": "RevertResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "get_last_assistant_text",
 				"doc": "Text of the last assistant message, if any.",
 				"params": null,
@@ -3323,6 +3345,105 @@
 			"required": [
 				"entryId",
 				"text"
+			]
+		},
+		"FileChange": {
+			"type": "object",
+			"properties": {
+				"path": {
+					"type": "string"
+				},
+				"status": {
+					"enum": [
+						"created",
+						"modified",
+						"deleted"
+					],
+					"type": "string"
+				},
+				"added": {
+					"type": "integer"
+				},
+				"removed": {
+					"type": "integer"
+				},
+				"undoable": {
+					"type": "boolean"
+				},
+				"firstAt": {
+					"type": "number"
+				},
+				"lastAt": {
+					"type": "number"
+				},
+				"reason": {
+					"type": "string"
+				},
+				"before": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"after": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				}
+			},
+			"required": [
+				"path",
+				"status",
+				"added",
+				"removed",
+				"undoable",
+				"firstAt",
+				"lastAt"
+			]
+		},
+		"FileRevertSkip": {
+			"type": "object",
+			"properties": {
+				"path": {
+					"type": "string"
+				},
+				"reason": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"path",
+				"reason"
+			]
+		},
+		"RevertResult": {
+			"type": "object",
+			"properties": {
+				"restored": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"skipped": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/FileRevertSkip"
+					}
+				}
+			},
+			"required": [
+				"restored",
+				"skipped"
 			]
 		},
 		"BranchResult": {
@@ -7422,6 +7543,57 @@
 			},
 			"required": [
 				"messages"
+			]
+		},
+		"GetFileChangesParams": {
+			"type": "object",
+			"properties": {
+				"sinceMs": {
+					"type": "number"
+				},
+				"untilMs": {
+					"type": "number"
+				},
+				"path": {
+					"type": "string"
+				},
+				"includeText": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"sinceMs"
+			]
+		},
+		"GetFileChangesResult": {
+			"type": "object",
+			"properties": {
+				"changes": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/FileChange"
+					}
+				}
+			},
+			"required": [
+				"changes"
+			]
+		},
+		"RevertFileChangesParams": {
+			"type": "object",
+			"properties": {
+				"sinceMs": {
+					"type": "number"
+				},
+				"untilMs": {
+					"type": "number"
+				},
+				"dryRun": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"sinceMs"
 			]
 		},
 		"GetLastAssistantTextResult": {

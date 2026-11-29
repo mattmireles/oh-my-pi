@@ -3116,6 +3116,106 @@ func (v *BranchMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type FileChange struct {
+	Path     string           `json:"path"`
+	Status   FileChangeStatus `json:"status"`
+	Added    int64            `json:"added"`
+	Removed  int64            `json:"removed"`
+	Undoable bool             `json:"undoable"`
+	FirstAt  float64          `json:"firstAt"`
+	LastAt   float64          `json:"lastAt"`
+	Reason   *string          `json:"reason,omitempty"`
+	Before   *string          `json:"before,omitempty"`
+	After    *string          `json:"after,omitempty"`
+}
+
+func (v *FileChange) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "FileChange", v.decodeFrom)
+}
+
+func (v *FileChange) decodeFrom(raw map[string]json.RawMessage) error {
+	var out FileChange
+	d := fieldDecoder{raw: raw, owner: "FileChange"}
+	d.required("path", &out.Path)
+	d.required("status", &out.Status)
+	d.required("added", &out.Added)
+	d.required("removed", &out.Removed)
+	d.required("undoable", &out.Undoable)
+	d.required("firstAt", &out.FirstAt)
+	d.required("lastAt", &out.LastAt)
+	d.optional("reason", &out.Reason)
+	d.optional("before", &out.Before)
+	d.optional("after", &out.After)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type FileChangeStatus string
+
+const (
+	FileChangeStatusCreated  FileChangeStatus = "created"
+	FileChangeStatusModified FileChangeStatus = "modified"
+	FileChangeStatusDeleted  FileChangeStatus = "deleted"
+)
+
+func (v *FileChangeStatus) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "FileChangeStatus")
+	if err != nil {
+		return err
+	}
+	switch value := FileChangeStatus(s); value {
+	case FileChangeStatusCreated, FileChangeStatusModified, FileChangeStatusDeleted:
+		*v = value
+		return nil
+	}
+	return unknownValue("FileChangeStatus", s)
+}
+
+type FileRevertSkip struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+func (v *FileRevertSkip) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "FileRevertSkip", v.decodeFrom)
+}
+
+func (v *FileRevertSkip) decodeFrom(raw map[string]json.RawMessage) error {
+	var out FileRevertSkip
+	d := fieldDecoder{raw: raw, owner: "FileRevertSkip"}
+	d.required("path", &out.Path)
+	d.required("reason", &out.Reason)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type RevertResult struct {
+	Restored []string         `json:"restored"`
+	Skipped  []FileRevertSkip `json:"skipped"`
+}
+
+func (v *RevertResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "RevertResult", v.decodeFrom)
+}
+
+func (v *RevertResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out RevertResult
+	d := fieldDecoder{raw: raw, owner: "RevertResult"}
+	d.required("restored", &out.Restored)
+	d.required("skipped", &out.Skipped)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type BranchResult struct {
 	Text      string `json:"text"`
 	Cancelled bool   `json:"cancelled"`
@@ -7994,6 +8094,25 @@ func (v *GetBranchMessagesResult) decodeFrom(raw map[string]json.RawMessage) err
 	return nil
 }
 
+type GetFileChangesResult struct {
+	Changes []FileChange `json:"changes"`
+}
+
+func (v *GetFileChangesResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "GetFileChangesResult", v.decodeFrom)
+}
+
+func (v *GetFileChangesResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out GetFileChangesResult
+	d := fieldDecoder{raw: raw, owner: "GetFileChangesResult"}
+	d.required("changes", &out.Changes)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type GetLastAssistantTextResult struct {
 	Text *string `json:"text"`
 }
@@ -8863,6 +8982,35 @@ func (c Commands) GetBranchMessages(ctx context.Context) ([]BranchMessage, error
 	var out GetBranchMessagesResult
 	err := c.call(ctx, "get_branch_messages", nil, 0, &out)
 	return out.Messages, err
+}
+
+// GetFileChangesCommand holds the parameters of "get_file_changes".
+type GetFileChangesCommand struct {
+	SinceMs     float64  `json:"sinceMs"`
+	UntilMs     *float64 `json:"untilMs,omitempty"`
+	Path        *string  `json:"path,omitempty"`
+	IncludeText *bool    `json:"includeText,omitempty"`
+}
+
+// GetFileChanges sends "get_file_changes": Files the session's agents changed in a window of time, from its change journal.
+func (c Commands) GetFileChanges(ctx context.Context, p GetFileChangesCommand) ([]FileChange, error) {
+	var out GetFileChangesResult
+	err := c.call(ctx, "get_file_changes", p, 0, &out)
+	return out.Changes, err
+}
+
+// RevertFileChangesCommand holds the parameters of "revert_file_changes".
+type RevertFileChangesCommand struct {
+	SinceMs float64  `json:"sinceMs"`
+	UntilMs *float64 `json:"untilMs,omitempty"`
+	DryRun  *bool    `json:"dryRun,omitempty"`
+}
+
+// RevertFileChanges sends "revert_file_changes": Put back the files a window changed, when nothing else changed them; the rest are skipped with a reason.
+func (c Commands) RevertFileChanges(ctx context.Context, p RevertFileChangesCommand) (RevertResult, error) {
+	var out RevertResult
+	err := c.call(ctx, "revert_file_changes", p, 0, &out)
+	return out, err
 }
 
 // GetLastAssistantText sends "get_last_assistant_text": Text of the last assistant message, if any.

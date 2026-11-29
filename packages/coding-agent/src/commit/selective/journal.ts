@@ -166,6 +166,20 @@ function lineDelta(from: readonly string[], to: readonly string[]): LineDelta {
 	]);
 }
 
+/** Lines added and removed turning `from` into `to` (`null`: absent), as the journal counts them. */
+export function lineChangeCounts(from: string | null, to: string | null): { added: number; removed: number } {
+	let added = 0;
+	let removed = 0;
+	// Counted as git counts them: a final newline ends the last line, it does not start another.
+	const lines = (text: string | null) =>
+		text === null ? [] : (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
+	for (const [, gone, inserted] of lineDelta(lines(from), lines(to))) {
+		removed += gone;
+		added += inserted.length;
+	}
+	return { added, removed };
+}
+
 /** `lines` with `delta` applied; `undefined` when the delta does not fit them. */
 function applyDelta(lines: readonly string[], delta: LineDelta): readonly string[] | undefined {
 	if (delta.length === 0) return lines;
@@ -303,6 +317,29 @@ export class ChangeJournal {
 			writes.push({ agent: record.agent, before: before.text, after: tip.text });
 		}
 		return writes.length > 0 ? writes : undefined;
+	}
+
+	/**
+	 * Replay `records` (one path's changes, oldest first) like {@link snapshots}, but keep one entry
+	 * per record, in order: the content around its write, or `undefined` for a record that could not
+	 * be replayed. Undo needs every record of a window, not the tail after the last break.
+	 */
+	async history(records: readonly ChangeRecord[]): Promise<Array<RecordedWrite | undefined>> {
+		const writes: Array<RecordedWrite | undefined> = [];
+		let tip: Content | undefined;
+		for (const record of records) {
+			const before = await this.#contentBefore(record, tip);
+			const edit = record.edit === undefined ? undefined : await this.#loadDelta(record.edit);
+			const lines = before && edit && applyDelta(before.lines, edit);
+			tip = lines && { lines, text: fromLines(lines) };
+			if (!before || !tip || contentSum(tip.text) !== record.sum) {
+				writes.push(undefined);
+				tip = undefined;
+				continue;
+			}
+			writes.push({ agent: record.agent, before: before.text, after: tip.text });
+		}
+		return writes;
 	}
 
 	/** Content `record`'s write replaced: its `base`, else what the previous record left (`tip`) plus its `gap`. */
