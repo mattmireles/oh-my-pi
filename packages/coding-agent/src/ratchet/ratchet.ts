@@ -31,6 +31,20 @@ export interface RatchetGoal {
 	hold: string[];
 	/** Direction overrides for guardrails; `cost_usd`/`latency_s` default to lower, everything else to higher. */
 	directions: Record<string, Direction>;
+	/**
+	 * Hard per-row invariants checked on every scored `(case, rep)` row before any Student-t
+	 * comparison. One missing key or one violation reverts the candidate; noise never excuses it.
+	 * `hold` stays statistical, so exactness/parity flags (`exact`, `max_ulp`) belong here.
+	 */
+	invariants?: RatchetInvariant[];
+}
+
+/** A per-row bound: `equals`, `min`, and/or `max`. A bare metric name in `plan()` means `equals: 1` (Boolean `true`). */
+export interface RatchetInvariant {
+	metric: string;
+	min?: number;
+	max?: number;
+	equals?: number;
 }
 
 /** Per-million-token rates for a model the catalog cannot price. */
@@ -104,6 +118,8 @@ export interface GateResult {
 	plateau: boolean;
 	done: boolean;
 	table: string;
+	/** Three-line Negative-Result Tombstone; set only on `revert`. */
+	tombstone?: string;
 }
 
 const FLOW_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -243,7 +259,13 @@ export async function initFlow(cwd: string, flow: string, options: InitOptions):
 }
 
 export interface PlanOptions {
-	goal?: { target: string; direction?: Direction; hold?: string[]; directions?: Record<string, Direction> };
+	goal?: {
+		target: string;
+		direction?: Direction;
+		hold?: string[];
+		directions?: Record<string, Direction>;
+		invariants?: Array<string | RatchetInvariant>;
+	};
 	reps?: number;
 	stop?: { plateau?: number; rounds?: number };
 	command?: string;
@@ -259,6 +281,9 @@ export function applyPlan(state: RatchetState, options: PlanOptions): void {
 			hold: options.goal.hold ?? [],
 			directions: options.goal.directions ?? {},
 		};
+		if (options.goal.invariants && options.goal.invariants.length > 0) {
+			goal.invariants = options.goal.invariants.map(normalizeInvariant);
+		}
 		if (goal.hold.includes(goal.target)) throw new RatchetError("goal.hold must not include the target metric");
 		state.goal = goal;
 	}
@@ -281,6 +306,16 @@ export function applyPlan(state: RatchetState, options: PlanOptions): void {
 	}
 	if (options.command !== undefined) state.command = options.command;
 	if (options.prices) state.prices = { ...state.prices, ...options.prices };
+}
+
+/** A bare metric name means "must be true on every row" (`equals: 1`); objects need at least one bound. */
+export function normalizeInvariant(input: string | RatchetInvariant): RatchetInvariant {
+	const invariant = typeof input === "string" ? { metric: input, equals: 1 } : { ...input };
+	if (!invariant.metric) throw new RatchetError("Every invariant needs a metric name");
+	if (invariant.equals === undefined && invariant.min === undefined && invariant.max === undefined) {
+		throw new RatchetError(`Invariant ${invariant.metric} needs equals, min, or max`);
+	}
+	return invariant;
 }
 
 /** Seeded PRNG (mulberry32) so a recorded seed reproduces the split. */
@@ -439,7 +474,8 @@ export async function requireApprovals(cwd: string, state: RatchetState): Promis
 // Results, metrics, cost
 // ---------------------------------------------------------------------------
 
-interface ResultRow {
+/** One `results.jsonl` row: a scored `(prompt_id, rep)` slot. */
+export interface ResultRow {
 	prompt_id: string;
 	rep: number;
 	status?: string;
@@ -642,6 +678,235 @@ function paired(
 	return { ...summary, verdict };
 }
 
+/** Every metric a scored row must carry: target and holds (grade keys are absent on truncated rows), plus every invariant. */
+function requiredMetrics(goal: RatchetGoal, truncated: boolean): string[] {
+	const invariants = (goal.invariants ?? []).map(invariant => invariant.metric);
+	// cost_usd is derived from usage × price; unpriced rows are reported by the guardrail-measurement check instead.
+	const graded = truncated ? [] : [goal.target, ...goal.hold].filter(metric => metric !== "cost_usd");
+	return [...new Set([...graded, ...invariants])];
+}
+
+function violates(invariant: RatchetInvariant, value: number): string | undefined {
+	if (invariant.equals !== undefined && value !== invariant.equals) return `needs == ${invariant.equals}`;
+	if (invariant.min !== undefined && value < invariant.min) return `needs >= ${invariant.min}`;
+	if (invariant.max !== undefined && value > invariant.max) return `needs <= ${invariant.max}`;
+	return undefined;
+}
+
+/**
+ * Hard eligibility, evaluated before any statistics: every row must carry each required metric and
+ * satisfy each invariant. Returns one entry per failing slot (`case#rep: …`), empty when eligible.
+ * Callers: `gateVariant`, `screenCandidates`, `confirmCandidate`.
+ */
+export function hardFailures(
+	goal: RatchetGoal,
+	rows: readonly ResultRow[],
+	costs: readonly (number | undefined)[] = [],
+): string[] {
+	const failures: string[] = [];
+	rows.forEach((row, index) => {
+		const metrics = rowMetrics(row, costs[index]);
+		const problems: string[] = [];
+		for (const metric of requiredMetrics(goal, row.status === "truncated")) {
+			if (!metrics.has(metric)) problems.push(`missing ${metric}`);
+		}
+		for (const invariant of goal.invariants ?? []) {
+			const value = metrics.get(invariant.metric);
+			const why = value === undefined ? undefined : violates(invariant, value);
+			if (why) problems.push(`${invariant.metric}=${value} ${why}`);
+		}
+		if (problems.length > 0) failures.push(`${row.prompt_id}#${row.rep}: ${problems.join(", ")}`);
+	});
+	return failures.sort();
+}
+
+function hardFailureReason(failures: readonly string[], total: number): string {
+	const shown = failures.slice(0, 10).join("; ");
+	return `hard invariant failed on ${failures.length}/${total} slots before statistical ranking: ${shown}${failures.length > 10 ? "; …" : ""}`;
+}
+
+/**
+ * Three-line Negative-Result Tombstone (hypothesis, measured delta, failure reason) so a rejected
+ * branch leaves a greppable record instead of silently disappearing. Callers: `gateVariant`,
+ * `screenCandidates`, and Borg's `scripts/vendor-race.mjs`.
+ */
+export function formatNegativeResultTombstone(input: {
+	variant: string;
+	hypothesis: string;
+	deltaSummary: string;
+	reason: string;
+}): string {
+	const oneLine = (value: string) => value.replace(/\s+/g, " ").trim() || "–";
+	return [
+		`TOMBSTONE ${oneLine(input.variant)}: ${oneLine(input.hypothesis)}`,
+		`delta: ${oneLine(input.deltaSummary)}`,
+		`reason: ${oneLine(input.reason)}`,
+	].join("\n");
+}
+
+function formatDelta(metric: string, delta: PairedDelta | undefined): string {
+	if (!delta || delta.mean === null) return `${metric} unmeasured`;
+	const half = delta.half === null ? "" : ` ±${delta.half.toFixed(3)}`;
+	return `${metric} ${delta.mean >= 0 ? "+" : ""}${delta.mean.toFixed(3)}${half} (${delta.verdict})`;
+}
+
+/** Paired comparison of one split: target verdict plus any guardrail that regressed or cannot be measured. */
+function compareSplit(
+	goal: RatchetGoal,
+	candidate: CaseMeans,
+	reference: CaseMeans,
+	ids: readonly string[],
+): { target: PairedDelta; regressed: string[]; unmeasured: string[] } {
+	const target = paired(candidate, reference, ids, goal.target, goal.direction);
+	const regressed: string[] = [];
+	const unmeasured: string[] = [];
+	for (const metric of goal.hold) {
+		const delta = paired(candidate, reference, ids, metric, metricDirection(goal, metric));
+		if (delta.n < 2) unmeasured.push(metric);
+		else if (delta.verdict === "down") regressed.push(metric);
+	}
+	return { target, regressed, unmeasured };
+}
+
+function directedGain(goal: RatchetGoal, delta: PairedDelta): number {
+	if (delta.mean === null) return Number.NEGATIVE_INFINITY;
+	return goal.direction === "higher" ? delta.mean : -delta.mean;
+}
+
+export interface ScreenedCandidate {
+	variant: string;
+	eligible: boolean;
+	/** Paired train delta of the target vs baseline. */
+	train: PairedDelta;
+	reasons: string[];
+	tombstone?: string;
+}
+
+export interface ScreenResult {
+	/** Eligible candidates by directed train gain, then the ineligible ones. */
+	ranked: ScreenedCandidate[];
+	/** The single candidate allowed to touch the held-out split, if any survived screening. */
+	winner?: string;
+}
+
+/**
+ * Best-of-K screening on `train_ids` only. Each candidate must pass the hard invariants on every
+ * train row, hold every guardrail, and beat the baseline outside noise; the best directed gain
+ * wins. Rows for `test_ids` are refused so the held-out split stays untouched until
+ * `confirmCandidate` runs on the winner alone (picking the max of K inflates the train gain).
+ */
+export function screenCandidates(input: {
+	goal: RatchetGoal;
+	train_ids: readonly string[];
+	test_ids: readonly string[];
+	baseline: readonly ResultRow[];
+	candidates: Record<string, readonly ResultRow[]>;
+	hypotheses?: Record<string, string>;
+}): ScreenResult {
+	const train = new Set(input.train_ids);
+	const test = new Set(input.test_ids);
+	for (const [variant, rows] of Object.entries(input.candidates)) {
+		const touched = rows.filter(row => test.has(row.prompt_id));
+		if (touched.length > 0) {
+			throw new RatchetError(
+				`screenCandidates got held-out rows for ${variant} (${touched[0]!.prompt_id}); run screening on train_ids only`,
+			);
+		}
+	}
+	const reference = caseMeans(
+		input.baseline.filter(row => train.has(row.prompt_id)),
+		[],
+	);
+	const ranked: ScreenedCandidate[] = Object.entries(input.candidates).map(([variant, all]) => {
+		const rows = all.filter(row => train.has(row.prompt_id));
+		const reasons: string[] = [];
+		const failures = hardFailures(input.goal, rows);
+		const missingSlots = input.train_ids.filter(id => !rows.some(row => row.prompt_id === id));
+		const means = caseMeans(rows, []);
+		const split = compareSplit(input.goal, means, reference, input.train_ids);
+		if (missingSlots.length > 0) reasons.push(`no train rows for ${missingSlots.slice(0, 5).join(", ")}`);
+		if (failures.length > 0) reasons.push(hardFailureReason(failures, rows.length));
+		else if (split.unmeasured.length > 0)
+			reasons.push(`guardrail unmeasured on train: ${split.unmeasured.join(", ")}`);
+		else if (split.regressed.length > 0) reasons.push(`guardrail regressed on train: ${split.regressed.join(", ")}`);
+		else if (split.target.verdict !== "up") reasons.push(`${input.goal.target} not better than baseline on train`);
+		const eligible = reasons.length === 0;
+		const candidate: ScreenedCandidate = { variant, eligible, train: split.target, reasons };
+		if (!eligible) {
+			candidate.tombstone = formatNegativeResultTombstone({
+				variant,
+				hypothesis: input.hypotheses?.[variant] ?? variant,
+				deltaSummary: `train ${formatDelta(input.goal.target, split.target)}`,
+				reason: reasons[0]!,
+			});
+		}
+		return candidate;
+	});
+	ranked.sort((a, b) => {
+		if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+		return directedGain(input.goal, b.train) - directedGain(input.goal, a.train) || (a.variant < b.variant ? -1 : 1);
+	});
+	const winner = ranked[0]?.eligible ? ranked[0].variant : undefined;
+	return winner ? { ranked, winner } : { ranked };
+}
+
+export interface ConfirmResult {
+	variant: string;
+	decision: "keep" | "revert";
+	reasons: string[];
+	test: PairedDelta;
+	tombstone?: string;
+}
+
+/**
+ * Held-out confirmation for the single screened winner: hard invariants on every test row first,
+ * then the paired Student-t test-split comparison vs the baseline. Callers: `scripts/vendor-race.mjs`.
+ */
+export function confirmCandidate(input: {
+	goal: RatchetGoal;
+	test_ids: readonly string[];
+	variant: string;
+	baseline: readonly ResultRow[];
+	candidate: readonly ResultRow[];
+	hypothesis?: string;
+}): ConfirmResult {
+	const test = new Set(input.test_ids);
+	const rows = input.candidate.filter(row => test.has(row.prompt_id));
+	const reference = caseMeans(
+		input.baseline.filter(row => test.has(row.prompt_id)),
+		[],
+	);
+	const split = compareSplit(input.goal, caseMeans(rows, []), reference, input.test_ids);
+	const missingSlots = input.test_ids.filter(id => !rows.some(row => row.prompt_id === id));
+	const failures = hardFailures(input.goal, rows);
+	const reasons: string[] = [];
+	if (missingSlots.length > 0) reasons.push(`no test rows for ${missingSlots.slice(0, 5).join(", ")}`);
+	if (failures.length > 0) reasons.push(hardFailureReason(failures, rows.length));
+	else if (split.unmeasured.length > 0) reasons.push(`guardrail unmeasured on test: ${split.unmeasured.join(", ")}`);
+	else if (split.regressed.length > 0) reasons.push(`guardrail regressed on test: ${split.regressed.join(", ")}`);
+	else if (split.target.verdict !== "up") reasons.push(`${input.goal.target} did not hold up on the held-out split`);
+	if (reasons.length === 0) {
+		return {
+			variant: input.variant,
+			decision: "keep",
+			reasons: [`${input.goal.target} confirmed on held-out split`],
+			test: split.target,
+		};
+	}
+	return {
+		variant: input.variant,
+		decision: "revert",
+		reasons,
+		test: split.target,
+		tombstone: formatNegativeResultTombstone({
+			variant: input.variant,
+			hypothesis: input.hypothesis ?? input.variant,
+			deltaSummary: `test ${formatDelta(input.goal.target, split.target)}`,
+			reason: reasons[0]!,
+		}),
+	};
+}
+
 // ---------------------------------------------------------------------------
 // Check and gate
 // ---------------------------------------------------------------------------
@@ -806,10 +1071,25 @@ export async function gateVariant(
 	const truncated = scored.filter(row => row.status === "truncated").length;
 	if (truncated > 0) warnings.push(`${truncated} truncated rows excluded from quality means`);
 	if (data.errors.length > 0) warnings.push(`${data.errors.length} infra error rows recorded in errors.jsonl`);
+	// Hard eligibility runs before any noise-tolerant statistics: one missing grade or one broken
+	// invariant must never average away into a "flat" guardrail (the run4 9/10-exact -> keep defect).
+	const failures = hardFailures(goal, scored, costs);
+	if (variant === "baseline" && failures.length > 0) {
+		const missingKeys = failures.filter(entry => entry.includes("missing "));
+		if (missingKeys.length > 0) {
+			throw new RatchetError(
+				`baseline rows lack required metrics (${missingKeys.slice(0, 10).join("; ")}); every scored row must carry the target, each guardrail, and each invariant`,
+			);
+		}
+		warnings.push(
+			`baseline itself ${hardFailureReason(failures, scored.length)}; every candidate must still pass them all`,
+		);
+	}
+	const hardRevert = variant !== "baseline" && failures.length > 0;
 	// A guardrail with no measurement would read as "flat" and pass silently.
 	const measured = (summary: SplitSummary | undefined) => summary !== undefined && summary.n >= 2;
 	const unmeasured = goal.hold.filter(metric => !measured(train[metric]) || !measured(test[metric]));
-	if (unmeasured.length > 0) {
+	if (!hardRevert && unmeasured.length > 0) {
 		throw new RatchetError(
 			`Guardrail ${unmeasured.join(", ")} has fewer than 2 measured cases on train or test in ${variant}${unpriced.size > 0 ? " (unpriced models; add plan(prices=…))" : ""}; the gate cannot hold a guardrail it cannot measure`,
 		);
@@ -841,6 +1121,9 @@ export async function gateVariant(
 				warnings.push(`Train and test ${goal.target} means differ beyond noise; the split may be unrepresentative`);
 			}
 		}
+	} else if (hardRevert) {
+		decision = "revert";
+		reasons.push(hardFailureReason(failures, scored.length));
 	} else if (erroredOnly.length > 0) {
 		decision = "rerun";
 		reasons.push(
@@ -922,7 +1205,19 @@ export async function gateVariant(
 	await saveState(cwd, state);
 	const table = renderStatusTable(state);
 	await Bun.write(path.join(dir, "status.md"), `# ${state.flow}\n\n${table}\n`);
-	return { variant, decision, reasons, warnings, deltas, best: state.best, plateau, done, table };
+	const gate: GateResult = { variant, decision, reasons, warnings, deltas, best: state.best, plateau, done, table };
+	if (decision === "revert") {
+		const target = deltas[goal.target];
+		gate.tombstone = formatNegativeResultTombstone({
+			variant,
+			hypothesis: change || variant,
+			deltaSummary: target
+				? `train ${formatDelta(goal.target, target.train)}; test ${formatDelta(goal.target, target.test)}`
+				: `${goal.target} not ranked (failed hard eligibility)`,
+			reason: reasons[0] ?? "reverted",
+		});
+	}
+	return gate;
 }
 
 // ---------------------------------------------------------------------------

@@ -36,6 +36,12 @@ const price = type({
 	"cache_read?": "number >= 0",
 	"cache_write?": "number >= 0",
 });
+const invariant = type("string > 0").or({
+	metric: "string > 0",
+	"min?": "number",
+	"max?": "number",
+	"equals?": "number",
+});
 const base = { flow: "string > 0" } as const;
 
 const paramsSchema = type({
@@ -55,6 +61,7 @@ const paramsSchema = type({
 			"direction?": direction,
 			"hold?": "string[]",
 			"directions?": { "[string]": direction },
+			"invariants?": invariant.array(),
 		},
 		"reps?": "number.integer >= 1",
 		"stop?": { "plateau?": "number.integer >= 2", "rounds?": "number.integer >= 1" },

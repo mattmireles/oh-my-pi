@@ -24,7 +24,9 @@ Adapted from the claude-api skill's build-eval, eval-audit, and hillclimb guides
       prices={"model-id": {"in": 3, "out": 15}})
   ```
   - Target: a `grade` key (`score` for scalar grades), `cost_usd`, `latency_s`, or a numeric row field.
-  - Guardrails default to higher-is-better except `cost_usd`/`latency_s`.
+  - Guardrails default to higher-is-better except `cost_usd`/`latency_s`. `hold` is statistical (paired 95% CI), so a 9/10 exactness flag passes it.
+  - `invariants`: hard per-row checks run before any statistics, e.g. `["exact", {"metric": "max_ulp", "max": 1}]` (a bare name means `== 1`/`true`).
+    One missing key or one violating row on a candidate → `revert` with the failing `case#rep` slots. Every scored row must also carry the target and each `hold` key.
   - Cost is priced from the catalog by each row's served `model` × `usage` (+ `judge_model` × `judge_usage`).
     `prices` (USD per MTok) covers models the catalog cannot price.
 - `await r.split({case_id: primary_tag, …}, test_fraction=0.4, seed=None)` — random, stratified by tag, frozen after the baseline gate.
@@ -42,6 +44,7 @@ Adapted from the claude-api skill's build-eval, eval-audit, and hillclimb guides
 
     Fix the rows or add `prices`, then gate again.
   - Slots that only errored force `rerun`, never `keep`.
+  - A `revert` also returns a 3-line `tombstone` (hypothesis, measured delta, reason); keep it in your notes so the dead end is not retried.
 - `await r.train(variant)` — analyzer input: train rows, train trace paths, per-case target history across rounds.
 - `await r.status()` — approvals (`missing | stale | current`) and the round table.
 
