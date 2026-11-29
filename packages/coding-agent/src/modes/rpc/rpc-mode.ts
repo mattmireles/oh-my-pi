@@ -99,6 +99,7 @@ import {
 	type RpcPromptTicket,
 	watchAndReportPromptResult,
 } from "./rpc-prompt-results";
+import { rpcSessionMessage } from "../../session/message-identity";
 import { RpcSessionEventForwarder } from "./rpc-session-events";
 import { isSessionSettled } from "../../session/session-settle";
 import { RpcSessionSettleWatcher, watchedScheduledTurnProbe } from "./rpc-session-settle";
@@ -210,6 +211,7 @@ export class RpcWordPredictor {
 export type * from "./rpc-types";
 
 export type PendingExtensionRequest = {
+	presentation?: { frame: RpcExtensionUIRequest; expiresAt?: number };
 	resolve: (response: RpcExtensionUIResponse) => void;
 	reject: (error: Error) => void;
 };
@@ -224,6 +226,18 @@ export class RpcPendingExtensionRequests extends Map<string, PendingExtensionReq
 			return this;
 		}
 		return super.set(id, request);
+	}
+
+	/** Outstanding questions in emission order. Reading never changes a dialog's decision or deadline. */
+	snapshot(now = Date.now()): RpcExtensionUIRequest[] {
+		const frames: RpcExtensionUIRequest[] = [];
+		for (const { presentation } of this.values()) {
+			if (!presentation) continue;
+			const { frame, expiresAt } = presentation;
+			if (expiresAt === undefined) frames.push(frame);
+			else if (now < expiresAt) frames.push({ ...frame, timeout: expiresAt - now } as RpcExtensionUIRequest);
+		}
+		return frames;
 	}
 
 	/** Reject every active and future extension UI request. */
@@ -1420,7 +1434,16 @@ export function requestRpcEditor(
 	};
 
 	dialogOptions?.signal?.addEventListener("abort", onAbort, { once: true });
+	const frame: RpcExtensionUIRequest = {
+		type: "extension_ui_request",
+		id,
+		method: "editor",
+		title,
+		prefill,
+		promptStyle: editorOptions?.promptStyle,
+	};
 	pendingRequests.set(id, {
+		presentation: { frame },
 		resolve: response => {
 			if ("cancelled" in response && response.cancelled) {
 				finish(undefined);
@@ -1432,14 +1455,7 @@ export function requestRpcEditor(
 		},
 		reject: fail,
 	});
-	output({
-		type: "extension_ui_request",
-		id,
-		method: "editor",
-		title,
-		prefill,
-		promptStyle: editorOptions?.promptStyle,
-	} as RpcExtensionUIRequest);
+	output(frame);
 	return promise;
 }
 
@@ -1488,7 +1504,9 @@ export function requestRpcDialog<T>(
 		}, opts.timeout);
 	}
 
+	const frame = { type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest;
 	pendingRequests.set(id, {
+		presentation: { frame, expiresAt: opts?.timeout === undefined ? undefined : Date.now() + opts.timeout },
 		resolve: response => {
 			cleanup();
 			try {
@@ -1499,7 +1517,7 @@ export function requestRpcDialog<T>(
 		},
 		reject,
 	});
-	output({ type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest);
+	output(frame);
 	return promise;
 }
 /**
@@ -1615,6 +1633,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			maxFrameBytes: MAX_RPC_FRAME_BYTES,
 			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
 			supportsBashExcludeFromContext: true,
+			capabilities: { durableMessageIds: true, pendingInteractions: true },
 		}),
 	);
 	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
@@ -1919,6 +1938,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		rpcUiContext.askDialogEnabled = command.enabled === true;
 		return success(command.id, "set_ask_dialog", { enabled: rpcUiContext.askDialogEnabled });
 	};
+	const pendingInteractions = (id?: string) =>
+		success(id, "get_pending_interactions", { requests: pendingExtensionRequests.snapshot() });
+	const negotiateProtocol = (id: string | undefined, version: unknown) =>
+		version === 2
+			? success(id, "negotiate_protocol", { protocolVersion: 2 })
+			: error(id, "negotiate_protocol", `Unsupported RPC protocol version: ${version}`);
 	const onPromptError = (id: string | undefined, command: string) => (promptError: Error) =>
 		output(error(id, command, promptError.message));
 
@@ -1931,6 +1956,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			inputDispatcher.dispatch(parsed);
 		} else if (isRpcExtensionUIResponse(parsed)) {
 			pendingExtensionRequests.get(parsed.id)?.resolve(parsed);
+		} else if (isRecord(parsed) && parsed.type === "negotiate_protocol") {
+			output(negotiateProtocol(typeof parsed.id === "string" ? parsed.id : undefined, parsed.protocolVersion));
+		} else if (isRecord(parsed) && parsed.type === "get_pending_interactions") {
+			output(pendingInteractions(typeof parsed.id === "string" ? parsed.id : undefined));
 		} else if (isRecord(parsed) && parsed.type === "set_ask_dialog") {
 			output(setAskDialog(parsed as RpcCommand & { type: "set_ask_dialog" }));
 		} else {
@@ -2231,11 +2260,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		const id = command.id;
 
 		switch (command.type) {
-			case "negotiate_protocol": {
-				if (command.protocolVersion !== 2)
-					return error(id, "negotiate_protocol", `Unsupported RPC protocol version: ${command.protocolVersion}`);
-				return success(id, "negotiate_protocol", { protocolVersion: 2 });
-			}
+			case "negotiate_protocol":
+				return negotiateProtocol(id, command.protocolVersion);
+			case "get_pending_interactions":
+				return pendingInteractions(id);
 
 			// =================================================================
 			// Prompting
@@ -2980,7 +3008,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// =================================================================
 
 			case "get_messages": {
-				return success(id, "get_messages", { messages: session.messages });
+				return success(id, "get_messages", { messages: session.messages.map(rpcSessionMessage) });
 			}
 
 			case "get_messages_page": {
@@ -2988,19 +3016,16 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					return error(id, "get_messages_page", RPC_MESSAGES_PAGE_BUSY_ERROR, "session_busy");
 				const messages = session.messages;
 				try {
-					return success(
-						id,
-						"get_messages_page",
-						pageRpcMessages(
-							messages,
-							{
-								sessionId: session.sessionManager.getSessionId(),
-								leafId: session.sessionManager.getLeafId(),
-								messageCount: messages.length,
-							},
-							{ cursor: command.cursor, limit: command.limit },
-						),
+					const page = pageRpcMessages(
+						messages,
+						{
+							sessionId: session.sessionManager.getSessionId(),
+							leafId: session.sessionManager.getLeafId(),
+							messageCount: messages.length,
+						},
+						{ cursor: command.cursor, limit: command.limit },
 					);
+					return success(id, "get_messages_page", page);
 				} catch (pageError) {
 					return error(
 						id,

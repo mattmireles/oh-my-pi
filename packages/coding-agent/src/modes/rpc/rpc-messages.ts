@@ -1,3 +1,4 @@
+import { rpcSessionMessage } from "../../session/message-identity";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { isRecord } from "@oh-my-pi/pi-utils";
 
@@ -111,7 +112,7 @@ export function pageRpcMessages(
 	const page: AgentMessage[] = [];
 	let pageBytes = 2;
 	while (offset + page.length < messages.length && page.length < limit) {
-		const message = messages[offset + page.length];
+		const message = rpcSessionMessage(messages[offset + page.length]);
 		const messageBytes = Buffer.byteLength(JSON.stringify(message), "utf8") + (page.length === 0 ? 0 : 1);
 		if (page.length > 0 && pageBytes + messageBytes > MAX_RPC_MESSAGE_PAGE_BYTES) break;
 		page.push(message);

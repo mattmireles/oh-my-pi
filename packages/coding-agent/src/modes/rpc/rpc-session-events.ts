@@ -3,6 +3,7 @@
  * `messageId` and applies the host's `set_event_filter` selection.
  */
 import type { AssistantMessage, AssistantMessageEvent } from "@oh-my-pi/pi-ai";
+import { rpcSessionMessage } from "../../session/message-identity";
 import type { AgentSessionEvent } from "../../session/agent-session";
 import { toWireEvent, type WireSessionEvent } from "../../session/loop-end-wire";
 import type {
@@ -101,11 +102,17 @@ export class RpcSessionEventForwarder {
 
 	forward(event: AgentSessionEvent): void {
 		const frame = this.#stamp(toWireEvent(event));
+		if (frame.type === "message_start" || frame.type === "message_update" || frame.type === "message_end") {
+			frame.message = rpcSessionMessage(frame.message);
+		}
 		if (this.#filter && !this.#filter.has(frame.type)) return;
 		if (frame.type === "message_update" && this.#messageUpdates === "delta") {
 			this.#output({
 				...frame,
-				message: { role: frame.message.role },
+				message: {
+					role: frame.message.role,
+					...("sessionMessageId" in frame.message && { sessionMessageId: frame.message.sessionMessageId }),
+				},
 				assistantMessageEvent: toDelta(frame.assistantMessageEvent),
 			});
 			return;

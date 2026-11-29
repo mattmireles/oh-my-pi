@@ -264,6 +264,42 @@ await runRpcMode(session);
 		expect(seen).toContain("askDialog:function");
 	}, 30_000);
 
+	it("recovers the original startup interaction and forgets it once answered", async () => {
+		await using temp = await TempDir.create("@rpc-reconnect-dialog-");
+		const child = await spawnStartupDialogRuntime(temp);
+		const stderr = new Response(child.stderr).text();
+		let original: unknown;
+		let answered = false;
+		const send = async (frame: object) => {
+			child.stdin.write(JSON.stringify(frame) + "\n");
+			await child.stdin.flush();
+		};
+		for await (const frame of readJsonl<unknown>(child.stdout)) {
+			if (!isRecord(frame)) continue;
+			if (frame.type === "extension_ui_request" && frame.method === "form") {
+				original = frame;
+				await send({ id: "negotiate", type: "negotiate_protocol", protocolVersion: 2 });
+			} else if (frame.id === "negotiate") {
+				expect(frame.success).toBe(true);
+				await send({ id: "pending", type: "get_pending_interactions" });
+			} else if (frame.id === "pending") {
+				expect(frame.data).toEqual({ requests: [original] });
+				if (!isRecord(original)) throw new Error("missing original form");
+				await send({ type: "extension_ui_response", id: original.id, data: { trust: "yes" } });
+			} else if (frame.type === "extension_ui_request" && frame.method === "notify") {
+				expect(frame.message).toBe('{"trust":"yes"}');
+				expect(answered).toBe(false);
+				answered = true;
+				await send({ id: "settled", type: "get_pending_interactions" });
+			} else if (frame.id === "settled") {
+				expect(frame.data).toEqual({ requests: [] });
+				child.stdin.end();
+			}
+		}
+		expect(await child.exited, await stderr).toBe(0);
+		expect(answered).toBe(true);
+	}, 30_000);
+
 	it("rejects a dialog session_start awaits when stdin closes, so the process still exits", async () => {
 		await using temp = await TempDir.create("@rpc-startup-dialog-eof-");
 		const child = await spawnStartupDialogRuntime(temp);

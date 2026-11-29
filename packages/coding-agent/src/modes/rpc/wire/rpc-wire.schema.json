@@ -208,6 +208,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "get_pending_interactions",
+				"doc": "Read outstanding interactive requests, including during extension startup.",
+				"params": null,
+				"result": "GetPendingInteractionsResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "set_ask_dialog",
 				"doc": "Opt in to `ask` UI requests; returns the applied setting.",
 				"params": "SetAskDialogParams",
@@ -1254,6 +1265,9 @@
 				"timestamp": {
 					"type": "number"
 				},
+				"sessionMessageId": {
+					"type": "string"
+				},
 				"parentIrc": {
 					"$ref": "#/$defs/ParentIrc"
 				},
@@ -1296,6 +1310,9 @@
 				},
 				"timestamp": {
 					"type": "number"
+				},
+				"sessionMessageId": {
+					"type": "string"
 				},
 				"attribution": {
 					"$ref": "#/$defs/Attribution"
@@ -1348,6 +1365,9 @@
 				},
 				"timestamp": {
 					"type": "number"
+				},
+				"sessionMessageId": {
+					"type": "string"
 				},
 				"responseId": {
 					"type": "string"
@@ -1418,6 +1438,9 @@
 				"timestamp": {
 					"type": "number"
 				},
+				"sessionMessageId": {
+					"type": "string"
+				},
 				"details": {},
 				"attribution": {
 					"$ref": "#/$defs/Attribution"
@@ -1459,6 +1482,9 @@
 				},
 				"timestamp": {
 					"type": "number"
+				},
+				"sessionMessageId": {
+					"type": "string"
 				},
 				"exitCode": {
 					"type": "integer"
@@ -1509,6 +1535,9 @@
 				"timestamp": {
 					"type": "number"
 				},
+				"sessionMessageId": {
+					"type": "string"
+				},
 				"exitCode": {
 					"type": "integer"
 				},
@@ -1549,6 +1578,9 @@
 				"timestamp": {
 					"type": "number"
 				},
+				"sessionMessageId": {
+					"type": "string"
+				},
 				"details": {},
 				"attribution": {
 					"$ref": "#/$defs/Attribution"
@@ -1584,6 +1616,9 @@
 				"timestamp": {
 					"type": "number"
 				},
+				"sessionMessageId": {
+					"type": "string"
+				},
 				"details": {},
 				"attribution": {
 					"$ref": "#/$defs/Attribution"
@@ -1612,6 +1647,9 @@
 				},
 				"timestamp": {
 					"type": "number"
+				},
+				"sessionMessageId": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -1636,6 +1674,9 @@
 				},
 				"timestamp": {
 					"type": "number"
+				},
+				"sessionMessageId": {
+					"type": "string"
 				},
 				"shortSummary": {
 					"type": "string"
@@ -1706,6 +1747,9 @@
 				},
 				"timestamp": {
 					"type": "number"
+				},
+				"sessionMessageId": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -4787,6 +4831,17 @@
 			],
 			"description": "A session event, discriminated by `type`; `set_event_filter` selects which are sent."
 		},
+		"RpcReconnectCapabilities": {
+			"type": "object",
+			"properties": {
+				"durableMessageIds": {
+					"type": "boolean"
+				},
+				"pendingInteractions": {
+					"type": "boolean"
+				}
+			}
+		},
 		"ReadyEvent": {
 			"type": "object",
 			"properties": {
@@ -4795,6 +4850,9 @@
 				},
 				"protocolVersion": {
 					"type": "integer"
+				},
+				"capabilities": {
+					"$ref": "#/$defs/RpcReconnectCapabilities"
 				},
 				"supportedProtocolVersions": {
 					"type": "array",
@@ -6674,6 +6732,20 @@
 			},
 			"required": [
 				"op"
+			]
+		},
+		"GetPendingInteractionsResult": {
+			"type": "object",
+			"properties": {
+				"requests": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ExtensionUiRequest"
+					}
+				}
+			},
+			"required": [
+				"requests"
 			]
 		},
 		"SetAskDialogParams": {

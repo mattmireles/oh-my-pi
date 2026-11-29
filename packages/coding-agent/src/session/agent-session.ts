@@ -499,6 +499,7 @@ import {
 	SessionAdvisors,
 	type SessionAdvisorsHost,
 } from "./session-advisors";
+import { rememberSessionMessage, sessionMessageIdentity, SessionMessageLifecycles } from "./message-identity";
 import type { SessionContext, TranscriptSessionContextOptions } from "./session-context";
 import { buildSessionContext, getRestorableSessionModels, isTranscriptEntry } from "./session-context";
 import {
@@ -4462,6 +4463,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	#inFlightAgentEndMaintenance = new Set<Promise<void>>();
 
+	#messageLifecycles = new SessionMessageLifecycles();
+
 	/**
 	 * Subscriber entry point. Delegates to {@link #dispatchAgentEvent} and
 	 * records the dispatch in {@link #inFlightEventHandlers} until it settles so
@@ -4469,6 +4472,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * event/persistence pipeline during teardown.
 	 */
 	#handleAgentEvent = (event: AgentEvent): Promise<void> => {
+		this.#messageLifecycles.observe(event);
 		const processing = this.#dispatchAgentEvent(event);
 		this.#inFlightEventHandlers.add(processing);
 		void processing.finally(() => this.#inFlightEventHandlers.delete(processing)).catch(() => {});
@@ -4670,6 +4674,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const entry = branch[index];
 			if (entry.type !== "message") continue;
 			if (sessionMessagePersistenceKey(entry.message) !== key) continue;
+			const id = sessionMessageIdentity(message);
+			if (id && entry.sessionMessageId && id !== entry.sessionMessageId) continue;
 			if (!sameMessageContent(entry.message, message)) continue;
 			if (
 				entry.message.role === "assistant" &&
@@ -4830,6 +4836,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					// provider preparation / hook time from the prompt→yield anchor.
 					message.timestamp,
 					message.role === "custom" ? message.excludeFromContext : undefined,
+					sessionMessageIdentity(message),
 				);
 			}
 			if (message.role === "custom" && message.customType === "ttsr-injection") {
@@ -5167,7 +5174,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const message = event.message;
 			const deobfuscatedContent = deobfuscateAssistantContent(obfuscator, message.content);
 			if (deobfuscatedContent !== message.content) {
-				displayEvent = { ...event, message: { ...message, content: deobfuscatedContent } };
+				const display = { ...message, content: deobfuscatedContent };
+				const id = sessionMessageIdentity(message);
+				if (id) rememberSessionMessage(display, id);
+				displayEvent = { ...event, message: display };
 			}
 		}
 
@@ -11701,7 +11711,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 
 		this.agent.appendMessage(normalizedAppMessage);
-		this.sessionManager.appendCustomMessageEntry(
+		const entryId = this.sessionManager.appendCustomMessageEntry(
 			normalizedAppMessage.customType,
 			normalizedAppMessage.content,
 			normalizedAppMessage.display,
@@ -11712,6 +11722,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			normalizedAppMessage.timestamp,
 			normalizedAppMessage.excludeFromContext,
 		);
+		rememberSessionMessage(normalizedAppMessage, entryId);
 		if (normalizedAppMessage.display === true) {
 			// Idle display append with no turn: notify session listeners so the interactive
 			// transcript paints it now instead of on the next rebuild. The entry is persisted

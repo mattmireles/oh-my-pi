@@ -1,3 +1,4 @@
+import { rememberSessionMessage } from "./message-identity";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { customMessageEntryMessage, isUserRequestEntry } from "./transcript/transcript-entry";
 import {
@@ -452,7 +453,8 @@ export function buildSessionContext(
 		return cacheMissExplained;
 	};
 
-	const pushMessage = (msg: AgentMessage) => {
+	const pushMessage = (msg: AgentMessage, entryId?: string) => {
+		if (entryId) rememberSessionMessage(msg, entryId);
 		messages.push(msg);
 		if (!options?.transcript) return;
 		cacheMissExplainedAt.push(trackMessageCacheState(msg));
@@ -487,7 +489,7 @@ export function buildSessionContext(
 			) {
 				return;
 			}
-			pushMessage(entry.message);
+			pushMessage(rememberSessionMessage(entry.message, entry.sessionMessageId ?? entry.id));
 		} else if (entry.type === "custom_message") {
 			if (
 				!options?.transcript &&
@@ -498,9 +500,9 @@ export function buildSessionContext(
 				return;
 			}
 			const message = customMessageEntryMessage(entry);
-			if (message) pushMessage(message);
+			if (message) pushMessage(rememberSessionMessage(message, entry.sessionMessageId ?? entry.id));
 		} else if (entry.type === "branch_summary" && entry.summary && !rewindSummaryIds.has(entry.id)) {
-			pushMessage(createBranchSummaryMessage(entry.summary, entry.fromId, entry.timestamp));
+			pushMessage(createBranchSummaryMessage(entry.summary, entry.fromId, entry.timestamp), entry.id);
 		}
 	};
 
@@ -540,6 +542,7 @@ export function buildSessionContext(
 							tokensAfter: entry.tokensAfter,
 						},
 					),
+					entry.id,
 				);
 			} else {
 				appendMessage(entry);
@@ -654,7 +657,7 @@ export function buildSessionContext(
 		// Agent context (non-transcript): summary first so the LLM sees the
 		// compacted context before recent messages.
 		if (!options?.transcript) {
-			pushMessage(compactionSummaryMsg);
+			pushMessage(compactionSummaryMsg, compaction.id);
 		}
 
 		// Notes-backed windows do not summarize a discarded turn prefix. Recover
@@ -727,7 +730,7 @@ export function buildSessionContext(
 		// pre-compaction one — is marked as a cache miss.
 		if (options?.transcript) handleEntryResetTracking(compaction);
 		if (options?.transcript) {
-			pushMessage(compactionSummaryMsg);
+			pushMessage(compactionSummaryMsg, compaction.id);
 		}
 
 		// Emit messages after compaction

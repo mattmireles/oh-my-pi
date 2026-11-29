@@ -91,6 +91,7 @@ export const messageDefs = {
 		"Parent-agent IRC message carried by a steer; render it instead of the model-facing `content` envelope.",
 	),
 	UserMessage: {
+		"sessionMessageId?": "string",
 		role: "'user'",
 		content: "MessageContent",
 		"parentIrc?": "ParentIrc",
@@ -103,6 +104,7 @@ export const messageDefs = {
 		timestamp: "number",
 	},
 	DeveloperMessage: {
+		"sessionMessageId?": "string",
 		role: "'developer'",
 		content: "MessageContent",
 		"attribution?": "Attribution",
@@ -112,6 +114,7 @@ export const messageDefs = {
 		timestamp: "number",
 	},
 	AssistantMessage: {
+		"sessionMessageId?": "string",
 		role: "'assistant'",
 		content: "AssistantContent[]",
 		api: "string",
@@ -132,6 +135,7 @@ export const messageDefs = {
 		"completedAt?": "number",
 	},
 	ToolResultMessage: {
+		"sessionMessageId?": "string",
 		role: "'toolResult'",
 		toolCallId: "string",
 		toolName: "string",
@@ -144,6 +148,7 @@ export const messageDefs = {
 		timestamp: "number",
 	},
 	BashExecutionMessage: {
+		"sessionMessageId?": "string",
 		role: "'bashExecution'",
 		command: "string",
 		output: "string",
@@ -156,6 +161,7 @@ export const messageDefs = {
 		"excludeFromContext?": "boolean",
 	},
 	PythonExecutionMessage: {
+		"sessionMessageId?": "string",
 		role: "'pythonExecution'",
 		code: "string",
 		output: "string",
@@ -167,6 +173,7 @@ export const messageDefs = {
 		"excludeFromContext?": "boolean",
 	},
 	CustomMessage: {
+		"sessionMessageId?": "string",
 		role: "'custom'",
 		customType: "string",
 		content: "MessageContent",
@@ -177,6 +184,7 @@ export const messageDefs = {
 		"excludeFromContext?": "boolean",
 	},
 	HookMessage: {
+		"sessionMessageId?": "string",
 		role: "'hookMessage'",
 		customType: "string",
 		content: "MessageContent",
@@ -185,8 +193,15 @@ export const messageDefs = {
 		"attribution?": "Attribution",
 		timestamp: "number",
 	},
-	BranchSummaryMessage: { role: "'branchSummary'", summary: "string", fromId: "string", timestamp: "number" },
+	BranchSummaryMessage: {
+		"sessionMessageId?": "string",
+		role: "'branchSummary'",
+		summary: "string",
+		fromId: "string",
+		timestamp: "number",
+	},
 	CompactionSummaryMessage: {
+		"sessionMessageId?": "string",
 		role: "'compactionSummary'",
 		summary: "string",
 		"shortSummary?": "string",
@@ -204,7 +219,12 @@ export const messageDefs = {
 		"skippedReason?": "'tooLarge' | 'binary'",
 		"image?": "ImageContent",
 	},
-	FileMentionMessage: { role: "'fileMention'", files: "FileMentionItem[]", timestamp: "number" },
+	FileMentionMessage: {
+		"sessionMessageId?": "string",
+		role: "'fileMention'",
+		files: "FileMentionItem[]",
+		timestamp: "number",
+	},
 	AgentMessage: doc(
 		"UserMessage | DeveloperMessage | AssistantMessage | ToolResultMessage | BashExecutionMessage | PythonExecutionMessage | CustomMessage | HookMessage | BranchSummaryMessage | CompactionSummaryMessage | FileMentionMessage",
 		"A transcript message, discriminated by `role`.",

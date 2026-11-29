@@ -155,6 +155,7 @@ export type RpcCommand =
 	| { id?: string; type: "handoff"; customInstructions?: string }
 
 	// Messages
+	| { id?: string; type: "get_pending_interactions" }
 	| { id?: string; type: "get_messages" }
 	| { id?: string; type: "get_messages_page"; cursor?: string; limit?: number }
 
@@ -666,6 +667,13 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "handoff"; success: true; data: RpcHandoffResult | null }
 
 	// Messages
+	| {
+			id?: string;
+			type: "response";
+			command: "get_pending_interactions";
+			success: true;
+			data: { requests: RpcExtensionUIRequest[] };
+	  }
 	| { id?: string; type: "response"; command: "get_messages"; success: true; data: { messages: AgentMessage[] } }
 	| { id?: string; type: "response"; command: "get_messages_page"; success: true; data: RpcMessagesPage }
 

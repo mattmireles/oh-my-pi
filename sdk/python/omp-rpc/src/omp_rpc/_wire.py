@@ -293,6 +293,7 @@ class UserMessage(TypedDict):
     role: Literal["user"]
     content: MessageContent
     timestamp: float
+    sessionMessageId: NotRequired[str]
     parentIrc: NotRequired[ParentIrc]
     synthetic: NotRequired[bool]
     steering: NotRequired[bool]
@@ -306,6 +307,7 @@ class DeveloperMessage(TypedDict):
     role: Literal["developer"]
     content: MessageContent
     timestamp: float
+    sessionMessageId: NotRequired[str]
     attribution: NotRequired[Attribution]
     synthetic: NotRequired[bool]
     userInitiated: NotRequired[bool]
@@ -321,6 +323,7 @@ class AssistantMessage(TypedDict):
     usage: Usage
     stopReason: StopReason
     timestamp: float
+    sessionMessageId: NotRequired[str]
     responseId: NotRequired[str]
     upstreamProvider: NotRequired[str]
     upstreamModel: NotRequired[str]
@@ -340,6 +343,7 @@ class ToolResultMessage(TypedDict):
     content: list[UserContent]
     isError: bool
     timestamp: float
+    sessionMessageId: NotRequired[str]
     details: NotRequired[JsonValue]
     attribution: NotRequired[Attribution]
     prunedAt: NotRequired[float]
@@ -353,6 +357,7 @@ class BashExecutionMessage(TypedDict):
     cancelled: bool
     truncated: bool
     timestamp: float
+    sessionMessageId: NotRequired[str]
     exitCode: NotRequired[int]
     images: NotRequired[list[ImageContent]]
     meta: NotRequired[JsonObject]
@@ -366,6 +371,7 @@ class PythonExecutionMessage(TypedDict):
     cancelled: bool
     truncated: bool
     timestamp: float
+    sessionMessageId: NotRequired[str]
     exitCode: NotRequired[int]
     meta: NotRequired[JsonObject]
     excludeFromContext: NotRequired[bool]
@@ -377,6 +383,7 @@ class CustomMessage(TypedDict):
     content: MessageContent
     display: bool
     timestamp: float
+    sessionMessageId: NotRequired[str]
     details: NotRequired[JsonValue]
     attribution: NotRequired[Attribution]
     excludeFromContext: NotRequired[bool]
@@ -388,6 +395,7 @@ class HookMessage(TypedDict):
     content: MessageContent
     display: bool
     timestamp: float
+    sessionMessageId: NotRequired[str]
     details: NotRequired[JsonValue]
     attribution: NotRequired[Attribution]
 
@@ -397,6 +405,7 @@ class BranchSummaryMessage(TypedDict):
     summary: str
     fromId: str
     timestamp: float
+    sessionMessageId: NotRequired[str]
 
 
 class CompactionSummaryMessage(TypedDict):
@@ -404,6 +413,7 @@ class CompactionSummaryMessage(TypedDict):
     summary: str
     tokensBefore: int
     timestamp: float
+    sessionMessageId: NotRequired[str]
     shortSummary: NotRequired[str]
     tokensAfter: NotRequired[int]
     method: NotRequired[str]
@@ -423,6 +433,7 @@ class FileMentionMessage(TypedDict):
     role: Literal["fileMention"]
     files: list[FileMentionItem]
     timestamp: float
+    sessionMessageId: NotRequired[str]
 
 
 class AssistantStartEvent(TypedDict):
@@ -1357,10 +1368,17 @@ class QueueUpdateEvent:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class RpcReconnectCapabilities:
+    durable_message_ids: bool | None = None
+    pending_interactions: bool | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class ReadyEvent:
     """First frame after startup; transport fields are absent on servers without protocol v2."""
     type: Literal["ready"] = "ready"
     protocol_version: int | None = None
+    capabilities: RpcReconnectCapabilities | None = None
     supported_protocol_versions: tuple[int, ...] | None = None
     max_frame_bytes: int | None = None
     max_reassembled_frame_bytes: int | None = None
@@ -1803,6 +1821,11 @@ class AbortAndDeliverQueueResult:
 @dataclass(slots=True, frozen=True, kw_only=True)
 class ClearContextResult:
     dropped_count: float
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class GetPendingInteractionsResult:
+    requests: tuple[ExtensionUiRequest, ...]
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2920,11 +2943,20 @@ def parse_queue_update_event(value: object, path: str = "QueueUpdateEvent") -> Q
     )
 
 
+def parse_rpc_reconnect_capabilities(value: object, path: str = "RpcReconnectCapabilities") -> RpcReconnectCapabilities:
+    payload = expect_object(value, path)
+    return RpcReconnectCapabilities(
+        durable_message_ids=optional(payload, "durableMessageIds", decode_bool, path),
+        pending_interactions=optional(payload, "pendingInteractions", decode_bool, path),
+    )
+
+
 def parse_ready_event(value: object, path: str = "ReadyEvent") -> ReadyEvent:
     payload = expect_object(value, path)
     required(payload, "type", cast('Decoder[Literal["ready"]]', literal(frozenset({"ready"}))), path)
     return ReadyEvent(
         protocol_version=optional(payload, "protocolVersion", decode_int, path),
+        capabilities=optional(payload, "capabilities", parse_rpc_reconnect_capabilities, path),
         supported_protocol_versions=optional(payload, "supportedProtocolVersions", array(decode_int), path),
         max_frame_bytes=optional(payload, "maxFrameBytes", decode_int, path),
         max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
@@ -3420,6 +3452,13 @@ def parse_clear_context_result(value: object, path: str = "ClearContextResult") 
     )
 
 
+def parse_get_pending_interactions_result(value: object, path: str = "GetPendingInteractionsResult") -> GetPendingInteractionsResult:
+    payload = expect_object(value, path)
+    return GetPendingInteractionsResult(
+        requests=required(payload, "requests", array(parse_extension_ui_request), path),
+    )
+
+
 def parse_live_connect_result(value: object, path: str = "LiveConnectResult") -> LiveConnectResult:
     payload = expect_object(value, path)
     return LiveConnectResult(
@@ -3671,6 +3710,11 @@ class WireClient:
         if token_budget is not None:
             params["token_budget"] = token_budget
         return parse_goal_result(self._command("goal", params), "goal")
+
+    def get_pending_interactions(self) -> GetPendingInteractionsResult:
+        """Read outstanding interactive requests, including during extension startup."""
+        params: dict[str, object] = {}
+        return parse_get_pending_interactions_result(self._command("get_pending_interactions", params), "get_pending_interactions")
 
     def set_ask_dialog(self, enabled: bool) -> bool:
         """Opt in to `ask` UI requests; returns the applied setting."""
@@ -4346,6 +4390,7 @@ __all__ = [
     "FileMentionItem",
     "FileMentionMessage",
     "FormUiRequest",
+    "GetPendingInteractionsResult",
     "GetSessionLeaseResult",
     "Goal",
     "GoalModeState",
@@ -4416,6 +4461,7 @@ __all__ = [
     "RpcAgentEvent",
     "RpcFrameErrorEvent",
     "RpcNotification",
+    "RpcReconnectCapabilities",
     "SelectOptionDetail",
     "SelectUiRequest",
     "SessionAiu",
@@ -4547,6 +4593,7 @@ __all__ = [
     "parse_file_mention_item",
     "parse_file_mention_message",
     "parse_form_ui_request",
+    "parse_get_pending_interactions_result",
     "parse_get_session_lease_result",
     "parse_goal",
     "parse_goal_mode_state",
@@ -4606,6 +4653,7 @@ __all__ = [
     "parse_retry_fallback_succeeded_event",
     "parse_rpc_agent_event",
     "parse_rpc_frame_error_event",
+    "parse_rpc_reconnect_capabilities",
     "parse_select_option_detail",
     "parse_select_ui_request",
     "parse_session_aiu",

@@ -839,6 +839,7 @@ impl<'de> Deserialize<'de> for ParentIrc {
 pub struct UserMessage {
 	pub content: Option<MessageContent>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	pub parent_irc: Option<ParentIrc>,
 	pub synthetic: Option<bool>,
 	pub steering: Option<bool>,
@@ -858,6 +859,9 @@ impl Serialize for UserMessage {
 		}
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
+		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
 		}
 		if let Some(value) = &self.parent_irc {
 			map.serialize_entry("parentIrc", value)?;
@@ -884,6 +888,7 @@ impl Serialize for UserMessage {
 			match key.as_str() {
 				"content" if self.content.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				"parentIrc" if self.parent_irc.is_some() => continue,
 				"synthetic" if self.synthetic.is_some() => continue,
 				"steering" if self.steering.is_some() => continue,
@@ -905,6 +910,7 @@ impl<'de> Deserialize<'de> for UserMessage {
 		Ok(Self {
 			content: take(&mut extra, "content"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			parent_irc: take(&mut extra, "parentIrc"),
 			synthetic: take(&mut extra, "synthetic"),
 			steering: take(&mut extra, "steering"),
@@ -924,6 +930,7 @@ impl<'de> Deserialize<'de> for UserMessage {
 pub struct DeveloperMessage {
 	pub content: Option<MessageContent>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	pub attribution: Option<Attribution>,
 	pub synthetic: Option<bool>,
 	pub user_initiated: Option<bool>,
@@ -941,6 +948,9 @@ impl Serialize for DeveloperMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		if let Some(value) = &self.attribution {
 			map.serialize_entry("attribution", value)?;
 		}
@@ -957,6 +967,7 @@ impl Serialize for DeveloperMessage {
 			match key.as_str() {
 				"content" if self.content.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				"attribution" if self.attribution.is_some() => continue,
 				"synthetic" if self.synthetic.is_some() => continue,
 				"userInitiated" if self.user_initiated.is_some() => continue,
@@ -975,6 +986,7 @@ impl<'de> Deserialize<'de> for DeveloperMessage {
 		Ok(Self {
 			content: take(&mut extra, "content"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			attribution: take(&mut extra, "attribution"),
 			synthetic: take(&mut extra, "synthetic"),
 			user_initiated: take(&mut extra, "userInitiated"),
@@ -997,6 +1009,7 @@ pub struct AssistantMessage {
 	pub usage: Option<Usage>,
 	pub stop_reason: Option<StopReason>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	pub response_id: Option<String>,
 	pub upstream_provider: Option<String>,
 	pub upstream_model: Option<String>,
@@ -1038,6 +1051,9 @@ impl Serialize for AssistantMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		if let Some(value) = &self.response_id {
 			map.serialize_entry("responseId", value)?;
 		}
@@ -1078,6 +1094,7 @@ impl Serialize for AssistantMessage {
 				"usage" if self.usage.is_some() => continue,
 				"stopReason" if self.stop_reason.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				"responseId" if self.response_id.is_some() => continue,
 				"upstreamProvider" if self.upstream_provider.is_some() => continue,
 				"upstreamModel" if self.upstream_model.is_some() => continue,
@@ -1108,6 +1125,7 @@ impl<'de> Deserialize<'de> for AssistantMessage {
 			usage: take(&mut extra, "usage"),
 			stop_reason: take(&mut extra, "stopReason"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			response_id: take(&mut extra, "responseId"),
 			upstream_provider: take(&mut extra, "upstreamProvider"),
 			upstream_model: take(&mut extra, "upstreamModel"),
@@ -1134,6 +1152,7 @@ pub struct ToolResultMessage {
 	pub content: Option<Vec<UserContent>>,
 	pub is_error: Option<bool>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	pub details: Option<Value>,
 	pub attribution: Option<Attribution>,
 	pub pruned_at: Option<f64>,
@@ -1163,6 +1182,9 @@ impl Serialize for ToolResultMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		if let Some(value) = &self.details {
 			map.serialize_entry("details", value)?;
 		}
@@ -1183,6 +1205,7 @@ impl Serialize for ToolResultMessage {
 				"content" if self.content.is_some() => continue,
 				"isError" if self.is_error.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				"details" if self.details.is_some() => continue,
 				"attribution" if self.attribution.is_some() => continue,
 				"prunedAt" if self.pruned_at.is_some() => continue,
@@ -1205,6 +1228,7 @@ impl<'de> Deserialize<'de> for ToolResultMessage {
 			content: take(&mut extra, "content"),
 			is_error: take(&mut extra, "isError"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			details: take(&mut extra, "details"),
 			attribution: take(&mut extra, "attribution"),
 			pruned_at: take(&mut extra, "prunedAt"),
@@ -1224,6 +1248,7 @@ pub struct BashExecutionMessage {
 	pub cancelled: Option<bool>,
 	pub truncated: Option<bool>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	pub exit_code: Option<i64>,
 	pub images: Option<Vec<ImageContent>>,
 	pub meta: Option<Map<String, Value>>,
@@ -1250,6 +1275,9 @@ impl Serialize for BashExecutionMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		if let Some(value) = &self.exit_code {
 			map.serialize_entry("exitCode", value)?;
 		}
@@ -1269,6 +1297,7 @@ impl Serialize for BashExecutionMessage {
 				"cancelled" if self.cancelled.is_some() => continue,
 				"truncated" if self.truncated.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				"exitCode" if self.exit_code.is_some() => continue,
 				"images" if self.images.is_some() => continue,
 				"meta" if self.meta.is_some() => continue,
@@ -1290,6 +1319,7 @@ impl<'de> Deserialize<'de> for BashExecutionMessage {
 			cancelled: take(&mut extra, "cancelled"),
 			truncated: take(&mut extra, "truncated"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			exit_code: take(&mut extra, "exitCode"),
 			images: take(&mut extra, "images"),
 			meta: take(&mut extra, "meta"),
@@ -1309,6 +1339,7 @@ pub struct PythonExecutionMessage {
 	pub cancelled: Option<bool>,
 	pub truncated: Option<bool>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	pub exit_code: Option<i64>,
 	pub meta: Option<Map<String, Value>>,
 	pub exclude_from_context: Option<bool>,
@@ -1334,6 +1365,9 @@ impl Serialize for PythonExecutionMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		if let Some(value) = &self.exit_code {
 			map.serialize_entry("exitCode", value)?;
 		}
@@ -1350,6 +1384,7 @@ impl Serialize for PythonExecutionMessage {
 				"cancelled" if self.cancelled.is_some() => continue,
 				"truncated" if self.truncated.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				"exitCode" if self.exit_code.is_some() => continue,
 				"meta" if self.meta.is_some() => continue,
 				"excludeFromContext" if self.exclude_from_context.is_some() => continue,
@@ -1370,6 +1405,7 @@ impl<'de> Deserialize<'de> for PythonExecutionMessage {
 			cancelled: take(&mut extra, "cancelled"),
 			truncated: take(&mut extra, "truncated"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			exit_code: take(&mut extra, "exitCode"),
 			meta: take(&mut extra, "meta"),
 			exclude_from_context: take(&mut extra, "excludeFromContext"),
@@ -1388,6 +1424,7 @@ pub struct CustomMessage {
 	pub content: Option<MessageContent>,
 	pub display: Option<bool>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	pub details: Option<Value>,
 	pub attribution: Option<Attribution>,
 	pub exclude_from_context: Option<bool>,
@@ -1413,6 +1450,9 @@ impl Serialize for CustomMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		if let Some(value) = &self.details {
 			map.serialize_entry("details", value)?;
 		}
@@ -1429,6 +1469,7 @@ impl Serialize for CustomMessage {
 				"content" if self.content.is_some() => continue,
 				"display" if self.display.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				"details" if self.details.is_some() => continue,
 				"attribution" if self.attribution.is_some() => continue,
 				"excludeFromContext" if self.exclude_from_context.is_some() => continue,
@@ -1449,6 +1490,7 @@ impl<'de> Deserialize<'de> for CustomMessage {
 			content: take(&mut extra, "content"),
 			display: take(&mut extra, "display"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			details: take(&mut extra, "details"),
 			attribution: take(&mut extra, "attribution"),
 			exclude_from_context: take(&mut extra, "excludeFromContext"),
@@ -1466,6 +1508,7 @@ pub struct HookMessage {
 	pub content: Option<MessageContent>,
 	pub display: Option<bool>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	pub details: Option<Value>,
 	pub attribution: Option<Attribution>,
 	/// Every key not decoded into a declared field.
@@ -1487,6 +1530,9 @@ impl Serialize for HookMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		if let Some(value) = &self.details {
 			map.serialize_entry("details", value)?;
 		}
@@ -1499,6 +1545,7 @@ impl Serialize for HookMessage {
 				"content" if self.content.is_some() => continue,
 				"display" if self.display.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				"details" if self.details.is_some() => continue,
 				"attribution" if self.attribution.is_some() => continue,
 				_ => {}
@@ -1517,6 +1564,7 @@ impl<'de> Deserialize<'de> for HookMessage {
 			content: take(&mut extra, "content"),
 			display: take(&mut extra, "display"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			details: take(&mut extra, "details"),
 			attribution: take(&mut extra, "attribution"),
 			extra,
@@ -1532,6 +1580,7 @@ pub struct BranchSummaryMessage {
 	pub summary: Option<String>,
 	pub from_id: Option<String>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	/// Every key not decoded into a declared field.
 	pub extra: Map<String, Value>,
 }
@@ -1548,11 +1597,15 @@ impl Serialize for BranchSummaryMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		for (key, value) in &self.extra {
 			match key.as_str() {
 				"summary" if self.summary.is_some() => continue,
 				"fromId" if self.from_id.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				_ => {}
 			}
 			map.serialize_entry(key, value)?;
@@ -1568,6 +1621,7 @@ impl<'de> Deserialize<'de> for BranchSummaryMessage {
 			summary: take(&mut extra, "summary"),
 			from_id: take(&mut extra, "fromId"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			extra,
 		})
 	}
@@ -1581,6 +1635,7 @@ pub struct CompactionSummaryMessage {
 	pub summary: Option<String>,
 	pub tokens_before: Option<i64>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	pub short_summary: Option<String>,
 	pub tokens_after: Option<i64>,
 	pub method: Option<String>,
@@ -1601,6 +1656,9 @@ impl Serialize for CompactionSummaryMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		if let Some(value) = &self.short_summary {
 			map.serialize_entry("shortSummary", value)?;
 		}
@@ -1618,6 +1676,7 @@ impl Serialize for CompactionSummaryMessage {
 				"summary" if self.summary.is_some() => continue,
 				"tokensBefore" if self.tokens_before.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				"shortSummary" if self.short_summary.is_some() => continue,
 				"tokensAfter" if self.tokens_after.is_some() => continue,
 				"method" if self.method.is_some() => continue,
@@ -1637,6 +1696,7 @@ impl<'de> Deserialize<'de> for CompactionSummaryMessage {
 			summary: take(&mut extra, "summary"),
 			tokens_before: take(&mut extra, "tokensBefore"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			short_summary: take(&mut extra, "shortSummary"),
 			tokens_after: take(&mut extra, "tokensAfter"),
 			method: take(&mut extra, "method"),
@@ -1720,6 +1780,7 @@ impl<'de> Deserialize<'de> for FileMentionItem {
 pub struct FileMentionMessage {
 	pub files: Option<Vec<FileMentionItem>>,
 	pub timestamp: Option<f64>,
+	pub session_message_id: Option<String>,
 	/// Every key not decoded into a declared field.
 	pub extra: Map<String, Value>,
 }
@@ -1733,10 +1794,14 @@ impl Serialize for FileMentionMessage {
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
 		}
+		if let Some(value) = &self.session_message_id {
+			map.serialize_entry("sessionMessageId", value)?;
+		}
 		for (key, value) in &self.extra {
 			match key.as_str() {
 				"files" if self.files.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"sessionMessageId" if self.session_message_id.is_some() => continue,
 				_ => {}
 			}
 			map.serialize_entry(key, value)?;
@@ -1751,6 +1816,7 @@ impl<'de> Deserialize<'de> for FileMentionMessage {
 		Ok(Self {
 			files: take(&mut extra, "files"),
 			timestamp: take(&mut extra, "timestamp"),
+			session_message_id: take(&mut extra, "sessionMessageId"),
 			extra,
 		})
 	}
@@ -4262,11 +4328,21 @@ impl<'de> Deserialize<'de> for RpcAgentEvent {
 	}
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RpcReconnectCapabilities {
+	#[serde(rename = "durableMessageIds", default, skip_serializing_if = "Option::is_none")]
+	pub durable_message_ids: Option<bool>,
+	#[serde(rename = "pendingInteractions", default, skip_serializing_if = "Option::is_none")]
+	pub pending_interactions: Option<bool>,
+}
+
 /// First frame after startup; transport fields are absent on servers without protocol v2.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadyEvent {
 	#[serde(rename = "protocolVersion", default, skip_serializing_if = "Option::is_none")]
 	pub protocol_version: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub capabilities: Option<RpcReconnectCapabilities>,
 	#[serde(rename = "supportedProtocolVersions", default, skip_serializing_if = "Option::is_none")]
 	pub supported_protocol_versions: Option<Vec<i64>>,
 	#[serde(rename = "maxFrameBytes", default, skip_serializing_if = "Option::is_none")]
@@ -5495,6 +5571,11 @@ pub struct GoalParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetPendingInteractionsResult {
+	pub requests: Vec<ExtensionUiRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetAskDialogParams {
 	pub enabled: bool,
 }
@@ -6692,6 +6773,20 @@ impl Command for GoalCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<GoalResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Read outstanding interactive requests, including during extension startup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetPendingInteractionsCommand {}
+
+impl Command for GetPendingInteractionsCommand {
+	const NAME: &'static str = "get_pending_interactions";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = GetPendingInteractionsResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<GetPendingInteractionsResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

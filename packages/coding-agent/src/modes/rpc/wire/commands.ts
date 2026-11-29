@@ -119,6 +119,11 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		result: "GoalResult",
 	},
 	{
+		name: "get_pending_interactions",
+		doc: "Read outstanding interactive requests, including during extension startup.",
+		result: { requests: "ExtensionUiRequest[]" },
+	},
+	{
 		name: "set_ask_dialog",
 		doc: "Opt in to `ask` UI requests; returns the applied setting.",
 		params: { enabled: "boolean" },

@@ -576,6 +576,7 @@ func (v ParentIrc) MarshalJSON() ([]byte, error) {
 type UserMessage struct {
 	Content          MessageContent             `json:"content"`
 	Timestamp        float64                    `json:"timestamp"`
+	SessionMessageID *string                    `json:"sessionMessageId,omitempty"`
 	ParentIrc        *ParentIrc                 `json:"parentIrc,omitempty"`
 	Synthetic        *bool                      `json:"synthetic,omitempty"`
 	Steering         *bool                      `json:"steering,omitempty"`
@@ -598,6 +599,7 @@ func (v *UserMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	d.constant("role", "user")
 	d.required("content", &out.Content)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	d.optional("parentIrc", &out.ParentIrc)
 	d.optional("synthetic", &out.Synthetic)
 	d.optional("steering", &out.Steering)
@@ -619,12 +621,13 @@ func (v UserMessage) MarshalJSON() ([]byte, error) {
 }
 
 type DeveloperMessage struct {
-	Content         MessageContent             `json:"content"`
-	Timestamp       float64                    `json:"timestamp"`
-	Attribution     *Attribution               `json:"attribution,omitempty"`
-	Synthetic       *bool                      `json:"synthetic,omitempty"`
-	UserInitiated   *bool                      `json:"userInitiated,omitempty"`
-	ProviderPayload map[string]json.RawMessage `json:"providerPayload,omitempty"`
+	Content          MessageContent             `json:"content"`
+	Timestamp        float64                    `json:"timestamp"`
+	SessionMessageID *string                    `json:"sessionMessageId,omitempty"`
+	Attribution      *Attribution               `json:"attribution,omitempty"`
+	Synthetic        *bool                      `json:"synthetic,omitempty"`
+	UserInitiated    *bool                      `json:"userInitiated,omitempty"`
+	ProviderPayload  map[string]json.RawMessage `json:"providerPayload,omitempty"`
 	// Extra holds undeclared keys and declared keys whose value did not decode (that field stays zero).
 	// Encoding writes them back, over a declared field with the same key.
 	Extra map[string]json.RawMessage `json:"-"`
@@ -640,6 +643,7 @@ func (v *DeveloperMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	d.constant("role", "developer")
 	d.required("content", &out.Content)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	d.optional("attribution", &out.Attribution)
 	d.optional("synthetic", &out.Synthetic)
 	d.optional("userInitiated", &out.UserInitiated)
@@ -665,6 +669,7 @@ type AssistantMessage struct {
 	Usage            Usage                      `json:"usage"`
 	StopReason       StopReason                 `json:"stopReason"`
 	Timestamp        float64                    `json:"timestamp"`
+	SessionMessageID *string                    `json:"sessionMessageId,omitempty"`
 	ResponseID       *string                    `json:"responseId,omitempty"`
 	UpstreamProvider *string                    `json:"upstreamProvider,omitempty"`
 	UpstreamModel    *string                    `json:"upstreamModel,omitempty"`
@@ -695,6 +700,7 @@ func (v *AssistantMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("usage", &out.Usage)
 	d.required("stopReason", &out.StopReason)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	d.optional("responseId", &out.ResponseID)
 	d.optional("upstreamProvider", &out.UpstreamProvider)
 	d.optional("upstreamModel", &out.UpstreamModel)
@@ -719,15 +725,16 @@ func (v AssistantMessage) MarshalJSON() ([]byte, error) {
 }
 
 type ToolResultMessage struct {
-	ToolCallID  string          `json:"toolCallId"`
-	ToolName    string          `json:"toolName"`
-	Content     []UserContent   `json:"content"`
-	IsError     bool            `json:"isError"`
-	Timestamp   float64         `json:"timestamp"`
-	Details     json.RawMessage `json:"details,omitempty"`
-	Attribution *Attribution    `json:"attribution,omitempty"`
-	PrunedAt    *float64        `json:"prunedAt,omitempty"`
-	Useless     *bool           `json:"useless,omitempty"`
+	ToolCallID       string          `json:"toolCallId"`
+	ToolName         string          `json:"toolName"`
+	Content          []UserContent   `json:"content"`
+	IsError          bool            `json:"isError"`
+	Timestamp        float64         `json:"timestamp"`
+	SessionMessageID *string         `json:"sessionMessageId,omitempty"`
+	Details          json.RawMessage `json:"details,omitempty"`
+	Attribution      *Attribution    `json:"attribution,omitempty"`
+	PrunedAt         *float64        `json:"prunedAt,omitempty"`
+	Useless          *bool           `json:"useless,omitempty"`
 	// Extra holds undeclared keys and declared keys whose value did not decode (that field stays zero).
 	// Encoding writes them back, over a declared field with the same key.
 	Extra map[string]json.RawMessage `json:"-"`
@@ -746,6 +753,7 @@ func (v *ToolResultMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("content", &out.Content)
 	d.required("isError", &out.IsError)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	d.optional("details", &out.Details)
 	d.optional("attribution", &out.Attribution)
 	d.optional("prunedAt", &out.PrunedAt)
@@ -769,6 +777,7 @@ type BashExecutionMessage struct {
 	Cancelled          bool                       `json:"cancelled"`
 	Truncated          bool                       `json:"truncated"`
 	Timestamp          float64                    `json:"timestamp"`
+	SessionMessageID   *string                    `json:"sessionMessageId,omitempty"`
 	ExitCode           *int64                     `json:"exitCode,omitempty"`
 	Images             []ImageContent             `json:"images,omitempty"`
 	Meta               map[string]json.RawMessage `json:"meta,omitempty"`
@@ -791,6 +800,7 @@ func (v *BashExecutionMessage) decodeFrom(raw map[string]json.RawMessage) error 
 	d.required("cancelled", &out.Cancelled)
 	d.required("truncated", &out.Truncated)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	d.optional("exitCode", &out.ExitCode)
 	d.optional("images", &out.Images)
 	d.optional("meta", &out.Meta)
@@ -814,6 +824,7 @@ type PythonExecutionMessage struct {
 	Cancelled          bool                       `json:"cancelled"`
 	Truncated          bool                       `json:"truncated"`
 	Timestamp          float64                    `json:"timestamp"`
+	SessionMessageID   *string                    `json:"sessionMessageId,omitempty"`
 	ExitCode           *int64                     `json:"exitCode,omitempty"`
 	Meta               map[string]json.RawMessage `json:"meta,omitempty"`
 	ExcludeFromContext *bool                      `json:"excludeFromContext,omitempty"`
@@ -835,6 +846,7 @@ func (v *PythonExecutionMessage) decodeFrom(raw map[string]json.RawMessage) erro
 	d.required("cancelled", &out.Cancelled)
 	d.required("truncated", &out.Truncated)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	d.optional("exitCode", &out.ExitCode)
 	d.optional("meta", &out.Meta)
 	d.optional("excludeFromContext", &out.ExcludeFromContext)
@@ -856,6 +868,7 @@ type CustomMessage struct {
 	Content            MessageContent  `json:"content"`
 	Display            bool            `json:"display"`
 	Timestamp          float64         `json:"timestamp"`
+	SessionMessageID   *string         `json:"sessionMessageId,omitempty"`
 	Details            json.RawMessage `json:"details,omitempty"`
 	Attribution        *Attribution    `json:"attribution,omitempty"`
 	ExcludeFromContext *bool           `json:"excludeFromContext,omitempty"`
@@ -876,6 +889,7 @@ func (v *CustomMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("content", &out.Content)
 	d.required("display", &out.Display)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	d.optional("details", &out.Details)
 	d.optional("attribution", &out.Attribution)
 	d.optional("excludeFromContext", &out.ExcludeFromContext)
@@ -893,12 +907,13 @@ func (v CustomMessage) MarshalJSON() ([]byte, error) {
 }
 
 type HookMessage struct {
-	CustomType  string          `json:"customType"`
-	Content     MessageContent  `json:"content"`
-	Display     bool            `json:"display"`
-	Timestamp   float64         `json:"timestamp"`
-	Details     json.RawMessage `json:"details,omitempty"`
-	Attribution *Attribution    `json:"attribution,omitempty"`
+	CustomType       string          `json:"customType"`
+	Content          MessageContent  `json:"content"`
+	Display          bool            `json:"display"`
+	Timestamp        float64         `json:"timestamp"`
+	SessionMessageID *string         `json:"sessionMessageId,omitempty"`
+	Details          json.RawMessage `json:"details,omitempty"`
+	Attribution      *Attribution    `json:"attribution,omitempty"`
 	// Extra holds undeclared keys and declared keys whose value did not decode (that field stays zero).
 	// Encoding writes them back, over a declared field with the same key.
 	Extra map[string]json.RawMessage `json:"-"`
@@ -916,6 +931,7 @@ func (v *HookMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("content", &out.Content)
 	d.required("display", &out.Display)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	d.optional("details", &out.Details)
 	d.optional("attribution", &out.Attribution)
 	out.Extra = d.rest()
@@ -932,9 +948,10 @@ func (v HookMessage) MarshalJSON() ([]byte, error) {
 }
 
 type BranchSummaryMessage struct {
-	Summary   string  `json:"summary"`
-	FromID    string  `json:"fromId"`
-	Timestamp float64 `json:"timestamp"`
+	Summary          string  `json:"summary"`
+	FromID           string  `json:"fromId"`
+	Timestamp        float64 `json:"timestamp"`
+	SessionMessageID *string `json:"sessionMessageId,omitempty"`
 	// Extra holds undeclared keys and declared keys whose value did not decode (that field stays zero).
 	// Encoding writes them back, over a declared field with the same key.
 	Extra map[string]json.RawMessage `json:"-"`
@@ -951,6 +968,7 @@ func (v *BranchSummaryMessage) decodeFrom(raw map[string]json.RawMessage) error 
 	d.required("summary", &out.Summary)
 	d.required("fromId", &out.FromID)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	out.Extra = d.rest()
 	if d.err != nil {
 		return d.err
@@ -965,13 +983,14 @@ func (v BranchSummaryMessage) MarshalJSON() ([]byte, error) {
 }
 
 type CompactionSummaryMessage struct {
-	Summary         string                     `json:"summary"`
-	TokensBefore    int64                      `json:"tokensBefore"`
-	Timestamp       float64                    `json:"timestamp"`
-	ShortSummary    *string                    `json:"shortSummary,omitempty"`
-	TokensAfter     *int64                     `json:"tokensAfter,omitempty"`
-	Method          *string                    `json:"method,omitempty"`
-	ProviderPayload map[string]json.RawMessage `json:"providerPayload,omitempty"`
+	Summary          string                     `json:"summary"`
+	TokensBefore     int64                      `json:"tokensBefore"`
+	Timestamp        float64                    `json:"timestamp"`
+	SessionMessageID *string                    `json:"sessionMessageId,omitempty"`
+	ShortSummary     *string                    `json:"shortSummary,omitempty"`
+	TokensAfter      *int64                     `json:"tokensAfter,omitempty"`
+	Method           *string                    `json:"method,omitempty"`
+	ProviderPayload  map[string]json.RawMessage `json:"providerPayload,omitempty"`
 	// Extra holds undeclared keys and declared keys whose value did not decode (that field stays zero).
 	// Encoding writes them back, over a declared field with the same key.
 	Extra map[string]json.RawMessage `json:"-"`
@@ -988,6 +1007,7 @@ func (v *CompactionSummaryMessage) decodeFrom(raw map[string]json.RawMessage) er
 	d.required("summary", &out.Summary)
 	d.required("tokensBefore", &out.TokensBefore)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	d.optional("shortSummary", &out.ShortSummary)
 	d.optional("tokensAfter", &out.TokensAfter)
 	d.optional("method", &out.Method)
@@ -1064,8 +1084,9 @@ func (v *FileMentionItemSkippedReason) UnmarshalJSON(data []byte) error {
 }
 
 type FileMentionMessage struct {
-	Files     []FileMentionItem `json:"files"`
-	Timestamp float64           `json:"timestamp"`
+	Files            []FileMentionItem `json:"files"`
+	Timestamp        float64           `json:"timestamp"`
+	SessionMessageID *string           `json:"sessionMessageId,omitempty"`
 	// Extra holds undeclared keys and declared keys whose value did not decode (that field stays zero).
 	// Encoding writes them back, over a declared field with the same key.
 	Extra map[string]json.RawMessage `json:"-"`
@@ -1081,6 +1102,7 @@ func (v *FileMentionMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	d.constant("role", "fileMention")
 	d.required("files", &out.Files)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("sessionMessageId", &out.SessionMessageID)
 	out.Extra = d.rest()
 	if d.err != nil {
 		return d.err
@@ -4958,12 +4980,34 @@ func (v *RpcAgentEvent) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type RpcReconnectCapabilities struct {
+	DurableMessageIds   *bool `json:"durableMessageIds,omitempty"`
+	PendingInteractions *bool `json:"pendingInteractions,omitempty"`
+}
+
+func (v *RpcReconnectCapabilities) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "RpcReconnectCapabilities", v.decodeFrom)
+}
+
+func (v *RpcReconnectCapabilities) decodeFrom(raw map[string]json.RawMessage) error {
+	var out RpcReconnectCapabilities
+	d := fieldDecoder{raw: raw, owner: "RpcReconnectCapabilities"}
+	d.optional("durableMessageIds", &out.DurableMessageIds)
+	d.optional("pendingInteractions", &out.PendingInteractions)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 // First frame after startup; transport fields are absent on servers without protocol v2.
 type ReadyEvent struct {
-	ProtocolVersion           *int64  `json:"protocolVersion,omitempty"`
-	SupportedProtocolVersions []int64 `json:"supportedProtocolVersions,omitempty"`
-	MaxFrameBytes             *int64  `json:"maxFrameBytes,omitempty"`
-	MaxReassembledFrameBytes  *int64  `json:"maxReassembledFrameBytes,omitempty"`
+	ProtocolVersion           *int64                    `json:"protocolVersion,omitempty"`
+	Capabilities              *RpcReconnectCapabilities `json:"capabilities,omitempty"`
+	SupportedProtocolVersions []int64                   `json:"supportedProtocolVersions,omitempty"`
+	MaxFrameBytes             *int64                    `json:"maxFrameBytes,omitempty"`
+	MaxReassembledFrameBytes  *int64                    `json:"maxReassembledFrameBytes,omitempty"`
 	// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
 	SupportsBashExcludeFromContext *bool `json:"supportsBashExcludeFromContext,omitempty"`
 }
@@ -4977,6 +5021,7 @@ func (v *ReadyEvent) decodeFrom(raw map[string]json.RawMessage) error {
 	d := fieldDecoder{raw: raw, owner: "ReadyEvent"}
 	d.constant("type", "ready")
 	d.optional("protocolVersion", &out.ProtocolVersion)
+	d.optional("capabilities", &out.Capabilities)
 	d.optional("supportedProtocolVersions", &out.SupportedProtocolVersions)
 	d.optional("maxFrameBytes", &out.MaxFrameBytes)
 	d.optional("maxReassembledFrameBytes", &out.MaxReassembledFrameBytes)
@@ -7562,6 +7607,25 @@ func (v *SetSlowModeResult) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type GetPendingInteractionsResult struct {
+	Requests []ExtensionUiRequest `json:"requests"`
+}
+
+func (v *GetPendingInteractionsResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "GetPendingInteractionsResult", v.decodeFrom)
+}
+
+func (v *GetPendingInteractionsResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out GetPendingInteractionsResult
+	d := fieldDecoder{raw: raw, owner: "GetPendingInteractionsResult"}
+	d.required("requests", &out.Requests)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SetAskDialogResult struct {
 	Enabled bool `json:"enabled"`
 }
@@ -8310,6 +8374,13 @@ type GoalCommand struct {
 func (c Commands) Goal(ctx context.Context, p GoalCommand) (GoalResult, error) {
 	var out GoalResult
 	err := c.call(ctx, "goal", p, 0, &out)
+	return out, err
+}
+
+// GetPendingInteractions sends "get_pending_interactions": Read outstanding interactive requests, including during extension startup.
+func (c Commands) GetPendingInteractions(ctx context.Context) (GetPendingInteractionsResult, error) {
+	var out GetPendingInteractionsResult
+	err := c.call(ctx, "get_pending_interactions", nil, 0, &out)
 	return out, err
 }
 

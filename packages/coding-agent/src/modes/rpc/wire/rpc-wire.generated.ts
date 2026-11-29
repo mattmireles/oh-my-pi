@@ -106,6 +106,7 @@ export interface UserMessage {
 	role: "user";
 	content: MessageContent;
 	timestamp: number;
+	sessionMessageId?: string;
 	parentIrc?: ParentIrc;
 	synthetic?: boolean;
 	steering?: boolean;
@@ -119,6 +120,7 @@ export interface DeveloperMessage {
 	role: "developer";
 	content: MessageContent;
 	timestamp: number;
+	sessionMessageId?: string;
 	attribution?: Attribution;
 	synthetic?: boolean;
 	userInitiated?: boolean;
@@ -134,6 +136,7 @@ export interface AssistantMessage {
 	usage: Usage;
 	stopReason: StopReason;
 	timestamp: number;
+	sessionMessageId?: string;
 	responseId?: string;
 	upstreamProvider?: string;
 	upstreamModel?: string;
@@ -153,6 +156,7 @@ export interface ToolResultMessage {
 	content: UserContent[];
 	isError: boolean;
 	timestamp: number;
+	sessionMessageId?: string;
 	details?: unknown;
 	attribution?: Attribution;
 	prunedAt?: number;
@@ -166,6 +170,7 @@ export interface BashExecutionMessage {
 	cancelled: boolean;
 	truncated: boolean;
 	timestamp: number;
+	sessionMessageId?: string;
 	exitCode?: number;
 	images?: ImageContent[];
 	meta?: Record<string, unknown>;
@@ -179,6 +184,7 @@ export interface PythonExecutionMessage {
 	cancelled: boolean;
 	truncated: boolean;
 	timestamp: number;
+	sessionMessageId?: string;
 	exitCode?: number;
 	meta?: Record<string, unknown>;
 	excludeFromContext?: boolean;
@@ -190,6 +196,7 @@ export interface CustomMessage {
 	content: MessageContent;
 	display: boolean;
 	timestamp: number;
+	sessionMessageId?: string;
 	details?: unknown;
 	attribution?: Attribution;
 	excludeFromContext?: boolean;
@@ -201,6 +208,7 @@ export interface HookMessage {
 	content: MessageContent;
 	display: boolean;
 	timestamp: number;
+	sessionMessageId?: string;
 	details?: unknown;
 	attribution?: Attribution;
 }
@@ -210,6 +218,7 @@ export interface BranchSummaryMessage {
 	summary: string;
 	fromId: string;
 	timestamp: number;
+	sessionMessageId?: string;
 }
 
 export interface CompactionSummaryMessage {
@@ -217,6 +226,7 @@ export interface CompactionSummaryMessage {
 	summary: string;
 	tokensBefore: number;
 	timestamp: number;
+	sessionMessageId?: string;
 	shortSummary?: string;
 	tokensAfter?: number;
 	method?: string;
@@ -236,6 +246,7 @@ export interface FileMentionMessage {
 	role: "fileMention";
 	files: FileMentionItem[];
 	timestamp: number;
+	sessionMessageId?: string;
 }
 
 /** A transcript message, discriminated by `role`. */
@@ -1144,10 +1155,16 @@ export interface QueueUpdateEvent {
 /** A session event, discriminated by `type`; `set_event_filter` selects which are sent. */
 export type RpcAgentEvent = AgentStartEvent | AgentEndEvent | TurnStartEvent | TurnEndEvent | MessageStartEvent | MessageUpdateEvent | MessageEndEvent | ToolExecutionStartEvent | ToolExecutionUpdateEvent | ToolStreamUpdateEvent | ToolExecutionEndEvent | AutoCompactionStartEvent | AutoCompactionEndEvent | ManualCompactionStartEvent | ManualCompactionEndEvent | AutoRetryStartEvent | AutoRetryEndEvent | CacheWarmingStartEvent | CacheWarmingEndEvent | RetryFallbackAppliedEvent | RetryFallbackSucceededEvent | ModelChangedEvent | ConfigWarningsChangedEvent | AdvisorCostChangedEvent | AdvisorYieldedEvent | TtsrTriggeredEvent | TodoReminderEvent | TodoAutoClearEvent | IrcMessageEvent | NoticeEvent | ThinkingLevelChangedEvent | GoalUpdatedEvent | QueueUpdateEvent;
 
+export interface RpcReconnectCapabilities {
+	durableMessageIds?: boolean;
+	pendingInteractions?: boolean;
+}
+
 /** First frame after startup; transport fields are absent on servers without protocol v2. */
 export interface ReadyEvent {
 	type: "ready";
 	protocolVersion?: number;
+	capabilities?: RpcReconnectCapabilities;
 	supportedProtocolVersions?: number[];
 	maxFrameBytes?: number;
 	maxReassembledFrameBytes?: number;
@@ -1729,6 +1746,10 @@ export interface GoalParams {
 	token_budget?: number;
 }
 
+export interface GetPendingInteractionsResult {
+	requests: ExtensionUiRequest[];
+}
+
 export interface SetAskDialogParams {
 	enabled: boolean;
 }
@@ -2068,6 +2089,7 @@ export interface RpcWireCommands {
 	set_fast_mode: { params: SetFastModeParams; result: FastModeResult };
 	set_slow_mode: { params: SetSlowModeParams; result: SetSlowModeResult };
 	goal: { params: GoalParams; result: GoalResult };
+	get_pending_interactions: { params: undefined; result: GetPendingInteractionsResult };
 	set_ask_dialog: { params: SetAskDialogParams; result: SetAskDialogResult };
 	get_available_commands: { params: undefined; result: GetAvailableCommandsResult };
 	get_entries: { params: GetEntriesParams; result: SessionEntries };

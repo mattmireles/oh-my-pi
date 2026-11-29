@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- RPC clients can restore unanswered dialogs during startup with `get_pending_interactions` and match streamed messages to saved conversations by `sessionMessageId`.
+
 ## [19.3.0] - 2026-11-28
 
 ### Breaking Changes

@@ -144,6 +144,7 @@ export interface SessionEntryBase {
 }
 
 export interface SessionMessageEntry extends SessionEntryBase {
+	sessionMessageId?: string;
 	type: "message";
 	message: AgentMessage;
 }
@@ -440,6 +441,7 @@ export interface ModeChangeEntry extends SessionEntryBase {
  * - true: rendered with distinct styling (different from user messages)
  */
 export interface CustomMessageEntry<T = unknown> extends SessionEntryBase {
+	sessionMessageId?: string;
 	type: "custom_message";
 	customType: string;
 	content: string | (TextContent | ImageContent)[];

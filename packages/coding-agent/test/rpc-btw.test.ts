@@ -70,6 +70,31 @@ describe("RPC /btw", () => {
 		return { rpc, deltas, until, settled };
 	}
 
+	test("message identities survive a real agent turn, history paging, and reopening its journal", async () => {
+		const { rpc } = await start();
+		const ended: Array<{ role: string; sessionMessageId: string }> = [];
+		rpc.onSessionEvent(event => {
+			if (event.type !== "message_end") return;
+			const message = event.message;
+			if (!("sessionMessageId" in message) || typeof message.sessionMessageId !== "string") return;
+			ended.push({ role: message.role, sessionMessageId: message.sessionMessageId });
+		});
+		const idle = rpc.waitForIdle();
+		await rpc.prompt("test durable identity");
+		await idle;
+		expect(ended.map(row => row.role)).toEqual(["user", "assistant"]);
+		expect(new Set(ended.map(row => row.sessionMessageId)).size).toBe(2);
+		const check = async () => {
+			const page = await rpc.getMessagesPage();
+			expect(page.messages).toMatchObject(ended);
+		};
+		await check();
+		const file = (await rpc.getState()).sessionFile!;
+		await rpc.newSession();
+		await rpc.switchSession(file);
+		await check();
+	}, 30_000);
+
 	test("streams a side answer into history without touching the transcript", async () => {
 		const { rpc, deltas, settled } = await start();
 		const started = await rpc.btw("  what is 2+2?  ");
