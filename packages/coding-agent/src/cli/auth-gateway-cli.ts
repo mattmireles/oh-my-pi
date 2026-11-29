@@ -39,6 +39,7 @@ import {
 	parseAuthGatewayClients,
 	startAuthGateway,
 } from "@oh-my-pi/pi-ai/auth-gateway";
+import { isOAuthOnlyEnv } from "@oh-my-pi/pi-ai/env-api-key";
 import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 import { buildModelProviderPriorityRank } from "@oh-my-pi/pi-catalog/identity";
 import { type GeneratedProvider, getBundledModels, getEffectiveTokenCost } from "@oh-my-pi/pi-catalog/models";
@@ -87,6 +88,13 @@ export interface AuthGatewayCommandArgs {
 		 * models and broker OAuth accounts. Re-read while serving.
 		 */
 		clients?: string;
+		/**
+		 * `--oauth-only` (or `OMP_OAUTH_ONLY=1`): serve subscription OAuth rows
+		 * only. Stored `api_key` rows, provider env keys and `.env` keys are never
+		 * resolved, even after an OAuth refresh failure or once every OAuth
+		 * account is usage-limited; such requests get a 401.
+		 */
+		oauthOnly?: boolean;
 	};
 }
 
@@ -394,10 +402,12 @@ async function runServe(flags: AuthGatewayCommandArgs["flags"]): Promise<void> {
 	// `RemoteAuthCredentialStore.refreshOAuthCredential` and `.fetchUsageReports`.
 	// AuthStorage discovers them when no explicit option overrides them, so the
 	// gateway only needs to construct the store and pass it in.
+	const oauthOnly = isOAuthOnlyEnv();
 	const storage = new AuthStorage(store, {
 		sourceLabel: `broker ${brokerConfig.url}`,
 		accountPolicies,
 		defaultReservePct,
+		oauthOnly,
 	});
 	await storage.credentials.reload();
 
@@ -413,7 +423,7 @@ async function runServe(flags: AuthGatewayCommandArgs["flags"]): Promise<void> {
 	// a client-requested `model` field into a pi-ai `Model<Api>` before dispatch;
 	// `listModels` powers `/v1/models`. `settings` carries `disabledProviders`, so
 	// discovery skips disabled providers too.
-	const registry = new ModelRegistry(storage, undefined, { ignoreLocalModelConfig: true, settings });
+	const registry = new ModelRegistry(storage, undefined, { ignoreLocalModelConfig: true, settings, oauthOnly });
 	let index = indexModelsByRequestId([], new Set());
 	// Rebuild the served catalog (a `registry.refresh()` pass, then re-index
 	// against the current credential set). Credential-triggered rebuilds force
@@ -455,6 +465,7 @@ async function runServe(flags: AuthGatewayCommandArgs["flags"]): Promise<void> {
 		);
 	}
 	process.stdout.write(`upstream broker: ${brokerConfig.url}\n`);
+	if (oauthOnly) process.stdout.write("credentials: oauth-only (API-key fallback disabled)\n");
 
 	// `serve` is long-lived: rebuild the catalog periodically so models
 	// discovered after boot (for providers we already hold credentials for)
@@ -638,6 +649,10 @@ async function runStatus(flags: AuthGatewayCommandArgs["flags"]): Promise<void> 
 }
 
 export async function runAuthGatewayCommand(cmd: AuthGatewayCommandArgs): Promise<void> {
+	// Exported before any AuthStorage exists so every layer that reads the env
+	// (storage defaults, env-key lookup, `stdio`'s own storage, per-request
+	// dispatch) agrees, the same propagation `main.ts` uses for the TUI.
+	if (cmd.flags.oauthOnly) Bun.env.OMP_OAUTH_ONLY = "1";
 	switch (cmd.action) {
 		case "serve":
 			await runServe(cmd.flags);
@@ -873,6 +888,7 @@ async function runCheck(flags: AuthGatewayCommandArgs["flags"]): Promise<void> {
 		sourceLabel: `broker ${brokerConfig.url}`,
 		accountPolicies,
 		defaultReservePct,
+		oauthOnly: isOAuthOnlyEnv(),
 	});
 	try {
 		await storage.credentials.reload();

@@ -16,7 +16,10 @@ import {
 	refreshReasonFor,
 	resolveAfterRotation,
 } from "../auth-retry";
+import { formatOAuthOnlyMissingCredentialError } from "../auth/cascade";
 import type { AuthApiKeyOptions, AuthStorage } from "../auth-storage";
+import { isOAuthOnlyEnv } from "../env-api-key";
+import * as AIError from "../error";
 import { classifyGatewayError, type GatewayErrorClassification } from "../error/gateway";
 import { getProviderDefinition } from "../registry";
 import {
@@ -138,17 +141,23 @@ export async function resolveGatewayApiKey(
 	peer: string,
 	serviceTier?: ServiceTier,
 ): Promise<ResolvedApiKey | GatewayErrorClassification> {
+	const oauthOnly = isGatewayOAuthOnly(opts.storage);
 	let apiKey: ResolvedApiKey | undefined;
 	try {
 		apiKey = await opts.storage.keys.getWithCredential(
 			model.provider,
 			gatewayCredentialSessionId(opts, model, sessionId),
-			modelKeyOptions(model, signal, serviceTier),
+			modelKeyOptions(model, signal, serviceTier, oauthOnly),
 		);
 	} catch (error) {
-		const classified = classifyGatewayError(error);
+		const classified = oauthOnly ? classifyOAuthOnlyError(error, model.provider) : classifyGatewayError(error);
 		logger.warn("auth-gateway getApiKey threw", { provider: model.provider, peer, error: classified.message });
 		return classified;
+	}
+	if (oauthOnly) {
+		if (isOAuthResolution(apiKey)) return apiKey;
+		logger.warn("auth-gateway --oauth-only refused a non-OAuth credential", { provider: model.provider, peer });
+		return oauthOnlyDenied(model.provider);
 	}
 	if (apiKey) return apiKey;
 	if (getProviderDefinition(model.provider)?.allowsMissingApiKey) return { apiKey: NO_AUTH_SENTINEL };
@@ -157,6 +166,44 @@ export async function resolveGatewayApiKey(
 		type: "authentication_error",
 		message: `No credential available for provider ${model.provider}`,
 	};
+}
+
+/**
+ * Whether this gateway serves subscription OAuth only (`omp auth-gateway
+ * --oauth-only` / `OMP_OAUTH_ONLY=1`). The env is re-read per request so a
+ * storage built before the flag was exported still fails closed.
+ */
+function isGatewayOAuthOnly(storage: AuthStorage): boolean {
+	return storage.keys.oauthOnly || isOAuthOnlyEnv();
+}
+
+/**
+ * True only for a bearer minted from a stored OAuth row: the cascade attaches
+ * `oauthIdentity` to every OAuth resolution and to nothing else, so runtime,
+ * `models.yml`, env and stored `api_key` resolutions all fail this check.
+ */
+function isOAuthResolution(resolved: ResolvedApiKey | undefined): resolved is ResolvedApiKey {
+	return resolved !== undefined && resolved.credentialId !== undefined && resolved.oauthIdentity !== undefined;
+}
+
+function oauthOnlyDenied(provider: string): GatewayErrorClassification {
+	return {
+		status: 401,
+		type: "authentication_error",
+		message: formatOAuthOnlyMissingCredentialError(provider),
+	};
+}
+
+/**
+ * Under `--oauth-only` a missing OAuth account, a failed OAuth refresh, or an
+ * exhausted pool has no fallback: every one of them is the same clean 401,
+ * never an upstream 5xx a client would retry against a static key.
+ */
+function classifyOAuthOnlyError(error: unknown, provider: string): GatewayErrorClassification {
+	if (error instanceof AIError.MissingApiKeyError || error instanceof AIError.OAuthRefreshUnavailableError) {
+		return { ...oauthOnlyDenied(provider), message: error.message };
+	}
+	return classifyGatewayError(error);
 }
 
 /**
@@ -179,6 +226,7 @@ async function refreshGatewayApiKeyAfterAuthError(
 	format: string,
 	peer: string,
 	serviceTier: ServiceTier | undefined,
+	oauthOnly: boolean,
 ): Promise<ResolvedApiKey | undefined> {
 	const rotation = await storage.limits.rotate(provider, sessionId, {
 		error,
@@ -196,22 +244,30 @@ async function refreshGatewayApiKeyAfterAuthError(
 		afterSiblingWait: rotation.afterSiblingWait,
 		error: error instanceof Error ? error.message : String(error),
 	});
-	return resolveAfterRotation(rotation, error, () =>
-		storage.keys.getWithCredential(provider, sessionId, modelKeyOptions(model, signal, serviceTier)),
+	const next = await resolveAfterRotation(rotation, error, () =>
+		storage.keys.getWithCredential(provider, sessionId, modelKeyOptions(model, signal, serviceTier, oauthOnly)),
 	);
+	// A rotation that lands on anything but an OAuth row surfaces the original error.
+	return oauthOnly && !isOAuthResolution(next) ? undefined : next;
 }
 
 /**
  * Model-scoped key options: usage ranking by model id, routing to accounts
  * discovery saw serve it, and a preference for those offering `serviceTier`.
  */
-function modelKeyOptions(model: Model<Api>, signal: AbortSignal, serviceTier?: ServiceTier): AuthApiKeyOptions {
+function modelKeyOptions(
+	model: Model<Api>,
+	signal: AbortSignal,
+	serviceTier: ServiceTier | undefined,
+	oauthOnly: boolean,
+): AuthApiKeyOptions {
 	return {
 		modelId: model.id,
 		accountIds: model.accountAccess && Object.keys(model.accountAccess),
 		serviceTier,
 		serviceTierAccounts: serviceTierOffersByAccount(model, serviceTier),
 		signal,
+		...(oauthOnly ? { oauthOnly: true } : {}),
 	};
 }
 
@@ -262,17 +318,19 @@ export function buildGatewayApiKeyResolver(
 			lastKey = initialKey.apiKey;
 			return initialKey;
 		}
+		const oauthOnly = isGatewayOAuthOnly(storage);
 		if (!lastChance) {
-			const refreshed = await storage.keys.getWithCredential(
+			const resolved = await storage.keys.getWithCredential(
 				model.provider,
 				gatewayCredentialSessionId(opts, model, sessionId),
 				{
-					...modelKeyOptions(model, sig, serviceTier),
+					...modelKeyOptions(model, sig, serviceTier, oauthOnly),
 					forceRefresh: true,
 					refreshReason: refreshReasonFor(error),
 					rejectedAccessToken,
 				},
 			);
+			const refreshed = oauthOnly && !isOAuthResolution(resolved) ? undefined : resolved;
 			provenance.record(refreshed);
 			lastKey = refreshed?.apiKey ?? lastKey;
 			if (refreshed) onResolvedKey?.(refreshed);
@@ -289,6 +347,7 @@ export function buildGatewayApiKeyResolver(
 			format,
 			peer,
 			serviceTier,
+			oauthOnly,
 		);
 		provenance.record(next);
 		lastKey = next?.apiKey ?? lastKey;

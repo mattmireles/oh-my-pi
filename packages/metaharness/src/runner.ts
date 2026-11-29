@@ -80,6 +80,13 @@ export interface Config {
 	gatewayToken: string;
 	providers: string[];
 	gateway: boolean;
+	/**
+	 * Subscription-only auth (`--oauth-only`, default on when the host has
+	 * `OMP_OAUTH_ONLY=1`): every model routes through the host auth-gateway,
+	 * which must itself run OAuth-only, and no host provider API key or raw
+	 * token reaches Harbor or the task containers.
+	 */
+	oauthOnly: boolean;
 	webSearch: boolean;
 	allowHosts: string[];
 	timeoutMultiplier: number | null;
@@ -125,6 +132,7 @@ function defaultConfig(): Config {
 		gatewayToken: "no-auth",
 		providers: [],
 		gateway: true,
+		oauthOnly: isOAuthOnlyHostEnv(),
 		webSearch: false,
 		allowHosts: [],
 		timeoutMultiplier: null,
@@ -178,6 +186,9 @@ Gateway (auth, no keys in container):
       --gateway-token <tok>      Default "no-auth" (gateway runs --no-auth)
       --providers <csv>          Providers to route (default: model provider + anthropic,openai-codex)
       --no-gateway               Pass host provider API keys into containers instead
+      --oauth-only               Subscription OAuth only (default when OMP_OAUTH_ONLY=1): every model
+                                 must route through the gateway (run it with --oauth-only), host
+                                 provider API keys are stripped, --no-gateway / key --env refused
       --web-search               Enable omp web_search (off by default; can't auth via gateway)
       --allow-host <host>        harbor --allow-agent-host (repeatable)
 
@@ -331,6 +342,9 @@ export function parseArgs(argv: string[]): Config {
 			case "--no-gateway":
 				cfg.gateway = false;
 				break;
+			case "--oauth-only":
+				cfg.oauthOnly = true;
+				break;
 			case "--web-search":
 				cfg.webSearch = true;
 				break;
@@ -404,7 +418,63 @@ export function parseArgs(argv: string[]): Config {
 		// host.docker.internal doesn't exist on vmnet; containers reach the host at the bridge address.
 		if (cfg.gatewayUrl === DOCKER_GATEWAY_URL) cfg.gatewayUrl = VMNET_GATEWAY_URL;
 	}
+	// A resume's real config is only known once resolveResumeConfig recovers it.
+	if (!cfg.resume) assertOAuthOnlyConfig(cfg);
 	return cfg;
+}
+
+/** Same truthy spelling as pi-ai's `isOAuthOnlyEnv` (`1`, `true`, `yes`, `on`). */
+function isOAuthOnlyHostEnv(): boolean {
+	const raw = process.env.OMP_OAUTH_ONLY?.trim().toLowerCase();
+	return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+/**
+ * Host env vars that carry a provider credential: API keys, raw OAuth/auth
+ * tokens, and the cloud secrets `agent/omp_local.py` forwards in direct-auth
+ * mode. OAuth-only runs strip these from Harbor's env (Harbor's own agents and
+ * `omp_local.py` both read keys from it) and refuse them as `--env` entries.
+ * The gateway bearer (`OMP_BENCH_GATEWAY_TOKEN`) is not a provider credential.
+ */
+const PROVIDER_CREDENTIAL_ENV_RE = /(?:_API_KEY|_OAUTH_TOKEN|_AUTH_TOKEN|_ACCESS_TOKEN)$/;
+const PROVIDER_CREDENTIAL_ENV = new Set([
+	"AWS_ACCESS_KEY_ID",
+	"AWS_SECRET_ACCESS_KEY",
+	"AWS_SESSION_TOKEN",
+	"AWS_BEARER_TOKEN_BEDROCK",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+	"GITHUB_TOKEN",
+	"GH_TOKEN",
+	"COPILOT_GITHUB_TOKEN",
+	"HF_TOKEN",
+]);
+
+export function isProviderCredentialEnv(name: string): boolean {
+	return PROVIDER_CREDENTIAL_ENV.has(name) || PROVIDER_CREDENTIAL_ENV_RE.test(name);
+}
+
+/**
+ * Reject an OAuth-only config that could authenticate any way other than the
+ * host gateway: direct-auth mode, a model whose provider is not gateway-routed
+ * (it would fall back to an in-container key), or an explicit provider-key
+ * `--env`. Throws; never silently downgrades.
+ */
+export function assertOAuthOnlyConfig(cfg: Config): void {
+	if (!cfg.oauthOnly) return;
+	if (!cfg.gateway) throw new Error("--oauth-only cannot be combined with --no-gateway (direct provider API keys)");
+	const routed = new Set(deriveProviders(cfg));
+	const unrouted = cfg.models
+		.map(m => (m.indexOf("/") > 0 ? m.slice(0, m.indexOf("/")) : null))
+		.filter((p): p is string => p !== null && !routed.has(p));
+	if (unrouted.length > 0) {
+		throw new Error(
+			`--oauth-only: model provider(s) ${[...new Set(unrouted)].join(", ")} not routed through the gateway (--providers)`,
+		);
+	}
+	const keyed = Object.keys(cfg.env).filter(isProviderCredentialEnv);
+	if (keyed.length > 0) {
+		throw new Error(`--oauth-only: refusing to forward provider credential env ${keyed.join(", ")}`);
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────── resume
@@ -469,6 +539,9 @@ export function resolveResumeConfig(cli: Config): Config {
 	cfg.dryRun = cli.dryRun;
 	cfg.cleanup = cli.cleanup;
 	cfg.cleanupForce = cli.cleanupForce;
+	// OAuth-only can be switched on for a resume, never off.
+	cfg.oauthOnly = cfg.oauthOnly === true || cli.oauthOnly;
+	assertOAuthOnlyConfig(cfg);
 	return cfg;
 }
 // ──────────────────────────────────────────────────────────────────── helpers
@@ -1438,6 +1511,7 @@ export function collectForwardEnv(cfg: Config): Record<string, string> {
 	const out: Record<string, string> = {};
 	for (const [k, v] of Object.entries(process.env)) {
 		if (v === undefined || !k.startsWith("PI_") || FORWARD_ENV_DENYLIST.has(k)) continue;
+		if (cfg.oauthOnly && isProviderCredentialEnv(k)) continue;
 		out[k] = v;
 	}
 	for (const [k, v] of Object.entries(cfg.env)) out[k] = v;
@@ -1455,6 +1529,12 @@ export function buildHarborEnv(
 	// Drop any stale OMP_BENCH_FORWARD_ENV inherited from the caller's shell before
 	// the agent-type early return, so it never leaks (incl. into the dry-run dump).
 	delete env.OMP_BENCH_FORWARD_ENV;
+	if (cfg.oauthOnly) {
+		// Before the agent-type early return: Harbor's built-in agents read
+		// provider keys straight from this env, and omp_local.py's direct-auth
+		// path reads it too.
+		for (const key of Object.keys(env)) if (isProviderCredentialEnv(key)) delete env[key];
+	}
 	if (!MANAGED_AGENTS[cfg.agent]) return env;
 	const prepend = (k: string, v: string): void => {
 		env[k] = env[k] ? `${v}:${env[k]}` : v;
