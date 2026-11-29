@@ -199,7 +199,8 @@ async function putBack(file: string, before: string | null, after: string | null
 		await fs.unlink(file);
 		return true;
 	}
-	const temp = path.join(dir, `.${path.basename(file)}.borg-undo-${process.pid}-${Date.now()}`);
+	// A random name created exclusively ("wx"): never follows or reuses a path someone else made.
+	const temp = path.join(dir, `.${path.basename(file)}.borg-undo-${crypto.randomUUID()}`);
 	let mode: number | undefined;
 	try {
 		mode = (await fs.stat(file)).mode & 0o7777;
@@ -207,7 +208,7 @@ async function putBack(file: string, before: string | null, after: string | null
 		if (!isEnoent(error)) throw error;
 	}
 	await fs.mkdir(dir, { recursive: true });
-	await fs.writeFile(temp, before, { encoding: "utf8", mode: mode ?? 0o644 });
+	await fs.writeFile(temp, before, { encoding: "utf8", mode: mode ?? 0o644, flag: "wx" });
 	try {
 		await revertHooks.beforeWrite?.(file);
 		if (!matches(await readDisk(file), after)) return false;
