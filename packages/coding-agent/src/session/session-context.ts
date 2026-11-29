@@ -1,4 +1,4 @@
-import { rememberSessionMessage } from "./message-identity";
+import { copySessionMessageIdentity, rememberSessionMessage } from "./message-identity";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { customMessageEntryMessage, isUserRequestEntry } from "@oh-my-pi/pi-tui/chat/transcript-entry";
 import { getAnthropicCompactionPayload, isTurnStartEntry } from "@oh-my-pi/pi-agent-core/compaction";
@@ -679,7 +679,7 @@ export function buildSessionContext(
 					// row instead of silently erasing the turn's activity.
 					(rewritten as AgentMessage & StrippedToolCallsMarker).strippedToolCalls = strippedToolCalls;
 				}
-				messages[i] = rewritten;
+				messages[i] = copySessionMessageIdentity(message, rewritten);
 			}
 		}
 	}

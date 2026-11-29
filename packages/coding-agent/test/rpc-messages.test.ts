@@ -44,6 +44,24 @@ describe("RPC message pagination", () => {
 		const wire = attachRpcMessageEntryIds(restored.messages, entries);
 		expect(wire).toMatchObject(ids.map((id, index) => ({ sessionMessageId: id, entryId: entries[index].id })));
 	});
+	it("pages older transcript rows across compaction, separately from model context", () => {
+		const manager = SessionManager.inMemory();
+		const first = manager.appendMessage({ role: "user", content: "old", timestamp: 1 });
+		const retained = manager.appendMessage({ role: "user", content: "new", timestamp: 2 });
+		manager.appendCompaction("summary", undefined, retained, 100);
+		const context = manager.buildSessionContext();
+		expect(context.messages.map(row => rpcSessionMessage(row).sessionMessageId)).not.toContain(first);
+		const entries = JSON.parse(JSON.stringify(manager.getBranch()));
+		const restored = buildSessionContext(entries, manager.getLeafId(), undefined, { transcript: true });
+		const rows = attachRpcTranscriptEntryIds(restored.messages, restored.messageEntryIds!);
+		const snapshot = { sessionId: "s", leafId: manager.getLeafId(), messageCount: rows.length, transcript: true };
+		const page = pageRpcMessages(rows, snapshot, { limit: 1 });
+		expect(page.messages[0]).toMatchObject({ sessionMessageId: first, entryId: first });
+		expect(() => pageRpcMessages(rows, { ...snapshot, transcript: false }, { cursor: page.nextCursor })).toThrow(
+			"stale",
+		);
+	});
+
 	it("exposes persisted tree ids for cloned and display-rewritten messages", () => {
 		const user = message(1, 8);
 		const assistant = {

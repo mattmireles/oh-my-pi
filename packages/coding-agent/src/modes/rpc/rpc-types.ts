@@ -129,8 +129,8 @@ export type RpcCommand =
 
 	// Messages
 	| { id?: string; type: "get_pending_interactions" }
-	| { id?: string; type: "get_messages" }
-	| { id?: string; type: "get_messages_page"; cursor?: string; limit?: number }
+	| { id?: string; type: "get_messages"; transcript?: boolean }
+	| { id?: string; type: "get_messages_page"; transcript?: boolean; cursor?: string; limit?: number }
 
 	// Login
 	| { id?: string; type: "get_login_providers" }

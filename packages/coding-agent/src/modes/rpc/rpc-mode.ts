@@ -1601,6 +1601,14 @@ export async function runRpcMode(
 	};
 
 	// Handle a single command
+	const readMessages = (transcript?: boolean) => {
+		if (!transcript) return attachRpcMessageEntryIds(session.messages, session.sessionManager.getBranch());
+		const history = session.buildTranscriptSessionContext();
+		return attachRpcTranscriptEntryIds(history.messages, history.messageEntryIds ?? []);
+	};
+	let transcriptPage:
+		| { sessionId: string; leafId: string | null; messages: ReturnType<typeof readMessages> }
+		| undefined;
 	const pendingInteractions = (id?: string) =>
 		success(id, "get_pending_interactions", { requests: pendingExtensionRequests.snapshot() });
 	const negotiateProtocol = (id: string | undefined, version: unknown) =>
@@ -2696,30 +2704,27 @@ export async function runRpcMode(
 			// Messages
 			// =================================================================
 
-			case "get_messages": {
-				return success(id, "get_messages", {
-					messages: attachRpcMessageEntryIds(session.messages, session.sessionManager.getBranch()),
-				});
-			}
-
+			case "get_messages":
+				return success(id, "get_messages", { messages: readMessages(command.transcript) });
 			case "get_messages_page": {
-				if (session.isStreaming || session.isCompacting)
+				if (!command.transcript && (session.isStreaming || session.isCompacting))
 					return error(id, "get_messages_page", RPC_MESSAGES_PAGE_BUSY_ERROR, "session_busy");
-				const messages = attachRpcMessageEntryIds(session.messages, session.sessionManager.getBranch());
+				const sessionId = session.sessionId;
+				const leafId = session.sessionManager.getLeafId();
+				const reuse =
+					command.transcript &&
+					command.cursor &&
+					transcriptPage?.sessionId === sessionId &&
+					transcriptPage.leafId === leafId;
+				const messages = reuse && transcriptPage ? transcriptPage.messages : readMessages(command.transcript);
 				try {
-					return success(
-						id,
-						"get_messages_page",
-						pageRpcMessages(
-							messages,
-							{
-								sessionId: session.sessionId,
-								leafId: session.sessionManager.getLeafId(),
-								messageCount: messages.length,
-							},
-							{ cursor: command.cursor, limit: command.limit },
-						),
+					const page = pageRpcMessages(
+						messages,
+						{ sessionId, leafId, messageCount: messages.length, transcript: command.transcript },
+						{ cursor: command.cursor, limit: command.limit },
 					);
+					if (command.transcript) transcriptPage = page.nextCursor ? { sessionId, leafId, messages } : undefined;
+					return success(id, "get_messages_page", page);
 				} catch (pageError) {
 					return error(
 						id,

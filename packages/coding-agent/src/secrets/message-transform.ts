@@ -1,3 +1,4 @@
+import { copySessionMessageIdentity } from "../session/message-identity";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type {
 	AnthropicCompactionPayload,
@@ -42,13 +43,13 @@ export function deobfuscateAgentMessages(obfuscator: SecretObfuscator, messages:
 				const content = deobfuscateAssistantContent(obfuscator, message.content);
 				if (content === message.content) return message;
 				changed = true;
-				return { ...message, content };
+				return copySessionMessageIdentity(message, { ...message, content });
 			}
 			case "branchSummary": {
 				const summary = deob(message.summary);
 				if (summary === message.summary) return message;
 				changed = true;
-				return { ...message, summary };
+				return copySessionMessageIdentity(message, { ...message, summary });
 			}
 			case "compactionSummary": {
 				const summary = deob(message.summary);
@@ -58,7 +59,7 @@ export function deobfuscateAgentMessages(obfuscator: SecretObfuscator, messages:
 					return message;
 				}
 				changed = true;
-				return { ...message, summary, shortSummary, blocks };
+				return copySessionMessageIdentity(message, { ...message, summary, shortSummary, blocks });
 			}
 			default:
 				return message;
