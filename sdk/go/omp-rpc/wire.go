@@ -2657,6 +2657,8 @@ type SessionState struct {
 	DumpTools        []ToolDescriptor  `json:"dumpTools"`
 	ContextUsage     *ContextUsage     `json:"contextUsage,omitempty"`
 	ContextBreakdown *ContextBreakdown `json:"contextBreakdown,omitempty"`
+	// This worker refuses every credential that is not an OAuth subscription.
+	OauthOnly bool `json:"oauthOnly"`
 	// Current goal mode; null when the session has no goal.
 	Goal *GoalModeState `json:"goal"`
 }
@@ -2699,6 +2701,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.defaulted("dumpTools", &out.DumpTools, `[]`)
 	d.optional("contextUsage", &out.ContextUsage)
 	d.optional("contextBreakdown", &out.ContextBreakdown)
+	d.defaulted("oauthOnly", &out.OauthOnly, `false`)
 	d.defaulted("goal", &out.Goal, `null`)
 	if d.err != nil {
 		return d.err

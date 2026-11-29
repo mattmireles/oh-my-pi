@@ -553,6 +553,8 @@ export interface SessionState {
 	dumpTools?: ToolDescriptor[];
 	contextUsage?: ContextUsage;
 	contextBreakdown?: ContextBreakdown;
+	/** This worker refuses every credential that is not an OAuth subscription. */
+	oauthOnly?: boolean;
 	/** Current goal mode; null when the session has no goal. */
 	goal?: GoalModeState | null;
 }

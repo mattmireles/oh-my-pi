@@ -2562,6 +2562,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					})),
 					contextUsage: session.getContextUsage(),
 					contextBreakdown: getRpcContextBreakdown(session),
+					oauthOnly: session.modelRegistry.oauthOnly,
 					goal: session.getGoalModeState() ?? null,
 				};
 				return success(id, "get_state", state);

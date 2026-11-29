@@ -310,6 +310,7 @@ describe("RpcInputDispatcher", () => {
 						isSettled: true,
 						queuedMessages: { steering: [], followUp: [], liveSteered: 0 },
 						todoPhases: [],
+						oauthOnly: false,
 						goal: null,
 					},
 				};

@@ -716,6 +716,8 @@ class SessionState:
     dump_tools: tuple[ToolDescriptor, ...] = ()
     context_usage: ContextUsage | None = None
     context_breakdown: ContextBreakdown | None = None
+    oauth_only: bool = False
+    """This worker refuses every credential that is not an OAuth subscription."""
     goal: GoalModeState | None = None
     """Current goal mode; null when the session has no goal."""
 
@@ -2223,6 +2225,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         dump_tools=defaulted(payload, "dumpTools", array(parse_tool_descriptor), path, ()),
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
         context_breakdown=optional(payload, "contextBreakdown", parse_context_breakdown, path),
+        oauth_only=defaulted(payload, "oauthOnly", decode_bool, path, False),
         goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
     )
 

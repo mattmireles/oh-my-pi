@@ -3236,6 +3236,9 @@ pub struct SessionState {
 	pub context_usage: Option<ContextUsage>,
 	#[serde(rename = "contextBreakdown", default, skip_serializing_if = "Option::is_none")]
 	pub context_breakdown: Option<ContextBreakdown>,
+	/// This worker refuses every credential that is not an OAuth subscription.
+	#[serde(rename = "oauthOnly", default = "default_session_state_oauth_only")]
+	pub oauth_only: bool,
 	/// Current goal mode; null when the session has no goal.
 	#[serde(default = "default_session_state_goal")]
 	pub goal: Option<GoalModeState>,
@@ -6399,6 +6402,10 @@ fn default_session_state_system_prompt() -> Vec<String> {
 
 fn default_session_state_dump_tools() -> Vec<ToolDescriptor> {
 	serde_json::from_str("[]").expect("valid wire default")
+}
+
+fn default_session_state_oauth_only() -> bool {
+	serde_json::from_str("false").expect("valid wire default")
 }
 
 fn default_session_state_goal() -> Option<GoalModeState> {

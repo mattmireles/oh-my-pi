@@ -237,6 +237,11 @@ export interface RpcSessionState {
 	contextUsage?: ContextUsage;
 	/** Estimated context usage by category (same numbers as `/context`). */
 	contextBreakdown?: RpcContextBreakdown;
+	/**
+	 * This worker refuses every credential that is not an OAuth subscription (`--oauth-only` /
+	 * `OMP_OAUTH_ONLY=1`). A host reads it to know the lock is on in the process it is talking to.
+	 */
+	oauthOnly: boolean;
 	/** Current goal-mode state; `null` when the session has no goal. */
 	goal: GoalModeState | null;
 }

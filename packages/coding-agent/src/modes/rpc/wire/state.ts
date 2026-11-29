@@ -166,6 +166,10 @@ export const stateDefs = {
 		dumpTools: absentAs("ToolDescriptor[]", []),
 		"contextUsage?": "ContextUsage",
 		"contextBreakdown?": "ContextBreakdown",
+		oauthOnly: absentAs(
+			doc("boolean", "This worker refuses every credential that is not an OAuth subscription."),
+			false,
+		),
 		goal: absentAs(doc("GoalModeState | null", "Current goal mode; null when the session has no goal."), null),
 	},
 

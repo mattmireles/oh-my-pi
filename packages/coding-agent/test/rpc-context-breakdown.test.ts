@@ -139,24 +139,32 @@ describe("get_state contextBreakdown", () => {
 		expect(coldMs).toBeLessThan(GET_STATE_BUDGET_MS * 20);
 	});
 
-	it("is exported on the real RPC get_state response", async () => {
-		const directory = await fs.mkdtemp(path.join(os.tmpdir(), "omp-rpc-breakdown-"));
-		const client = new RpcClient({
-			command: [process.execPath, path.join(import.meta.dir, "fixtures", "queued-message-rpc-agent.ts")],
-			cwd: directory,
-			env: { PI_CODING_AGENT_DIR: directory, PI_NO_TITLE: "1", QUEUED_RPC_SCRIPT: "" },
-		});
-		try {
-			await client.start();
-			const state = await client.getState();
-			const breakdown = state.contextBreakdown;
-			expect(breakdown).toBeDefined();
-			expect(breakdown!.categories.map(category => category.id)).toEqual(CATEGORY_IDS);
-			expect(breakdown!.contextWindow).toBe(state.contextUsage?.contextWindow ?? 0);
-			expect(breakdown!.usedTokens).toBe(breakdown!.categories.reduce((sum, c) => sum + c.tokens, 0));
-		} finally {
-			await client.stop();
-			await removeWithRetries(directory);
+	it("is exported on the real RPC get_state response, with the worker's own OAuth-only lock state", async () => {
+		for (const locked of [false, true]) {
+			const directory = await fs.mkdtemp(path.join(os.tmpdir(), "omp-rpc-breakdown-"));
+			const client = new RpcClient({
+				command: [process.execPath, path.join(import.meta.dir, "fixtures", "queued-message-rpc-agent.ts")],
+				cwd: directory,
+				env: {
+					PI_CODING_AGENT_DIR: directory,
+					PI_NO_TITLE: "1",
+					QUEUED_RPC_SCRIPT: "",
+					OMP_OAUTH_ONLY: locked ? "1" : "",
+				},
+			});
+			try {
+				await client.start();
+				const state = await client.getState();
+				expect(state.oauthOnly).toBe(locked);
+				const breakdown = state.contextBreakdown;
+				expect(breakdown).toBeDefined();
+				expect(breakdown!.categories.map(category => category.id)).toEqual(CATEGORY_IDS);
+				expect(breakdown!.contextWindow).toBe(state.contextUsage?.contextWindow ?? 0);
+				expect(breakdown!.usedTokens).toBe(breakdown!.categories.reduce((sum, c) => sum + c.tokens, 0));
+			} finally {
+				await client.stop();
+				await removeWithRetries(directory);
+			}
 		}
 	});
 });
