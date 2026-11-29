@@ -101,6 +101,7 @@ import {
 } from "./rpc-prompt-results";
 import { RpcSessionEventForwarder } from "./rpc-session-events";
 import { isSessionSettled } from "../../session/session-settle";
+import { getRpcContextBreakdown } from "../../session/context-usage-runtime";
 import { RpcSessionSettleWatcher, watchedScheduledTurnProbe } from "./rpc-session-settle";
 import { RpcSubagentRegistry, readRpcSubagentTranscript, resolveOwnedLiveSubagent } from "./rpc-subagents";
 import type {
@@ -2560,6 +2561,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 						examples: tool.examples,
 					})),
 					contextUsage: session.getContextUsage(),
+					contextBreakdown: getRpcContextBreakdown(session),
 					goal: session.getGoalModeState() ?? null,
 				};
 				return success(id, "get_state", state);

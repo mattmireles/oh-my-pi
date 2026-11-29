@@ -1,5 +1,7 @@
 /** Context maintenance for an active coding-agent session. */
 
+import * as path from "node:path";
+import { resolveLocalRoot } from "../internal-urls/local-root";
 import { scheduler } from "node:timers/promises";
 import {
 	type Agent,
@@ -54,6 +56,10 @@ import {
 	pruneSupersededToolResults,
 	pruneToolOutputs,
 	readToolSupersedeKey,
+	statusRegisterSupersedeKey,
+	combineSupersedeKeys,
+	appendStateHistory,
+	type SupersededRecord,
 } from "@oh-my-pi/pi-agent-core/compaction/pruning";
 import type { ProtectedToolMatcher } from "@oh-my-pi/pi-agent-core/compaction/tool-protection";
 import type {
@@ -884,6 +890,17 @@ export class SessionMaintenance {
 	 * (`/fork`, `/tan`) and resume rebuild a divergent prefix and cold-miss the
 	 * provider prompt cache.
 	 */
+	/** `local://state-history.jsonl` for this session, or no sink when the session has no artifacts dir. */
+	#stateHistorySink(): ((record: SupersededRecord) => void) | undefined {
+		const artifactsDir = this.#host.sessionManager.getArtifactsDir();
+		if (!artifactsDir) return undefined;
+		const root = resolveLocalRoot({
+			getArtifactsDir: () => artifactsDir,
+			getSessionId: () => this.#host.sessionManager.getSessionId(),
+		});
+		return appendStateHistory(path.join(root, "state-history.jsonl"));
+	}
+
 	async #pruneStaleToolResults(): Promise<{ prunedCount: number; tokensSaved: number } | undefined> {
 		const { supersedeReads, dropUseless } = this.#compactionSettings;
 		if (!supersedeReads && !dropUseless) return undefined;
@@ -894,7 +911,14 @@ export class SessionMaintenance {
 			branchEntries,
 			this.#tokenizer,
 			this.#withPlanProtection({
-				supersedeKey: supersedeReads ? readToolSupersedeKey : undefined,
+				// Read-only status polls (`git status`, `borg locks`, `borg inbox --peek`, fleet-status)
+				// are state registers: the newest result stands, older ones go to state-history.jsonl.
+				// Off with BORG_STATE_REGISTERS=off (statusRegisterSupersedeKey).
+				supersedeKey: combineSupersedeKeys(
+					supersedeReads ? readToolSupersedeKey : undefined,
+					statusRegisterSupersedeKey,
+				),
+				onSuperseded: this.#stateHistorySink(),
 				supersedeComplete: isCompleteReadResult,
 				pruneUseless: dropUseless,
 				protectedTools: [...DEFAULT_PRUNE_CONFIG.protectedTools],

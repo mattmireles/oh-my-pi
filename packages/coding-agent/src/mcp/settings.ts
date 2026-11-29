@@ -17,6 +17,19 @@ export const cfgMcpEnableProjectConfig = register({
 	},
 });
 
+export const cfgMcpAmbientDiscovery = register({
+	id: "mcp.ambientDiscovery",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "tools",
+		group: "Discovery & MCP",
+		label: "Ambient MCP Servers",
+		description:
+			"Load MCP servers from other tools' home configs and installed plugins (Claude, Codex, Cursor, OpenCode). Off keeps omp's own mcp.json, project configs and --extension packages",
+	},
+});
+
 export const cfgMcpStartupTimeoutMs = register({
 	id: "mcp.startupTimeoutMs",
 	type: "number",

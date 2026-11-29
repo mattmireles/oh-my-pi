@@ -25,7 +25,7 @@ import { renderError } from "../tools/tool-errors";
 import { parseXUrl } from "../web/x";
 
 import { cfgDisabledExtensions, cfgExtensions, cfgSkills } from "../extensibility/settings";
-import { cfgMcpEnableProjectConfig } from "../mcp/settings";
+import { cfgMcpAmbientDiscovery, cfgMcpEnableProjectConfig } from "../mcp/settings";
 
 export interface ReadCommandArgs {
 	path: string;
@@ -82,6 +82,7 @@ export async function runReadCommand(cmd: ReadCommandArgs): Promise<void> {
 			authStorage ??= await discoverAuthStorage(undefined, { settings });
 			const result = await discoverAndLoadMCPTools(cwd, {
 				enableProjectConfig: cfgMcpEnableProjectConfig.get(settings),
+				ambientDiscovery: cfgMcpAmbientDiscovery.get(settings),
 				filterExa: true,
 				// `omp read` has no Eval prelude, so browser MCP remains available.
 				filterBrowser: false,

@@ -208,6 +208,8 @@ export interface MCPStartupStatus {
 export interface MCPDiscoverOptions {
 	/** Whether to load project-level config (default: true) */
 	enableProjectConfig?: boolean;
+	/** Whether to load ambient servers (`mcp.ambientDiscovery`, default: true); see `isAmbientMcpSource`. */
+	ambientDiscovery?: boolean;
 	/** Whether to filter out Exa MCP servers (default: true) */
 	filterExa?: boolean;
 	/** Whether to filter out browser MCP servers when the built-in browser capability is enabled (default: false) */
@@ -763,6 +765,7 @@ export class MCPManager implements MCPManagerApi {
 		try {
 			loadedConfigs = await this.#discoverConfigs({
 				enableProjectConfig: options?.enableProjectConfig,
+				ambientDiscovery: options?.ambientDiscovery,
 				filterExa: options?.filterExa,
 				filterBrowser: options?.filterBrowser,
 				extensionRoots: options?.extensionRoots,
@@ -823,6 +826,7 @@ export class MCPManager implements MCPManagerApi {
 		this.#discoverOptions = { ...options, enableProjectConfig: enabled };
 		const loaded = await this.#discoverConfigs({
 			enableProjectConfig: enabled,
+			ambientDiscovery: options.ambientDiscovery,
 			filterExa: options.filterExa,
 			filterBrowser: options.filterBrowser,
 			extensionRoots: options.extensionRoots,
@@ -858,6 +862,7 @@ export class MCPManager implements MCPManagerApi {
 		const options = this.#discoverOptions;
 		const loaded = await this.#discoverConfigs({
 			enableProjectConfig: options?.enableProjectConfig,
+			ambientDiscovery: options?.ambientDiscovery,
 			filterExa: options?.filterExa,
 			filterBrowser: false,
 			extensionRoots: options?.extensionRoots,
