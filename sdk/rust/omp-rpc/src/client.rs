@@ -822,6 +822,7 @@ impl Client {
 		});
 		let mut client = Self {
 			ready: ReadyEvent {
+				capabilities: None,
 				protocol_version:                   None,
 				supported_protocol_versions:        None,
 				max_frame_bytes:                    None,
