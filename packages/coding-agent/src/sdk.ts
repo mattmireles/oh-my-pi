@@ -460,6 +460,7 @@ import {
 } from "./modes/settings";
 import { cfgLspEnabled, cfgLspLazy, cfgLspShared } from "./lsp/settings";
 import {
+	cfgMcpAmbientDiscovery,
 	cfgMcpEnableProjectConfig,
 	cfgMcpEvalNamespaces,
 	cfgMcpNotificationDebounceMs,
@@ -3057,6 +3058,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			onStatus: onMCPStatus,
 			startupTimeoutMs: cfgMcpStartupTimeoutMs.get(settings),
 			enableProjectConfig: cfgMcpEnableProjectConfig.get(settings),
+			ambientDiscovery: cfgMcpAmbientDiscovery.get(settings),
 			// Always filter Exa - we have native integration
 			filterExa: true,
 			// Filter browser MCP only when Eval can expose the built-in browser prelude.

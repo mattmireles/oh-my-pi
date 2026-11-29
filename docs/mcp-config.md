@@ -539,6 +539,7 @@ Within OMP native config, project `.omp/mcp.json` precedes `.omp/.mcp.json`, the
 - keep names and endpoint definitions unique across tools when possible
 - use the user `disabledServers` list when a third-party config keeps reintroducing an unwanted server
 - set `mcp.enableProjectConfig: false` to exclude every project-level source before deduplication, allowing a same-named user entry to survive
+- set `mcp.ambientDiscovery: false` to load only omp's own `mcp.json`, project configs and the `.mcp.json` of packages passed with `--extension`/`-e`; servers from configured extension packages and installed plugins are dropped before deduplication
 
 ## Troubleshooting
 

@@ -60,7 +60,7 @@ import type { InteractiveModeContext } from "../types";
 import { groupBySource, parseRemoveArgs, readScopeFlag, showCommandMessage } from "./command-controller-shared";
 import { mcpConnectingBlock, mcpNoteBlock, mcpOAuthBlock, mcpTestHintBlock } from "./mcp-blocks";
 
-import { cfgMcpEnableProjectConfig } from "../../mcp/settings";
+import { cfgMcpAmbientDiscovery, cfgMcpEnableProjectConfig } from "../../mcp/settings";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 
 const MCP_MANUAL_INPUT_PROVIDER_ID = "mcp";
@@ -1629,6 +1629,7 @@ export class MCPCommandController {
 		// Rediscover and connect, mirroring startup's discovery filters.
 		const result = await reconnectMCPServers(this.ctx.mcpManager, this.ctx.session, {
 			enableProjectConfig: cfgMcpEnableProjectConfig.get(this.ctx.settings),
+			ambientDiscovery: cfgMcpAmbientDiscovery.get(this.ctx.settings),
 			filterExa: true,
 			filterBrowser: this.ctx.session.getEvalPreludes().some(definition => definition.name === "browser"),
 			builtinTransforms: resolveMCPTransformContext(this.ctx.settings, {

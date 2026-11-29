@@ -48,6 +48,7 @@ export async function discoverAndLoadMCPTools(cwd: string, options?: MCPToolsLoa
 			onStatus: options?.onStatus,
 			startupTimeoutMs: options?.startupTimeoutMs,
 			enableProjectConfig: options?.enableProjectConfig,
+			ambientDiscovery: options?.ambientDiscovery,
 			filterExa: options?.filterExa,
 			filterBrowser: options?.filterBrowser,
 			extensionRoots: options?.extensionRoots,

@@ -4,11 +4,13 @@
  * Uses the capability system to load MCP servers from multiple sources.
  */
 
+import * as path from "node:path";
 import { getMCPConfigPath, logger } from "@oh-my-pi/pi-utils";
 import { mcpCapability } from "../capability/mcp";
 import type { EffectiveExtensionRoots, SourceMeta } from "../capability/types";
 import type { MCPServer } from "../discovery";
 import { loadCapability } from "../discovery";
+import { getInjectedOmpExtensionCliRoots } from "../discovery/omp-extension-roots";
 import { readMCPConfigFile } from "./config-writer";
 import { builtinDropFor, type MCPDroppedServer, type MCPTransformContext } from "./transforms";
 import type { MCPConfigFile, MCPServerConfig } from "./types";
@@ -17,6 +19,11 @@ import type { MCPConfigFile, MCPServerConfig } from "./types";
 export interface LoadMCPConfigsOptions {
 	/** Whether to load project-level config (default: true) */
 	enableProjectConfig?: boolean;
+	/**
+	 * Whether to load ambient servers: other tools' home configs and installed
+	 * plugins (default: true). See {@link isAmbientMcpSource}.
+	 */
+	ambientDiscovery?: boolean;
 	/** Whether to filter out Exa MCP servers (default: true) */
 	filterExa?: boolean;
 	/** Whether to filter out browser MCP servers when the built-in browser capability is enabled (default: false) */
@@ -28,6 +35,21 @@ export interface LoadMCPConfigsOptions {
 	 * the servers it makes redundant. Omitted: no built-in transform applies.
 	 */
 	builtinTransforms?: MCPTransformContext;
+}
+
+/**
+ * True for a server nobody picked for this session or workspace: one from
+ * another tool's home config (`~/.claude.json`, `~/.codex/config.toml`,
+ * `~/.cursor/mcp.json`, …) or an installed plugin. Not ambient: project-level
+ * configs, omp's own `mcp.json` (provider `native`, what `/mcp add` writes),
+ * and the `.mcp.json` of a package passed with `--extension`/`-e`.
+ * `mcp.ambientDiscovery: false` drops ambient servers (Borg's scoped MCP,
+ * `BORG_SCOPED_MCP`), so a Desktop Control `.mcp.json` shipped in Borg's
+ * `-e` extension keeps working while home configs stay out of the prompt.
+ */
+export function isAmbientMcpSource(source: SourceMeta, explicitExtensionRoots: ReadonlySet<string>): boolean {
+	if (source.level === "project" || source.provider === "native") return false;
+	return !(source.provider === "omp-plugins" && explicitExtensionRoots.has(path.dirname(path.resolve(source.path))));
 }
 
 /** Result of loading MCP configs */
@@ -159,8 +181,14 @@ export async function loadAllMCPConfigs(cwd: string, options?: LoadMCPConfigsOpt
 
 	// Scope exclusions drop entries entirely BEFORE deduplication: with project
 	// config disabled, a project entry must not shadow anything.
+	const explicitExtensionRoots = new Set([
+		...(options?.extensionRoots?.explicit ?? []).map(root => path.resolve(cwd, root)),
+		...getInjectedOmpExtensionCliRoots().map(root => path.resolve(root.path)),
+	]);
+	const ambientDiscovery = options?.ambientDiscovery ?? true;
 	const includeServer = (server: MCPServer & { _source: SourceMeta }): boolean =>
-		enableProjectConfig || server._source.level !== "project";
+		(enableProjectConfig || server._source.level !== "project") &&
+		(ambientDiscovery || !isAmbientMcpSource(server._source, explicitExtensionRoots));
 
 	// Disabled servers are suppressed rather than dropped: they still own their
 	// name at key-level dedupe (a disabled project `foo` keeps a same-named,

@@ -14,7 +14,7 @@ import { applyMcpToggleRuntime } from "./mcp-runtime";
 import { loadAllExtensions, toggleProvider } from "./state-manager";
 
 import { cfgDisabledExtensions } from "../../../extensibility/settings";
-import { cfgMcpEnableProjectConfig } from "../../../mcp/settings";
+import { cfgMcpAmbientDiscovery, cfgMcpEnableProjectConfig } from "../../../mcp/settings";
 
 /** Bind the dashboard's display-only contract to the live application. */
 export function createExtensionDashboardRuntime(options: {
@@ -53,6 +53,7 @@ export function createExtensionDashboardRuntime(options: {
 				session: onMcpToolsChanged ? { refreshMCPTools: onMcpToolsChanged } : undefined,
 				discovery: {
 					enableProjectConfig: cfgMcpEnableProjectConfig.get(settings),
+					ambientDiscovery: cfgMcpAmbientDiscovery.get(settings),
 					filterExa: true,
 					filterBrowser: browserMcpFilterEnabled?.() ?? false,
 				},
