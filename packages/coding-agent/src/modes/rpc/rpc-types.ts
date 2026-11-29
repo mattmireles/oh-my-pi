@@ -239,7 +239,9 @@ export interface RpcSessionState {
 	contextBreakdown?: RpcContextBreakdown;
 	/**
 	 * This worker refuses every credential that is not an OAuth subscription (`--oauth-only` /
-	 * `OMP_OAUTH_ONLY=1`). A host reads it to know the lock is on in the process it is talking to.
+	 * `OMP_OAUTH_ONLY=1`): true only when both the model registry and the credential store that
+	 * resolves keys at dispatch hold the lock. A host reads it to know the lock is on in the
+	 * process it is talking to.
 	 */
 	oauthOnly: boolean;
 	/** Current goal-mode state; `null` when the session has no goal. */

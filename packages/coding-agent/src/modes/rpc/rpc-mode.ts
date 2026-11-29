@@ -2562,7 +2562,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					})),
 					contextUsage: session.getContextUsage(),
 					contextBreakdown: getRpcContextBreakdown(session),
-					oauthOnly: session.modelRegistry.oauthOnly,
+					// Both layers must hold it: the registry's setting and the credential store that dispatches.
+					oauthOnly: session.modelRegistry.oauthOnly && session.modelRegistry.authStorage.keys.oauthOnly === true,
 					goal: session.getGoalModeState() ?? null,
 				};
 				return success(id, "get_state", state);
