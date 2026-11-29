@@ -80,7 +80,7 @@ export default function(pi) {
 }
 
 describe("RPC extension UI", () => {
-	it("answers startup dialogs before ready and gates queued commands and negotiation until initialization completes", async () => {
+	it("recovers startup dialogs before ready while ordinary commands wait for initialization", async () => {
 		await using temp = await TempDir.create("@rpc-startup-ui-");
 		const child = await startStartupDialogFixture(temp);
 		const stderr = new Response(child.stderr).text();
@@ -90,16 +90,21 @@ describe("RPC extension UI", () => {
 		};
 		const observed: string[] = [];
 		let state: unknown;
+		let confirmation: Record<string, unknown> | undefined;
 		try {
-			// Both arrive before session_start finishes; negotiation must not change
-			// the framing advertised by ready or let ordinary commands race init.
-			await send({ type: "negotiate_protocol", protocolVersion: 2, id: "negotiate" });
+			// This command must stay queued even if the host subsequently negotiates transport.
+
 			await send({ type: "get_state", id: "early-state" });
 			for await (const frame of readJsonl<unknown>(child.stdout)) {
 				if (!isRecord(frame)) continue;
 				if (frame.type === "extension_ui_request" && frame.method === "confirm") {
 					observed.push("confirm");
-					await send({ type: "extension_ui_response", id: frame.id, confirmed: true });
+					confirmation = frame;
+					await send({ type: "negotiate_protocol", protocolVersion: 2, id: "negotiate" });
+					await send({ type: "get_pending_interactions", id: "pending" });
+				} else if (frame.type === "response" && frame.id === "pending") {
+					expect(frame.data).toEqual({ requests: [confirmation] });
+					await send({ type: "extension_ui_response", id: confirmation?.id, confirmed: true });
 				} else if (frame.type === "extension_ui_request" && frame.method === "input") {
 					observed.push("input");
 					await send({ type: "extension_ui_response", id: frame.id, value: "initialized-by-host" });
@@ -112,11 +117,14 @@ describe("RPC extension UI", () => {
 				} else if (frame.type === "response" && frame.id === "early-state") {
 					observed.push("state");
 					state = frame;
+					await send({ type: "get_pending_interactions", id: "settled" });
+				} else if (frame.type === "response" && frame.id === "settled") {
+					expect(frame.data).toEqual({ requests: [] });
 					child.stdin.end();
 				}
 			}
 			expect(await child.exited).toBe(0);
-			expect(observed).toEqual(["confirm", "input", "ready", "negotiate", "state"]);
+			expect(observed).toEqual(["confirm", "negotiate", "input", "ready", "state"]);
 			expect(state).toMatchObject({ success: true, data: { sessionName: "initialized-by-host" } });
 		} finally {
 			child.kill();

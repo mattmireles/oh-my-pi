@@ -1,3 +1,4 @@
+import { rememberSessionMessage, sessionMessageIdentity } from "./message-identity";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
@@ -2751,6 +2752,9 @@ export class SessionManager {
 			| FileMentionMessage,
 	): string {
 		const entry: SessionMessageEntry = { type: "message", ...this.#freshEntryFields(), message };
+		const id = sessionMessageIdentity(message);
+		if (id) entry.sessionMessageId = id;
+		else rememberSessionMessage(message, entry.id);
 		this.#recordEntry(entry);
 		return entry.id;
 	}
@@ -2944,11 +2948,13 @@ export class SessionManager {
 		details?: T,
 		attribution: MessageAttribution | undefined = "agent",
 		timestamp?: number,
+		sessionMessageId?: string,
 	): string {
 		const normalized = normalizeCustomMessagePayload<T>({ customType, content, display, details, attribution });
 		const fresh = this.#freshEntryFields();
 		const entry: CustomMessageEntry<T> = {
 			type: "custom_message",
+			...(sessionMessageId && { sessionMessageId }),
 			customType: normalized.customType,
 			content: normalized.content,
 			display: normalized.display,

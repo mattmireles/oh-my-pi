@@ -1,3 +1,4 @@
+import { rpcSessionMessage } from "../../session/message-identity";
 import { resolveRoleChain } from "../../config/model-resolver";
 import { resolveLocalSpeechModelId } from "../../tts/vocalizer";
 import type { SettingProvenance } from "../../config/settings";
@@ -199,6 +200,7 @@ import { buildRpcGitStatus, createRpcWorktree, RpcWorktreeError, removeRpcWorktr
 export type * from "./rpc-types";
 
 export type PendingExtensionRequest = {
+	presentation?: { frame: RpcExtensionUIRequest; expiresAt?: number };
 	resolve: (response: RpcExtensionUIResponse) => void;
 	reject: (error: Error) => void;
 };
@@ -213,6 +215,18 @@ export class RpcPendingExtensionRequests extends Map<string, PendingExtensionReq
 			return this;
 		}
 		return super.set(id, request);
+	}
+
+	/** Outstanding questions in emission order. Reading never changes a dialog's decision or deadline. */
+	snapshot(now = Date.now()): RpcExtensionUIRequest[] {
+		const frames: RpcExtensionUIRequest[] = [];
+		for (const { presentation } of this.values()) {
+			if (!presentation) continue;
+			const { frame, expiresAt } = presentation;
+			if (expiresAt === undefined) frames.push(frame);
+			else if (now < expiresAt) frames.push({ ...frame, timeout: expiresAt - now } as RpcExtensionUIRequest);
+		}
+		return frames;
 	}
 
 	/** Reject every active and future extension UI request. */
@@ -913,7 +927,16 @@ export function requestRpcEditor(
 	};
 
 	dialogOptions?.signal?.addEventListener("abort", onAbort, { once: true });
+	const frame: RpcExtensionUIRequest = {
+		type: "extension_ui_request",
+		id,
+		method: "editor",
+		title,
+		prefill,
+		promptStyle: editorOptions?.promptStyle,
+	};
 	pendingRequests.set(id, {
+		presentation: { frame },
 		resolve: response => {
 			if ("cancelled" in response && response.cancelled) {
 				finish(undefined);
@@ -925,14 +948,7 @@ export function requestRpcEditor(
 		},
 		reject: fail,
 	});
-	output({
-		type: "extension_ui_request",
-		id,
-		method: "editor",
-		title,
-		prefill,
-		promptStyle: editorOptions?.promptStyle,
-	} as RpcExtensionUIRequest);
+	output(frame);
 	return promise;
 }
 
@@ -976,14 +992,16 @@ export function requestRpcDialog<T>(
 		}, opts.timeout);
 	}
 
+	const frame = { type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest;
 	pendingRequests.set(id, {
+		presentation: { frame, expiresAt: opts?.timeout === undefined ? undefined : Date.now() + opts.timeout },
 		resolve: response => {
 			cleanup();
 			resolve(parseResponse(response));
 		},
 		reject,
 	});
-	output({ type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest);
+	output(frame);
 	return promise;
 }
 /**
@@ -1429,6 +1447,10 @@ export async function runRpcMode(
 
 		// Output all agent events as JSON.
 		session.subscribe(event => {
+			if (event.type === "message_start" || event.type === "message_update" || event.type === "message_end") {
+				output({ ...event, message: rpcSessionMessage(event.message) });
+				return;
+			}
 			output(
 				event.type === "agent_end"
 					? {
@@ -1579,6 +1601,12 @@ export async function runRpcMode(
 	};
 
 	// Handle a single command
+	const pendingInteractions = (id?: string) =>
+		success(id, "get_pending_interactions", { requests: pendingExtensionRequests.snapshot() });
+	const negotiateProtocol = (id: string | undefined, version: unknown) =>
+		version === 2
+			? success(id, "negotiate_protocol", { protocolVersion: 2 })
+			: error(id, "negotiate_protocol", `Unsupported RPC protocol version: ${version}`);
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse> => {
 		const id = command.id;
 		if (collabController.state.readOnly && !isReadOnlyCollabCommand(command.type))
@@ -1590,11 +1618,10 @@ export async function runRpcMode(
 			);
 
 		switch (command.type) {
-			case "negotiate_protocol": {
-				if (command.protocolVersion !== 2)
-					return error(id, "negotiate_protocol", `Unsupported RPC protocol version: ${command.protocolVersion}`);
-				return success(id, "negotiate_protocol", { protocolVersion: 2 });
-			}
+			case "negotiate_protocol":
+				return negotiateProtocol(id, command.protocolVersion);
+			case "get_pending_interactions":
+				return pendingInteractions(id);
 
 			// =================================================================
 			// Prompting
@@ -2496,7 +2523,7 @@ export async function runRpcMode(
 					if (samples.length === 0) return success(id, "transcribe_audio", { text: "" });
 					// Same resolution as the TUI stt-controller: stale/legacy keys
 					// fall back to the SoTA default rather than failing.
-						const pool = roleCandidatePool("dictation", session.settings, session.modelRegistry);
+					const pool = roleCandidatePool("dictation", session.settings, session.modelRegistry);
 					const selectedId = resolveRoleChain("dictation", session.settings, pool)[0]?.model.id;
 					const modelKey = resolveSttModelSpec(selectedId).key;
 					const language = session.settings.get("stt.language") as string | undefined;
@@ -2514,7 +2541,10 @@ export async function runRpcMode(
 				try {
 					const text = command.text.trim();
 					if (!text) return success(id, "synthesize_speech", { audioBase64: "", mimeType: "audio/wav" });
-						const modelKey = resolveLocalSpeechModelId({ settings: session.settings, registry: session.modelRegistry });
+					const modelKey = resolveLocalSpeechModelId({
+						settings: session.settings,
+						registry: session.modelRegistry,
+					});
 					const voice = session.settings.get("speech.voice") || DEFAULT_TTS_VOICE;
 					const audio = await ttsClient.synthesize(modelKey, text, { voice });
 					if (!audio) {
@@ -2747,17 +2777,17 @@ export async function runRpcMode(
 						// dialog is a cancel, not an empty answer — an empty string
 						// would silently take the prompt's default branch.
 						onPrompt: async prompt => {
-								if (prompt.options?.length) {
-									const picked = await uiCtx.select(prompt.message, prompt.options, { timeout: 600_000 });
-									if (picked === undefined) throw new LoginCancelledError();
-									return String(prompt.options.indexOf(picked) + 1);
-								}
-								if (prompt.secret) {
-									throw new Error(
-										`Provider '${command.providerId}' requires secret input, ` +
+							if (prompt.options?.length) {
+								const picked = await uiCtx.select(prompt.message, prompt.options, { timeout: 600_000 });
+								if (picked === undefined) throw new LoginCancelledError();
+								return String(prompt.options.indexOf(picked) + 1);
+							}
+							if (prompt.secret) {
+								throw new Error(
+									`Provider '${command.providerId}' requires secret input, ` +
 										"which is not supported in RPC mode. Use the terminal UI to log in.",
-									);
-								}
+								);
+							}
 							const value = await uiCtx.input(prompt.message, prompt.placeholder, { timeout: 600_000 });
 							if (value === undefined) throw new LoginCancelledError();
 							return value;
@@ -3469,7 +3499,18 @@ export async function runRpcMode(
 	let inputFailure: Error | undefined;
 	const inputTask = readRpcInputFrames(
 		input,
-		parsed => inputDispatcher.dispatch(parsed),
+		parsed => {
+			if (isRecord(parsed) && (parsed.type === "get_pending_interactions" || parsed.type === "negotiate_protocol")) {
+				const id = typeof parsed.id === "string" ? parsed.id : undefined;
+				output(
+					parsed.type === "get_pending_interactions"
+						? pendingInteractions(id)
+						: negotiateProtocol(id, parsed.protocolVersion),
+				);
+				return;
+			}
+			inputDispatcher.dispatch(parsed);
+		},
 		message => output(error(undefined, "parse", message)),
 		inputAbort.signal,
 	)
@@ -3490,6 +3531,7 @@ export async function runRpcMode(
 		// Exactly one truthful ready, in v1, before queued negotiation/commands.
 		output({
 			type: "ready",
+			capabilities: { durableMessageIds: true, pendingInteractions: true },
 			protocolVersion: 1,
 			supportedProtocolVersions: [1, 2],
 			maxFrameBytes: MAX_RPC_FRAME_BYTES,

@@ -1,3 +1,4 @@
+import { rpcSessionMessage } from "../../session/message-identity";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import type { SessionEntry } from "../../session/session-entries";
@@ -71,8 +72,8 @@ export function attachRpcMessageEntryIds(
 		const keyedEntry =
 			keyed?.length === 1 ? keyed[0] : keyed?.find(entry => sameMessageContent(entry.message, message));
 		const entryId = entryIdForMessage?.(message) ?? directIds.get(message) ?? keyedEntry?.id;
-		if (!entryId) return message;
-		return { ...message, entryId };
+		const wire = rpcSessionMessage(message);
+		return entryId ? { ...wire, entryId } : wire;
 	});
 }
 
@@ -82,7 +83,7 @@ export function attachRpcTranscriptEntryIds(
 	entryIds: readonly string[],
 ): AgentMessage[] {
 	if (messages.length !== entryIds.length) throw new Error("RPC transcript entry ids do not match messages");
-	return messages.map((message, index) => ({ ...message, entryId: entryIds[index] }));
+	return messages.map((message, index) => ({ ...rpcSessionMessage(message), entryId: entryIds[index] }));
 }
 
 function encodeCursor(snapshot: RpcMessageSnapshot, offset: number): string {

@@ -7,6 +7,9 @@ import {
 	pageRpcMessages,
 	type RpcMessageSnapshot,
 } from "../src/modes/rpc/rpc-messages";
+import { SessionMessageLifecycles, rpcSessionMessage } from "../src/session/message-identity";
+import { buildSessionContext } from "../src/session/session-context";
+import { SessionManager } from "../src/session/session-manager";
 import type { SessionEntry } from "../src/session/session-entries";
 
 function message(index: number, bytes = 32 * 1024): AgentMessage {
@@ -20,6 +23,27 @@ const snapshot: RpcMessageSnapshot = {
 };
 
 describe("RPC message pagination", () => {
+	it("preserves distinct identities for identical rows while keeping journal tree IDs on the wire", () => {
+		const manager = SessionManager.inMemory();
+		const lifecycles = new SessionMessageLifecycles();
+		const ids: string[] = [];
+		for (let i = 0; i < 2; i++) {
+			const row = { role: "user" as const, content: "same", timestamp: 10 };
+			lifecycles.observe({ type: "message_start", message: row });
+			const { sessionMessageId } = rpcSessionMessage(row);
+			expect(sessionMessageId).toBeString();
+			ids.push(sessionMessageId!);
+			const end = { ...row };
+			lifecycles.observe({ type: "message_end", message: end });
+			manager.appendMessage(end);
+			expect(end).not.toHaveProperty("sessionMessageId");
+		}
+		expect(new Set(ids).size).toBe(2);
+		const entries = JSON.parse(JSON.stringify(manager.getBranch()));
+		const restored = buildSessionContext(entries, manager.getLeafId());
+		const wire = attachRpcMessageEntryIds(restored.messages, entries);
+		expect(wire).toMatchObject(ids.map((id, index) => ({ sessionMessageId: id, entryId: entries[index].id })));
+	});
 	it("exposes persisted tree ids for cloned and display-rewritten messages", () => {
 		const user = message(1, 8);
 		const assistant = {

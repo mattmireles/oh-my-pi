@@ -1,3 +1,4 @@
+import { rememberSessionMessage, sessionMessageIdentity, SessionMessageLifecycles } from "./message-identity";
 /**
  * AgentSession - Core abstraction for agent lifecycle and session management.
  *
@@ -2757,7 +2758,10 @@ export class AgentSession {
 	 * {@link #drainInFlightEventHandlers} can await the session's async
 	 * event/persistence pipeline during teardown.
 	 */
+	#messageLifecycles = new SessionMessageLifecycles();
+
 	#handleAgentEvent = (event: AgentEvent): Promise<void> => {
+		this.#messageLifecycles.observe(event);
 		const processing = this.#dispatchAgentEvent(event);
 		this.#inFlightEventHandlers.add(processing);
 		void processing.finally(() => this.#inFlightEventHandlers.delete(processing)).catch(() => {});
@@ -2925,6 +2929,8 @@ export class AgentSession {
 			const entry = branch[index];
 			if (entry.type !== "message") continue;
 			if (sessionMessagePersistenceKey(entry.message) !== key) continue;
+			const id = sessionMessageIdentity(message);
+			if (id && entry.sessionMessageId && id !== entry.sessionMessageId) continue;
 			if (!sameMessageContent(entry.message, message)) continue;
 			if (
 				entry.message.role === "assistant" &&
@@ -3046,6 +3052,7 @@ export class AgentSession {
 					// otherwise records emission time, which on rebuild excludes
 					// provider preparation / hook time from the prompt→yield anchor.
 					message.timestamp,
+					sessionMessageIdentity(message),
 				);
 				(message as PersistedAgentMessage)[kPersistedSessionEntryId] = entryId;
 			}
@@ -3288,7 +3295,10 @@ export class AgentSession {
 			const message = event.message;
 			const deobfuscatedContent = deobfuscateAssistantContent(obfuscator, message.content);
 			if (deobfuscatedContent !== message.content) {
-				displayEvent = { ...event, message: { ...message, content: deobfuscatedContent } };
+				const display = { ...message, content: deobfuscatedContent };
+				const id = sessionMessageIdentity(message);
+				if (id) rememberSessionMessage(display, id);
+				displayEvent = { ...event, message: display };
 			}
 		}
 
@@ -7857,13 +7867,14 @@ export class AgentSession {
 		}
 
 		this.agent.appendMessage(normalizedAppMessage);
-		this.sessionManager.appendCustomMessageEntry(
+		const entryId = this.sessionManager.appendCustomMessageEntry(
 			normalizedAppMessage.customType,
 			normalizedAppMessage.content,
 			normalizedAppMessage.display,
 			normalizedAppMessage.details,
 			normalizedAppMessage.attribution,
 		);
+		rememberSessionMessage(normalizedAppMessage, entryId);
 		return false;
 	}
 

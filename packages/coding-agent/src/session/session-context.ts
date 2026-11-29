@@ -1,3 +1,4 @@
+import { rememberSessionMessage } from "./message-identity";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { customMessageEntryMessage, isUserRequestEntry } from "@oh-my-pi/pi-tui/chat/transcript-entry";
 import { getAnthropicCompactionPayload, isTurnStartEntry } from "@oh-my-pi/pi-agent-core/compaction";
@@ -374,7 +375,8 @@ export function buildSessionContext(
 		return cacheMissExplained;
 	};
 
-	const pushMessage = (msg: AgentMessage, entryId?: string) => {
+	const pushMessage = (msg: AgentMessage, entryId?: string, identity = entryId) => {
+		if (identity) rememberSessionMessage(msg, identity);
 		messages.push(msg);
 		if (!options?.transcript) return;
 		messageEntryIds.push(entryId ?? "");
@@ -391,7 +393,7 @@ export function buildSessionContext(
 			) {
 				return;
 			}
-			pushMessage(entry.message, entry.id);
+			pushMessage(entry.message, entry.id, entry.sessionMessageId);
 		} else if (entry.type === "custom_message") {
 			if (
 				!options?.transcript &&
@@ -400,7 +402,7 @@ export function buildSessionContext(
 				return;
 			}
 			const message = customMessageEntryMessage(entry);
-			if (message) pushMessage(message, entry.id);
+			if (message) pushMessage(message, entry.id, entry.sessionMessageId);
 		} else if (entry.type === "branch_summary" && entry.summary) {
 			pushMessage(createBranchSummaryMessage(entry.summary, entry.fromId, entry.timestamp), entry.id);
 		}
