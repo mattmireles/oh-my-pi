@@ -7,7 +7,7 @@ import {
 	refreshReasonFor,
 	resolveAfterRotation,
 } from "../auth-retry";
-import { getEnvApiKey, getEnvApiKeyName } from "../env-api-key";
+import { getEnvApiKey, getEnvApiKeyName, isOAuthOnlyEnv } from "../env-api-key";
 import * as AIError from "../error";
 import { getProviderDefinition } from "../registry";
 import { assertProviderEnabled, providerPauseReason } from "../registry/oauth";
@@ -185,8 +185,13 @@ export class KeyCascade implements KeysApi {
 		this.#deps = deps;
 	}
 
+	/**
+	 * True when only stored OAuth credentials may serve a request. The storage
+	 * option and `OMP_OAUTH_ONLY` are OR-ed on every read, so a storage built
+	 * before the env was set, or with the option omitted or `false`, is still locked.
+	 */
 	get oauthOnly(): boolean {
-		return this.#deps.oauthOnly === true;
+		return this.#deps.oauthOnly === true || isOAuthOnlyEnv();
 	}
 
 	/**
@@ -306,7 +311,8 @@ export class KeyCascade implements KeysApi {
 	 */
 	async peek(provider: string, options?: AuthPeekOptions): Promise<string | undefined> {
 		if (providerPauseReason(provider) !== undefined) return undefined;
-		const oauthOnly = options?.oauthOnly ?? this.oauthOnly;
+		// A per-call `oauthOnly: false` can never lift the storage/env lock.
+		const oauthOnly = options?.oauthOnly === true || this.oauthOnly;
 		if (!oauthOnly) {
 			const runtimeKey = this.#deps.overrides.runtimeKey(provider);
 			if (runtimeKey) {
@@ -559,7 +565,8 @@ export class KeyCascade implements KeysApi {
 		// A provider turned off in its auth rules is reached by no key source:
 		// runtime, models.yml, stored, env or broker.
 		if (providerPauseReason(provider) !== undefined) return undefined;
-		const oauthOnly = options?.oauthOnly ?? this.oauthOnly;
+		// A per-call `oauthOnly: false` can never lift the storage/env lock.
+		const oauthOnly = options?.oauthOnly === true || this.oauthOnly;
 		const restricted = this.#deps.affinity.isRestricted(provider, sessionId);
 		if (!oauthOnly) {
 			// Runtime override takes highest priority
