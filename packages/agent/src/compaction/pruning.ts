@@ -2,6 +2,8 @@
  * Tool output pruning utilities for compaction.
  */
 
+import * as fs from "node:fs";
+import * as nodePath from "node:path";
 import type { ToolResultMessage } from "@oh-my-pi/pi-ai";
 import type { Tokenizer } from "../tokenizer";
 import type { AgentMessage, AgentToolCall } from "../types";
@@ -179,6 +181,26 @@ export interface SupersedePruneConfig extends CacheLookbackConfig {
 	keepBoundaryId?: string;
 	/** Tool-result protection matchers (same contract as {@link PruneConfig.protectedTools}). */
 	protectedTools: ProtectedToolMatcher[];
+	/**
+	 * Called once per superseded result this pass blanks, before blanking, with
+	 * its key and original text, so a host can keep the full history of a
+	 * state register (`state-history.jsonl`, see {@link appendStateHistory})
+	 * while the context keeps only the newest value. Not called for useless
+	 * results, nor for candidates the cache guards leave in place.
+	 */
+	onSuperseded?: (record: SupersededRecord) => void;
+}
+
+/** One superseded tool result, as handed to {@link SupersedePruneConfig.onSuperseded}. */
+export interface SupersededRecord {
+	key: string;
+	toolName: string;
+	toolCallId: string;
+	/** Timestamp of the superseded result message (ms), when it has one. */
+	timestamp?: number;
+	isError: boolean;
+	/** The result's text blocks joined with newlines, as it was before blanking. */
+	text: string;
 }
 
 const DEFAULT_SUFFIX_TOKEN_LIMIT = 8_000;
@@ -338,6 +360,9 @@ class SentToolCalls {
 
 interface SupersedeCandidate {
 	entry: SessionMessageEntry;
+	/** Supersede key and tool name; set for superseded candidates only. */
+	key?: string;
+	toolName?: string;
 	message: ToolResultMessage;
 	/** Index of the entry within the `entries` array. */
 	index: number;
@@ -402,6 +427,8 @@ function collectSupersededResults(
 		if (!superseded) continue;
 		candidates.push({
 			entry: entry as SessionMessageEntry,
+			key,
+			toolName: toolCall.name,
 			message,
 			index: i,
 			tokens: tokenizer.countMessage(message as AgentMessage),
@@ -528,6 +555,21 @@ export function pruneSupersededToolResults(
 
 	let tokensSaved = 0;
 	for (const candidate of toPrune) tokensSaved += estimatePrunedSavings(candidate.tokens, candidate.notice);
+
+	if (config.onSuperseded) {
+		for (const candidate of toPrune) {
+			if (candidate.key === undefined || candidate.toolName === undefined) continue;
+			const { message } = candidate;
+			config.onSuperseded({
+				key: candidate.key,
+				toolName: candidate.toolName,
+				toolCallId: message.toolCallId,
+				...(typeof message.timestamp === "number" ? { timestamp: message.timestamp } : {}),
+				isError: message.isError === true,
+				text: message.content.flatMap(block => (block.type === "text" ? [block.text] : [])).join("\n"),
+			});
+		}
+	}
 
 	const prunedAt = Date.now();
 	const steps = toPrune.map(candidate => blankToolResult(candidate.message, candidate.notice, prunedAt));
@@ -684,4 +726,88 @@ export function readToolSupersedeKey(toolName: string, args: Record<string, unkn
 	const { path: base, sel } = splitReadSelector(path);
 	if (sel === undefined) return base;
 	return `${base}${isAlternateFormReadSelector(sel) ? "\u0001" : "\u0000"}${sel}`;
+}
+
+/** Key prefix of status-register keys; no file path starts with NUL, so they never meet read keys. */
+export const STATUS_REGISTER_KEY_PREFIX = "\u0002status:";
+
+/**
+ * Read-only status polls that make one state register each (Plan 034C): the
+ * newest result of the same command supersedes older ones. Anchored on the
+ * whole command, so `git status && git commit` or `borg wait --now` (which
+ * acknowledges deliveries) never match. Override with
+ * {@link statusRegisterSupersedeKey}'s `patterns` argument.
+ */
+export const DEFAULT_STATUS_REGISTER_PATTERNS: readonly RegExp[] = [
+	/^git status(?: (?:-s|--short|--porcelain(?:=v[12])?|-b|--branch|-sb|--untracked-files(?:=\w+)?))*$/,
+	/^(?:BORG_SESSION=\S+ )?(?:\S*\/)?borg (?:locks|who(?: \S+)?|inbox --peek(?: --json)?)$/,
+	/^(?:bun|node|npx tsx|tsx) (?:\S*\/)?fleet-status\.(?:ts|mjs|js)(?: [\w=.-]+)*$/,
+];
+
+/**
+ * Supersede key for read-only status polls run through the shell tool
+ * (`bash`): the command with whitespace collapsed, prefixed by
+ * {@link STATUS_REGISTER_KEY_PREFIX}. Anything not matching a pattern, or any
+ * command when `BORG_STATE_REGISTERS=off`, returns undefined (no register).
+ * Pruning still runs under the caller's cache guards
+ * (`suffixTokenLimit`/`cacheLookbackPositions` in
+ * {@link pruneSupersededToolResults}, `cacheWarmSuffixTokens` in
+ * {@link pruneToolOutputs}), so a register never rewrites the warm cached
+ * prefix. Pair it with `onSuperseded` + {@link appendStateHistory} to keep
+ * every transition on disk.
+ */
+export function statusRegisterSupersedeKey(
+	toolName: string,
+	args: Record<string, unknown>,
+	patterns: readonly RegExp[] = DEFAULT_STATUS_REGISTER_PATTERNS,
+): string | undefined {
+	if (process.env.BORG_STATE_REGISTERS === "off") return undefined;
+	if (toolName !== "bash") return undefined;
+	const raw = args.command;
+	if (typeof raw !== "string") return undefined;
+	const command = raw.trim().replace(/\s+/g, " ");
+	if (command.length === 0 || !patterns.some(pattern => pattern.test(command))) return undefined;
+	return `${STATUS_REGISTER_KEY_PREFIX}${command}`;
+}
+
+/** The first key any of `fns` returns; undefined when none claims the call. */
+export function combineSupersedeKeys(...fns: Array<SupersedeKeyFn | undefined>): SupersedeKeyFn | undefined {
+	const active = fns.filter((fn): fn is SupersedeKeyFn => fn !== undefined);
+	if (active.length === 0) return undefined;
+	if (active.length === 1) return active[0];
+	return (toolName, args) => {
+		for (const fn of active) {
+			const key = fn(toolName, args);
+			if (key !== undefined) return key;
+		}
+		return undefined;
+	};
+}
+
+/**
+ * An `onSuperseded` sink that appends each superseded status-register value
+ * (keys from {@link statusRegisterSupersedeKey}) to `file` as one JSON line
+ * `{ at, key, command, toolCallId, timestamp?, isError, text }`. Other keys
+ * (stale file reads) are skipped: their content is still on disk. Append-only
+ * and synchronous; a write error is swallowed so pruning never fails on it.
+ */
+export function appendStateHistory(file: string): (record: SupersededRecord) => void {
+	return record => {
+		if (!record.key.startsWith(STATUS_REGISTER_KEY_PREFIX)) return;
+		const line = JSON.stringify({
+			at: Date.now(),
+			key: record.key,
+			command: record.key.slice(STATUS_REGISTER_KEY_PREFIX.length),
+			toolCallId: record.toolCallId,
+			...(record.timestamp === undefined ? {} : { timestamp: record.timestamp }),
+			isError: record.isError,
+			text: record.text,
+		});
+		try {
+			fs.mkdirSync(nodePath.dirname(file), { recursive: true });
+			fs.appendFileSync(file, `${line}\n`);
+		} catch {
+			// The audit trail is best effort; the register itself must keep working.
+		}
+	};
 }
