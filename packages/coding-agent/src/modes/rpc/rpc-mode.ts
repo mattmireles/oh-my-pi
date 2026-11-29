@@ -11,6 +11,7 @@
  * - Prompt completion: one `prompt_result` per accepted prompt, correlated by the command `id`
  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
  */
+import { subscriptionUsage } from "./rpc-usage";
 import { fileChanges, revertFileChanges } from "../../commit/selective/file-history";
 import { ChangeJournal } from "../../commit/selective/journal";
 import * as fs from "node:fs";
@@ -2990,6 +2991,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			case "get_branch_messages": {
 				const messages = session.getUserMessagesForBranching();
 				return success(id, "get_branch_messages", { messages });
+			}
+
+			// Usage left on each subscription, for a host's model picker (rpc-usage.ts).
+			case "get_subscription_usage": {
+				const reports = await session.fetchUsageReports();
+				return success(id, "get_subscription_usage", { providers: subscriptionUsage(reports ?? []) });
 			}
 
 			// Borg's Files changed card, Undo and "rewind conversation and code" (file-history.ts).

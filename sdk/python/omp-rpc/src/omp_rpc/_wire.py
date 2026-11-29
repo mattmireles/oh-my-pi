@@ -898,6 +898,20 @@ class FileRevertSkip:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class SubscriptionWindow:
+    label: str
+    used_fraction: float
+    resets_at: float | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class SubscriptionUsage:
+    provider: str
+    windows: tuple[SubscriptionWindow, ...]
+    plan: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class RevertResult:
     restored: tuple[str, ...]
     skipped: tuple[FileRevertSkip, ...]
@@ -2440,6 +2454,24 @@ def parse_file_revert_skip(value: object, path: str = "FileRevertSkip") -> FileR
     return FileRevertSkip(
         path=required(payload, "path", decode_str, path),
         reason=required(payload, "reason", decode_str, path),
+    )
+
+
+def parse_subscription_window(value: object, path: str = "SubscriptionWindow") -> SubscriptionWindow:
+    payload = expect_object(value, path)
+    return SubscriptionWindow(
+        label=required(payload, "label", decode_str, path),
+        used_fraction=required(payload, "usedFraction", decode_float, path),
+        resets_at=optional(payload, "resetsAt", decode_float, path),
+    )
+
+
+def parse_subscription_usage(value: object, path: str = "SubscriptionUsage") -> SubscriptionUsage:
+    payload = expect_object(value, path)
+    return SubscriptionUsage(
+        provider=required(payload, "provider", decode_str, path),
+        windows=required(payload, "windows", array(parse_subscription_window), path),
+        plan=optional(payload, "plan", decode_str, path),
     )
 
 
@@ -4060,6 +4092,11 @@ class WireClient:
         params: dict[str, object] = {}
         return required(expect_object(self._command("get_branch_messages", params), "get_branch_messages"), "messages", array(parse_branch_message), "get_branch_messages")
 
+    def get_subscription_usage(self) -> tuple[SubscriptionUsage, ...]:
+        """Usage of each signed-in subscription: every quantitative window with the fraction used."""
+        params: dict[str, object] = {}
+        return required(expect_object(self._command("get_subscription_usage", params), "get_subscription_usage"), "providers", array(parse_subscription_usage), "get_subscription_usage")
+
     def get_file_changes(self, since_ms: float, *, until_ms: float | None = None, path: str | None = None, include_text: bool | None = None) -> tuple[FileChange, ...]:
         """Files the session's agents changed in a window of time, from its change journal."""
         params: dict[str, object] = {}
@@ -4581,6 +4618,8 @@ __all__ = [
     "SubagentSnapshot",
     "SubagentStatus",
     "SubagentSubscriptionLevel",
+    "SubscriptionUsage",
+    "SubscriptionWindow",
     "TextContent",
     "ThinkingConfig",
     "ThinkingContent",
@@ -4769,6 +4808,8 @@ __all__ = [
     "parse_subagent_progress_event",
     "parse_subagent_progress_payload",
     "parse_subagent_snapshot",
+    "parse_subscription_usage",
+    "parse_subscription_window",
     "parse_text_content",
     "parse_thinking_config",
     "parse_thinking_content",

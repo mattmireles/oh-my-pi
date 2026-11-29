@@ -727,6 +727,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "get_subscription_usage",
+				"doc": "Usage of each signed-in subscription: every quantitative window with the fraction used.",
+				"params": null,
+				"result": "GetSubscriptionUsageResult",
+				"nullable": false,
+				"unwrap": "providers",
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "get_file_changes",
 				"doc": "Files the session's agents changed in a window of time, from its change journal.",
 				"params": "GetFileChangesParams",
@@ -3423,6 +3434,45 @@
 			"required": [
 				"path",
 				"reason"
+			]
+		},
+		"SubscriptionWindow": {
+			"type": "object",
+			"properties": {
+				"label": {
+					"type": "string"
+				},
+				"usedFraction": {
+					"type": "number"
+				},
+				"resetsAt": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"label",
+				"usedFraction"
+			]
+		},
+		"SubscriptionUsage": {
+			"type": "object",
+			"properties": {
+				"provider": {
+					"type": "string"
+				},
+				"windows": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SubscriptionWindow"
+					}
+				},
+				"plan": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"provider",
+				"windows"
 			]
 		},
 		"RevertResult": {
@@ -7543,6 +7593,20 @@
 			},
 			"required": [
 				"messages"
+			]
+		},
+		"GetSubscriptionUsageResult": {
+			"type": "object",
+			"properties": {
+				"providers": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SubscriptionUsage"
+					}
+				}
+			},
+			"required": [
+				"providers"
 			]
 		},
 		"GetFileChangesParams": {

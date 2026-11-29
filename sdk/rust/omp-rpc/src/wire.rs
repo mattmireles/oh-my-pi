@@ -3497,6 +3497,23 @@ pub struct FileRevertSkip {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionWindow {
+	pub label: String,
+	#[serde(rename = "usedFraction")]
+	pub used_fraction: f64,
+	#[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
+	pub resets_at: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionUsage {
+	pub provider: String,
+	pub windows: Vec<SubscriptionWindow>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub plan: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RevertResult {
 	pub restored: Vec<String>,
 	pub skipped: Vec<FileRevertSkip>,
@@ -5933,6 +5950,11 @@ pub struct GetBranchMessagesResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetSubscriptionUsageResult {
+	pub providers: Vec<SubscriptionUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetFileChangesParams {
 	#[serde(rename = "sinceMs")]
 	pub since_ms: f64,
@@ -7664,6 +7686,20 @@ impl Command for GetBranchMessagesCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<GetBranchMessagesResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.messages)
+	}
+}
+
+/// Usage of each signed-in subscription: every quantitative window with the fraction used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetSubscriptionUsageCommand {}
+
+impl Command for GetSubscriptionUsageCommand {
+	const NAME: &'static str = "get_subscription_usage";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = Vec<SubscriptionUsage>;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<GetSubscriptionUsageResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.providers)
 	}
 }
 

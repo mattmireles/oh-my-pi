@@ -720,6 +720,18 @@ export interface FileRevertSkip {
 	reason: string;
 }
 
+export interface SubscriptionWindow {
+	label: string;
+	usedFraction: number;
+	resetsAt?: number;
+}
+
+export interface SubscriptionUsage {
+	provider: string;
+	windows: SubscriptionWindow[];
+	plan?: string;
+}
+
 export interface RevertResult {
 	restored: string[];
 	skipped: FileRevertSkip[];
@@ -2005,6 +2017,10 @@ export interface GetBranchMessagesResult {
 	messages: BranchMessage[];
 }
 
+export interface GetSubscriptionUsageResult {
+	providers: SubscriptionUsage[];
+}
+
 export interface GetFileChangesParams {
 	sinceMs: number;
 	untilMs?: number;
@@ -2182,6 +2198,7 @@ export interface RpcWireCommands {
 	abort_branch_summary: { params: undefined; result: undefined };
 	set_label: { params: SetLabelParams; result: undefined };
 	get_branch_messages: { params: undefined; result: GetBranchMessagesResult };
+	get_subscription_usage: { params: undefined; result: GetSubscriptionUsageResult };
 	get_file_changes: { params: GetFileChangesParams; result: GetFileChangesResult };
 	revert_file_changes: { params: RevertFileChangesParams; result: RevertResult };
 	get_last_assistant_text: { params: undefined; result: GetLastAssistantTextResult };

@@ -309,6 +309,8 @@ export const stateDefs = {
 		"after?": "string | null",
 	},
 	FileRevertSkip: { path: "string", reason: "string" },
+	SubscriptionWindow: { label: "string", usedFraction: "number", "resetsAt?": "number" },
+	SubscriptionUsage: { provider: "string", "plan?": "string", windows: "SubscriptionWindow[]" },
 	RevertResult: { restored: "string[]", skipped: "FileRevertSkip[]" },
 	BranchResult: { text: "string", cancelled: "boolean" },
 	NavigateTreeResult: {

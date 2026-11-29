@@ -371,6 +371,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		unwrap: "messages",
 	},
 	{
+		name: "get_subscription_usage",
+		doc: "Usage of each signed-in subscription: every quantitative window with the fraction used.",
+		result: { providers: "SubscriptionUsage[]" },
+		unwrap: "providers",
+	},
+	{
 		name: "get_file_changes",
 		doc: "Files the session's agents changed in a window of time, from its change journal.",
 		params: { sinceMs: "number", "untilMs?": "number", "path?": "string", "includeText?": "boolean" },

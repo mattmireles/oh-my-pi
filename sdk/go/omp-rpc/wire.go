@@ -3195,6 +3195,52 @@ func (v *FileRevertSkip) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type SubscriptionWindow struct {
+	Label        string   `json:"label"`
+	UsedFraction float64  `json:"usedFraction"`
+	ResetsAt     *float64 `json:"resetsAt,omitempty"`
+}
+
+func (v *SubscriptionWindow) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SubscriptionWindow", v.decodeFrom)
+}
+
+func (v *SubscriptionWindow) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SubscriptionWindow
+	d := fieldDecoder{raw: raw, owner: "SubscriptionWindow"}
+	d.required("label", &out.Label)
+	d.required("usedFraction", &out.UsedFraction)
+	d.optional("resetsAt", &out.ResetsAt)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type SubscriptionUsage struct {
+	Provider string               `json:"provider"`
+	Windows  []SubscriptionWindow `json:"windows"`
+	Plan     *string              `json:"plan,omitempty"`
+}
+
+func (v *SubscriptionUsage) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SubscriptionUsage", v.decodeFrom)
+}
+
+func (v *SubscriptionUsage) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SubscriptionUsage
+	d := fieldDecoder{raw: raw, owner: "SubscriptionUsage"}
+	d.required("provider", &out.Provider)
+	d.required("windows", &out.Windows)
+	d.optional("plan", &out.Plan)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type RevertResult struct {
 	Restored []string         `json:"restored"`
 	Skipped  []FileRevertSkip `json:"skipped"`
@@ -8094,6 +8140,25 @@ func (v *GetBranchMessagesResult) decodeFrom(raw map[string]json.RawMessage) err
 	return nil
 }
 
+type GetSubscriptionUsageResult struct {
+	Providers []SubscriptionUsage `json:"providers"`
+}
+
+func (v *GetSubscriptionUsageResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "GetSubscriptionUsageResult", v.decodeFrom)
+}
+
+func (v *GetSubscriptionUsageResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out GetSubscriptionUsageResult
+	d := fieldDecoder{raw: raw, owner: "GetSubscriptionUsageResult"}
+	d.required("providers", &out.Providers)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type GetFileChangesResult struct {
 	Changes []FileChange `json:"changes"`
 }
@@ -8982,6 +9047,13 @@ func (c Commands) GetBranchMessages(ctx context.Context) ([]BranchMessage, error
 	var out GetBranchMessagesResult
 	err := c.call(ctx, "get_branch_messages", nil, 0, &out)
 	return out.Messages, err
+}
+
+// GetSubscriptionUsage sends "get_subscription_usage": Usage of each signed-in subscription: every quantitative window with the fraction used.
+func (c Commands) GetSubscriptionUsage(ctx context.Context) ([]SubscriptionUsage, error) {
+	var out GetSubscriptionUsageResult
+	err := c.call(ctx, "get_subscription_usage", nil, 0, &out)
+	return out.Providers, err
 }
 
 // GetFileChangesCommand holds the parameters of "get_file_changes".
