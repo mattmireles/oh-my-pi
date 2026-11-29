@@ -387,14 +387,17 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 
 	{
 		name: "get_messages",
-		doc: "Every message of the session in one response.",
+		doc: "Read model context or opt into the full visible journal transcript.",
+		// Preserve the existing no-argument SDK convenience method. Typed transcript reads use pages.
+		clientOmit: ["transcript"],
+		params: { "transcript?": "boolean" },
 		result: { messages: "AgentMessage[]" },
 		unwrap: "messages",
 	},
 	{
 		name: "get_messages_page",
-		doc: "One stable page of messages.",
-		params: { "cursor?": "string", "limit?": "number.integer" },
+		doc: "One stable page of model context or the full visible journal transcript.",
+		params: { "transcript?": "boolean", "cursor?": "string", "limit?": "number.integer" },
 		result: "MessagesPage",
 	},
 

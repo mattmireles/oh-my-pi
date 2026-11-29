@@ -1050,7 +1050,7 @@ impl Client {
 		let mut cursor = None;
 		loop {
 			let page = self
-				.call(&GetMessagesPageCommand { cursor: cursor.take(), limit: Some(PAGE_LIMIT) })?;
+				.call(&GetMessagesPageCommand { cursor: cursor.take(), limit: Some(PAGE_LIMIT), ..Default::default() })?;
 			if total.is_some_and(|total| total != page.total_messages) {
 				return Err(Error::Protocol(
 					"RPC message pagination returned an inconsistent total".to_owned(),

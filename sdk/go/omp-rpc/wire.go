@@ -8892,7 +8892,7 @@ func (c Commands) Handoff(ctx context.Context, p HandoffCommand) (*HandoffResult
 	return out, err
 }
 
-// GetMessages sends "get_messages": Every message of the session in one response.
+// GetMessages sends "get_messages": Read model context or opt into the full visible journal transcript.
 func (c Commands) GetMessages(ctx context.Context) ([]AgentMessage, error) {
 	var out GetMessagesResult
 	err := c.call(ctx, "get_messages", nil, 0, &out)
@@ -8901,11 +8901,12 @@ func (c Commands) GetMessages(ctx context.Context) ([]AgentMessage, error) {
 
 // GetMessagesPageCommand holds the parameters of "get_messages_page".
 type GetMessagesPageCommand struct {
-	Cursor *string `json:"cursor,omitempty"`
-	Limit  *int64  `json:"limit,omitempty"`
+	Transcript *bool   `json:"transcript,omitempty"`
+	Cursor     *string `json:"cursor,omitempty"`
+	Limit      *int64  `json:"limit,omitempty"`
 }
 
-// GetMessagesPage sends "get_messages_page": One stable page of messages.
+// GetMessagesPage sends "get_messages_page": One stable page of model context or the full visible journal transcript.
 func (c Commands) GetMessagesPage(ctx context.Context, p GetMessagesPageCommand) (MessagesPage, error) {
 	var out MessagesPage
 	err := c.call(ctx, "get_messages_page", p, 0, &out)

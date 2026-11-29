@@ -5914,12 +5914,20 @@ pub struct HandoffParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetMessagesParams {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub transcript: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetMessagesResult {
 	pub messages: Vec<AgentMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetMessagesPageParams {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub transcript: Option<bool>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cursor: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7624,7 +7632,7 @@ impl Command for HandoffCommand {
 	}
 }
 
-/// Every message of the session in one response.
+/// Read model context or opt into the full visible journal transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GetMessagesCommand {}
 
@@ -7638,9 +7646,11 @@ impl Command for GetMessagesCommand {
 	}
 }
 
-/// One stable page of messages.
+/// One stable page of model context or the full visible journal transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GetMessagesPageCommand {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub transcript: Option<bool>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cursor: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]

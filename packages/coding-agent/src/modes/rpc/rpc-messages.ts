@@ -25,6 +25,7 @@ export class RpcMessagesPageError extends Error {
 }
 
 export interface RpcMessageSnapshot {
+	transcript?: boolean;
 	sessionId: string;
 	leafId: string | null;
 	messageCount: number;
@@ -42,6 +43,7 @@ interface RpcMessageCursorPayload extends RpcMessageSnapshot {
 }
 
 export interface RpcMessagesPageOptions {
+	transcript?: boolean;
 	cursor?: string;
 	limit?: number;
 }
@@ -79,11 +81,12 @@ function decodeCursor(cursor: string): RpcMessageCursorPayload {
 		offset > messageCount
 	)
 		throw new Error("Invalid RPC message cursor");
-	return { version, sessionId, leafId, messageCount, offset };
+	return { version, sessionId, leafId, messageCount, offset, transcript: value.transcript === true };
 }
 
 function sameSnapshot(cursor: RpcMessageCursorPayload, snapshot: RpcMessageSnapshot): boolean {
 	return (
+		(cursor.transcript === true) === (snapshot.transcript === true) &&
 		cursor.sessionId === snapshot.sessionId &&
 		cursor.leafId === snapshot.leafId &&
 		cursor.messageCount === snapshot.messageCount

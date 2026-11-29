@@ -13,6 +13,11 @@ export function sessionMessageIdentity(message: object): string | undefined {
 	return identities.get(message);
 }
 
+/** Carries the journal ID across display-only object copies without exposing metadata to providers. */
+export function copySessionMessageIdentity<T extends object>(original: object, copy: T): T {
+	const id = sessionMessageIdentity(original);
+	return id ? rememberSessionMessage(copy, id) : copy;
+}
 export function rpcSessionMessage<T extends object>(message: T): T & { sessionMessageId?: string } {
 	const sessionMessageId = identities.get(message);
 	return sessionMessageId === undefined ? message : { ...message, sessionMessageId };

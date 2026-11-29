@@ -185,7 +185,10 @@ await runRpcMode(session, {
 	}, 30_000);
 
 	/** Spawns an RPC runtime whose extension awaits a form in `session_start` and has a `/probe` command. */
-	async function spawnStartupDialogRuntime(temp: TempDir) {
+	async function spawnStartupDialogRuntime(
+		temp: TempDir,
+		dialogEvent: "session_start" | "session_before_switch" = "session_start",
+	) {
 		const fixturePath = temp.join("runtime.ts");
 		const sourceDir = path.resolve(import.meta.dir, "../src");
 		await Bun.write(
@@ -206,7 +209,7 @@ const { session } = await createAgentSession({
       // A command's context is built per call, so it sees whether set_ask_dialog took effect.
       handler: async (_args, ctx) => ctx.ui.notify("askDialog:" + typeof ctx.ui.askDialog),
     });
-    pi.on("session_start", async (_event, ctx) => {
+    pi.on(${JSON.stringify(dialogEvent)}, async (_event, ctx) => {
       ctx.ui.notify(JSON.stringify((await ctx.ui.formDialog("<form><input name='trust'></form>"))?.data));
     });
   }],
@@ -300,6 +303,38 @@ await runRpcMode(session);
 		expect(answered).toBe(true);
 	}, 30_000);
 
+	it("recovers a form blocking a serialized new-session command after startup", async () => {
+		await using temp = await TempDir.create("@rpc-switch-reconnect-");
+		const child = await spawnStartupDialogRuntime(temp, "session_before_switch");
+		const stderr = new Response(child.stderr).text();
+		const send = async (frame: object) => {
+			child.stdin.write(JSON.stringify(frame) + "\n");
+			await child.stdin.flush();
+		};
+		let resolved = false;
+		for await (const frame of readJsonl<unknown>(child.stdout)) {
+			if (!isRecord(frame)) continue;
+			if (frame.type === "ready") await send({ id: "switch", type: "new_session" });
+			else if (frame.type === "extension_ui_request" && frame.method === "form") {
+				await send({ id: "protocol", type: "negotiate_protocol", protocolVersion: 2 });
+			} else if (frame.id === "protocol") {
+				await send({ id: "opt-in", type: "set_ask_dialog", enabled: true });
+			} else if (frame.id === "opt-in") {
+				await send({ id: "snapshot", type: "get_pending_interactions" });
+			} else if (frame.id === "snapshot") {
+				if (!isRecord(frame.data) || !Array.isArray(frame.data.requests)) throw new Error("missing snapshot");
+				const [form] = frame.data.requests;
+				expect(form.method).toBe("form");
+				await send({ type: "extension_ui_response", id: form.id, data: { trust: "yes" } });
+			} else if (frame.id === "switch") {
+				expect(frame.success).toBe(true);
+				resolved = true;
+				child.stdin.end();
+			}
+		}
+		expect(await child.exited, await stderr).toBe(0);
+		expect(resolved).toBe(true);
+	}, 30_000);
 	it("rejects a dialog session_start awaits when stdin closes, so the process still exits", async () => {
 		await using temp = await TempDir.create("@rpc-startup-dialog-eof-");
 		const child = await spawnStartupDialogRuntime(temp);

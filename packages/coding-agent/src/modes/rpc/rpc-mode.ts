@@ -1951,10 +1951,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	// command loop below exists, a dialog answer and the ask-dialog opt-in are handled at once and every
 	// other frame is held, in arrival order, for that loop.
 	let heldFrames: unknown[] | undefined = [];
+	// Both extension initialization and later serialized session switches may await a host dialog.
 	const receiveFrame = (parsed: unknown): void => {
-		if (!heldFrames) {
-			inputDispatcher.dispatch(parsed);
-		} else if (isRpcExtensionUIResponse(parsed)) {
+		if (isRpcExtensionUIResponse(parsed)) {
 			pendingExtensionRequests.get(parsed.id)?.resolve(parsed);
 		} else if (isRecord(parsed) && parsed.type === "negotiate_protocol") {
 			output(negotiateProtocol(typeof parsed.id === "string" ? parsed.id : undefined, parsed.protocolVersion));
@@ -1962,8 +1961,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			output(pendingInteractions(typeof parsed.id === "string" ? parsed.id : undefined));
 		} else if (isRecord(parsed) && parsed.type === "set_ask_dialog") {
 			output(setAskDialog(parsed as RpcCommand & { type: "set_ask_dialog" }));
-		} else {
+		} else if (heldFrames) {
 			heldFrames.push(parsed);
+		} else {
+			inputDispatcher.dispatch(parsed);
 		}
 	};
 	// A transport error during startup must not be an unhandled rejection; the final await below still throws it.
@@ -2255,6 +2256,14 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		builtinCommandAborts.clear();
 	};
 
+	const readMessages = (transcript?: boolean) =>
+		transcript === true
+			? session.buildTranscriptSessionContext({ keepInFlightToolCalls: true }).messages
+			: session.messages;
+	// Rebuild display history once per page drain. A session/branch change invalidates the cursor.
+	let transcriptPage:
+		| { sessionId: string; leafId: string | null; messages: ReturnType<typeof readMessages> }
+		| undefined;
 	// Handle a single command
 	const handleCommandImpl = async (command: RpcCommand): Promise<RpcResponse> => {
 		const id = command.id;
@@ -3008,23 +3017,32 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// =================================================================
 
 			case "get_messages": {
-				return success(id, "get_messages", { messages: session.messages.map(rpcSessionMessage) });
+				return success(id, "get_messages", { messages: readMessages(command.transcript).map(rpcSessionMessage) });
 			}
 
 			case "get_messages_page": {
-				if (session.isStreaming || session.isCompacting)
+				if (!command.transcript && (session.isStreaming || session.isCompacting))
 					return error(id, "get_messages_page", RPC_MESSAGES_PAGE_BUSY_ERROR, "session_busy");
-				const messages = session.messages;
+				const sessionId = session.sessionManager.getSessionId();
+				const leafId = session.sessionManager.getLeafId();
+				const reuse =
+					command.transcript &&
+					command.cursor &&
+					transcriptPage?.sessionId === sessionId &&
+					transcriptPage.leafId === leafId;
+				const messages = reuse && transcriptPage ? transcriptPage.messages : readMessages(command.transcript);
 				try {
 					const page = pageRpcMessages(
 						messages,
 						{
-							sessionId: session.sessionManager.getSessionId(),
-							leafId: session.sessionManager.getLeafId(),
+							sessionId,
+							leafId,
 							messageCount: messages.length,
+							transcript: command.transcript,
 						},
 						{ cursor: command.cursor, limit: command.limit },
 					);
+					if (command.transcript) transcriptPage = page.nextCursor ? { sessionId, leafId, messages } : undefined;
 					return success(id, "get_messages_page", page);
 				} catch (pageError) {
 					return error(

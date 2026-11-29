@@ -1,3 +1,4 @@
+import { rememberSessionMessage, sessionMessageIdentity } from "../src/session/message-identity";
 /**
  * Tests for secrets regex parsing, compilation, and obfuscation.
  */
@@ -4543,7 +4544,10 @@ describe("deobfuscateAgentMessages (display restore)", () => {
 			timestamp: 4,
 		};
 
-		const restored = deobfuscateAgentMessages(obfuscator, [userMsg, assistantMsg, branchSummary, compactionSummary]);
+		const originals = [userMsg, assistantMsg, branchSummary, compactionSummary];
+		for (const [index, message] of originals.entries()) rememberSessionMessage(message, "journal-" + index);
+		const restored = deobfuscateAgentMessages(obfuscator, originals);
+		expect(restored.map(sessionMessageIdentity)).toEqual(originals.map(sessionMessageIdentity));
 
 		// Assistant text and tool-call args/intent are restored to the real secret.
 		const restoredAssistant = restored[1] as AssistantMessage;

@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { RpcClient, RpcCommandError } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-client";
+import { SessionManager } from "../src/session/session-manager";
 import type { BtwHistoryRecord } from "@oh-my-pi/pi-coding-agent/session/btw-history";
 import { isRecord, readJsonl, removeWithRetries } from "@oh-my-pi/pi-utils";
 
@@ -93,6 +94,32 @@ describe("RPC /btw", () => {
 		await rpc.newSession();
 		await rpc.switchSession(file);
 		await check();
+	}, 30_000);
+
+	test("the requested journal transcript keeps pre-compaction chat after reopen", async () => {
+		const { rpc } = await start();
+		for (const text of ["before compaction", "retained tail"]) {
+			const idle = rpc.waitForIdle();
+			await rpc.prompt(text);
+			await idle;
+		}
+		const file = (await rpc.getState()).sessionFile!;
+		const fullBefore = (await rpc.getMessagesPage()).messages;
+		await rpc.newSession();
+		const store = await SessionManager.open(file);
+		const users = store.getBranch().filter(entry => entry.type === "message" && entry.message.role === "user");
+		store.appendCompaction("synthetic summary", undefined, users[1].id, 200);
+		await store.close();
+		await rpc.switchSession(file);
+		expect((await rpc.getMessagesPage()).messages).not.toContainEqual(fullBefore[0]);
+		const first = await rpc.getMessagesPage({ transcript: true, limit: 1 });
+		expect(first.messages).toEqual([fullBefore[0]]);
+		const assistant = fullBefore[1];
+		expect((await rpc.getMessagesPage({ transcript: true, cursor: first.nextCursor })).messages[0]).toMatchObject({
+			role: assistant.role,
+			content: "content" in assistant && assistant.content,
+			sessionMessageId: "sessionMessageId" in assistant && assistant.sessionMessageId,
+		});
 	}, 30_000);
 
 	test("streams a side answer into history without touching the transcript", async () => {

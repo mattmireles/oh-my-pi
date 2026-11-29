@@ -761,18 +761,20 @@
 			},
 			{
 				"name": "get_messages",
-				"doc": "Every message of the session in one response.",
-				"params": null,
+				"doc": "Read model context or opt into the full visible journal transcript.",
+				"params": "GetMessagesParams",
 				"result": "GetMessagesResult",
 				"nullable": false,
 				"unwrap": "messages",
 				"timeoutMs": null,
 				"completion": null,
-				"clientOmit": []
+				"clientOmit": [
+					"transcript"
+				]
 			},
 			{
 				"name": "get_messages_page",
-				"doc": "One stable page of messages.",
+				"doc": "One stable page of model context or the full visible journal transcript.",
 				"params": "GetMessagesPageParams",
 				"result": "MessagesPage",
 				"nullable": false,
@@ -7455,6 +7457,14 @@
 				}
 			}
 		},
+		"GetMessagesParams": {
+			"type": "object",
+			"properties": {
+				"transcript": {
+					"type": "boolean"
+				}
+			}
+		},
 		"GetMessagesResult": {
 			"type": "object",
 			"properties": {
@@ -7472,6 +7482,9 @@
 		"GetMessagesPageParams": {
 			"type": "object",
 			"properties": {
+				"transcript": {
+					"type": "boolean"
+				},
 				"cursor": {
 					"type": "string"
 				},
