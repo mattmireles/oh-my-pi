@@ -2405,6 +2405,7 @@
 		"GoalOp": {
 			"enum": [
 				"get",
+				"edit",
 				"create",
 				"resume",
 				"pause",
@@ -6724,6 +6725,9 @@
 			"properties": {
 				"op": {
 					"$ref": "#/$defs/GoalOp"
+				},
+				"goalId": {
+					"type": "string"
 				},
 				"objective": {
 					"type": "string"

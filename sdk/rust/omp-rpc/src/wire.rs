@@ -2864,6 +2864,8 @@ impl TodoStatus {
 pub enum GoalOp {
 	#[serde(rename = "get")]
 	Get,
+	#[serde(rename = "edit")]
+	Edit,
 	#[serde(rename = "create")]
 	Create,
 	#[serde(rename = "resume")]
@@ -2879,6 +2881,7 @@ impl GoalOp {
 	pub fn as_str(self) -> &'static str {
 		match self {
 			Self::Get => "get",
+			Self::Edit => "edit",
 			Self::Create => "create",
 			Self::Resume => "resume",
 			Self::Pause => "pause",
@@ -5564,6 +5567,8 @@ pub struct SetSlowModeResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoalParams {
 	pub op: GoalOp,
+	#[serde(rename = "goalId", default, skip_serializing_if = "Option::is_none")]
+	pub goal_id: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub objective: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6768,6 +6773,8 @@ impl Command for SetSlowModeCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoalCommand {
 	pub op: GoalOp,
+	#[serde(rename = "goalId", default, skip_serializing_if = "Option::is_none")]
+	pub goal_id: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub objective: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]

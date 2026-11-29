@@ -407,7 +407,7 @@ export type MessageUpdates = "full" | "delta";
 
 export type TodoStatus = "pending" | "in_progress" | "completed" | "abandoned";
 
-export type GoalOp = "get" | "create" | "resume" | "pause" | "drop";
+export type GoalOp = "get" | "edit" | "create" | "resume" | "pause" | "drop";
 
 export type GoalStatus = "active" | "paused" | "budget-limited" | "complete" | "dropped";
 
@@ -1742,6 +1742,7 @@ export interface SetSlowModeResult {
 
 export interface GoalParams {
 	op: GoalOp;
+	goalId?: string;
 	objective?: string;
 	token_budget?: number;
 }

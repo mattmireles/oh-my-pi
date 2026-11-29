@@ -168,6 +168,7 @@ fn command_encoding() {
 	let frame = encode_command("req_3", &GetStateCommand {}).unwrap();
 	assert_eq!(frame, json!({"id": "req_3", "type": "get_state"}));
 	let goal = GoalCommand {
+		goal_id: None,
 		op:           GoalOp::Create,
 		objective:    Some("ship".into()),
 		token_budget: None,

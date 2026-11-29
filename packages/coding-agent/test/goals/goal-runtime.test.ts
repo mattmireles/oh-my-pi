@@ -97,6 +97,16 @@ function createHarness(initial: { state?: GoalModeState; usage?: GoalTokenUsage;
 }
 
 describe("goal runtime", () => {
+	it("edits a paused goal in place and rejects a stale editor", async () => {
+		const goal = createGoal({ status: "paused", tokensUsed: 46, timeUsedSeconds: 21 });
+		const h = createHarness({ state: { enabled: false, mode: "active", goal }, now: 400 });
+		const result = await h.runtime.editGoal(goal.id, "revised", 100);
+		expect(result.goal).toEqual({ ...goal, objective: "revised", tokenBudget: 100, updatedAt: 400 });
+		expect(h.persists.at(-1)?.mode).toBe("goal_paused");
+		await expect(h.runtime.editGoal("other", "wrong", undefined)).rejects.toThrow();
+		expect(h.getState()).toEqual(result);
+	});
+
 	it("counts cache writes but ignores cache reads in token deltas", () => {
 		expect(
 			goalTokenDelta(

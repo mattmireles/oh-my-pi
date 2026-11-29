@@ -2063,6 +2063,7 @@ type GoalOp string
 
 const (
 	GoalOpGet    GoalOp = "get"
+	GoalOpEdit   GoalOp = "edit"
 	GoalOpCreate GoalOp = "create"
 	GoalOpResume GoalOp = "resume"
 	GoalOpPause  GoalOp = "pause"
@@ -2075,7 +2076,7 @@ func (v *GoalOp) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch value := GoalOp(s); value {
-	case GoalOpGet, GoalOpCreate, GoalOpResume, GoalOpPause, GoalOpDrop:
+	case GoalOpGet, GoalOpEdit, GoalOpCreate, GoalOpResume, GoalOpPause, GoalOpDrop:
 		*v = value
 		return nil
 	}
@@ -8366,6 +8367,7 @@ func (c Commands) SetSlowMode(ctx context.Context, p SetSlowModeCommand) (bool, 
 // GoalCommand holds the parameters of "goal".
 type GoalCommand struct {
 	Op          GoalOp  `json:"op"`
+	GoalID      *string `json:"goalId,omitempty"`
 	Objective   *string `json:"objective,omitempty"`
 	TokenBudget *int64  `json:"token_budget,omitempty"`
 }

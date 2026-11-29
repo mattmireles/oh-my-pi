@@ -17,10 +17,11 @@ import type { AgentSession, AgentSessionEvent } from "../../session/agent-sessio
 /** `goal.continuationModes` value that enables automatic continuation for RPC hosts. */
 export const RPC_GOAL_CONTINUATION_MODE = "rpc";
 
-export type RpcGoalOp = "get" | "create" | "resume" | "pause" | "drop";
+export type RpcGoalOp = "get" | "edit" | "create" | "resume" | "pause" | "drop";
 
 export interface RpcGoalCommand {
 	op: RpcGoalOp;
+	goalId?: string;
 	objective?: string;
 	token_budget?: number;
 }
@@ -211,6 +212,15 @@ export class RpcGoalController {
 				return this.#state;
 			case "create":
 				return await this.#create(command);
+			case "edit": {
+				const state = await this.#session.goalRuntime.editGoal(command.goalId ?? "", command.objective ?? "", command.token_budget);
+				if (state.enabled && state.goal.status === "active") {
+					this.#resetContinuation();
+					if (this.#session.isStreaming) await this.#session.sendGoalModeContext({ deliverAs: "steer" });
+					else this.#scheduleContinuation();
+				}
+				return this.#state;
+			}
 			case "resume":
 				return await this.#resume();
 			case "pause":

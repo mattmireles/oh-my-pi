@@ -98,6 +98,7 @@ fn smoke_real_server() {
 
 	let created = client
 		.call(&GoalCommand {
+		goal_id: None,
 			op:           GoalOp::Create,
 			objective:    Some("smoke objective".into()),
 			token_budget: Some(5000),
@@ -111,11 +112,11 @@ fn smoke_real_server() {
 			.map(|goal| (&goal.objective, goal.status))
 	);
 	let paused = client
-		.call(&GoalCommand { op: GoalOp::Pause, objective: None, token_budget: None })
+		.call(&GoalCommand { goal_id: None, op: GoalOp::Pause, objective: None, token_budget: None })
 		.unwrap();
 	println!("goal pause: {:?}", paused.goal.as_ref().map(|goal| goal.status));
 	let dropped = client
-		.call(&GoalCommand { op: GoalOp::Drop, objective: None, token_budget: None })
+		.call(&GoalCommand { goal_id: None, op: GoalOp::Drop, objective: None, token_budget: None })
 		.unwrap();
 	println!("goal drop: {:?}", dropped.goal.as_ref().map(|goal| goal.status));
 

@@ -295,12 +295,31 @@ export class GoalRuntime {
 	}
 
 	async onBudgetMutated(newBudget: number | undefined): Promise<GoalModeState | undefined> {
+		return this.#mutateGoal(newBudget);
+	}
+
+	/** Atomically edits the identified journal goal without resetting its accumulated usage. */
+	async editGoal(id: string, objective: string, budget: number | undefined): Promise<GoalModeState> {
+		const trimmed = objective.trim();
+		if (!id || !trimmed) throw new Error("Goal ID and objective are required for an edit");
+		const state = await this.#mutateGoal(budget, { id, objective: trimmed });
+		if (!state) throw new Error("Goal no longer exists");
+		return state;
+	}
+
+	async #mutateGoal(newBudget: number | undefined, edit?: { id: string; objective: string }): Promise<GoalModeState | undefined> {
 		validateTokenBudget(newBudget);
 		return await this.#withAccounting(async () => {
 			this.#budgetReportedFor = undefined;
 			await this.#flushUsageLocked("suppressed");
 			const state = this.#getStateClone();
 			if (!state?.goal) return undefined;
+			if (edit) {
+				if (state.goal.id !== edit.id || !["active", "paused", "budget-limited"].includes(state.goal.status)) {
+					throw new Error("The goal changed before the edit was saved");
+				}
+				state.goal.objective = edit.objective;
+			}
 			state.goal.tokenBudget = newBudget;
 			state.goal.updatedAt = this.#now();
 			let shouldSteer = false;

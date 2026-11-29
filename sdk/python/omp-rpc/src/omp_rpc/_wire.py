@@ -98,8 +98,8 @@ _TODO_STATUS_VALUES: Final[frozenset[str]] = frozenset({"pending", "in_progress"
 _decode_todo_status = cast("Decoder[TodoStatus]", literal(_TODO_STATUS_VALUES))
 
 
-GoalOp: TypeAlias = Literal["get", "create", "resume", "pause", "drop"]
-_GOAL_OP_VALUES: Final[frozenset[str]] = frozenset({"get", "create", "resume", "pause", "drop"})
+GoalOp: TypeAlias = Literal["get", "edit", "create", "resume", "pause", "drop"]
+_GOAL_OP_VALUES: Final[frozenset[str]] = frozenset({"get", "edit", "create", "resume", "pause", "drop"})
 _decode_goal_op = cast("Decoder[GoalOp]", literal(_GOAL_OP_VALUES))
 
 
@@ -3701,10 +3701,12 @@ class WireClient:
         params["enabled"] = enabled
         return required(expect_object(self._command("set_slow_mode", params), "set_slow_mode"), "enabled", decode_bool, "set_slow_mode")
 
-    def goal(self, op: GoalOp, *, objective: str | None = None, token_budget: int | None = None) -> GoalResult:
+    def goal(self, op: GoalOp, *, goal_id: str | None = None, objective: str | None = None, token_budget: int | None = None) -> GoalResult:
         """Read or change goal mode with the lifecycle of the interactive `/goal` command."""
         params: dict[str, object] = {}
         params["op"] = op
+        if goal_id is not None:
+            params["goalId"] = goal_id
         if objective is not None:
             params["objective"] = objective
         if token_budget is not None:
