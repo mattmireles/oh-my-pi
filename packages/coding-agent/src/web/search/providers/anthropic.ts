@@ -39,7 +39,7 @@ import {
 } from "@oh-my-pi/pi-catalog/compat/anthropic";
 import { fallbackCreditTargets } from "@oh-my-pi/pi-catalog/compat/fallback-credit";
 import { parseGitHubCopilotApiKey } from "@oh-my-pi/pi-catalog/wire/github-copilot";
-import { $env } from "@oh-my-pi/pi-utils";
+import { getAmbientEnv } from "@oh-my-pi/pi-utils";
 // The model decides whether to search and answers from its weights when a query
 // reads as stable knowledge; a search backend must always search.
 import searchInstruction from "../../../prompts/system/web-search-anthropic.md" with { type: "text" };
@@ -448,7 +448,7 @@ function parseResponse(response: AnthropicApiResponse): SearchResponse {
  */
 export async function searchAnthropic(params: SearchParams): Promise<SearchResponse> {
 	const registryResolver = params.modelRegistry.resolver(params.model, params.sessionId);
-	const searchApiKey = params.model.provider === "anthropic" ? $env.ANTHROPIC_SEARCH_API_KEY : undefined;
+	const searchApiKey = params.model.provider === "anthropic" ? getAmbientEnv("ANTHROPIC_SEARCH_API_KEY") : undefined;
 	const keyOrResolver: ApiKey = searchApiKey
 		? async context => {
 				if (context.error === undefined && !context.lastChance) return searchApiKey;
@@ -519,10 +519,10 @@ export class AnthropicProvider extends SearchProvider {
 		if (model) {
 			return (
 				authStorage.keys.source(model.provider) !== undefined ||
-				(model.provider === "anthropic" && Boolean($env.ANTHROPIC_SEARCH_API_KEY))
+				(model.provider === "anthropic" && Boolean(getAmbientEnv("ANTHROPIC_SEARCH_API_KEY")))
 			);
 		}
-		return Boolean($env.ANTHROPIC_SEARCH_API_KEY) || authStorage.keys.source("anthropic") !== undefined;
+		return Boolean(getAmbientEnv("ANTHROPIC_SEARCH_API_KEY")) || authStorage.keys.source("anthropic") !== undefined;
 	}
 
 	search(params: SearchParams): Promise<SearchResponse> {

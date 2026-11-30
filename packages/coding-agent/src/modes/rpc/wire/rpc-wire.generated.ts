@@ -536,6 +536,8 @@ export interface SessionState {
 	hasPendingAsyncWork?: boolean;
 	/** Idle with nothing queued or pending; same predicate as `session_settled`. */
 	isSettled?: boolean;
+	/** The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker. */
+	ambientKeysBlocked?: boolean;
 	queuedMessages?: QueuedMessagesState;
 	todoPhases?: TodoPhase[];
 	/** System prompt sections, for session dumps. */

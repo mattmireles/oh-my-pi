@@ -1,5 +1,5 @@
 import type { TSchema } from "@oh-my-pi/pi-ai";
-import { $env, asRecord, isRecord, logger, tryParseJson } from "@oh-my-pi/pi-utils";
+import { asRecord, getAmbientEnv, isRecord, logger, tryParseJson } from "@oh-my-pi/pi-utils";
 import type { CustomTool, CustomToolResult } from "../extensibility/custom-tools/types";
 import { type CallMcpOptions, callMCP } from "../mcp/json-rpc";
 import type { ExaSearchResponse, MCPTool, MCPToolWrapperConfig } from "./types";
@@ -13,7 +13,7 @@ type MCPWrappedToolDetails = {
 
 /** Find EXA_API_KEY from Bun.env or .env files */
 export function findApiKey(): string | null {
-	return $env.EXA_API_KEY;
+	return getAmbientEnv("EXA_API_KEY") ?? null;
 }
 
 function isMcpTool(value: unknown): value is MCPTool {

@@ -3236,6 +3236,9 @@ pub struct SessionState {
 	/// Idle with nothing queued or pending; same predicate as `session_settled`.
 	#[serde(rename = "isSettled", default = "default_session_state_is_settled")]
 	pub is_settled: bool,
+	/// The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker.
+	#[serde(rename = "ambientKeysBlocked", default = "default_session_state_ambient_keys_blocked")]
+	pub ambient_keys_blocked: bool,
 	#[serde(rename = "queuedMessages", default = "default_session_state_queued_messages")]
 	pub queued_messages: QueuedMessagesState,
 	#[serde(rename = "todoPhases", default = "default_session_state_todo_phases")]
@@ -6538,6 +6541,10 @@ fn default_session_state_has_pending_async_work() -> bool {
 }
 
 fn default_session_state_is_settled() -> bool {
+	serde_json::from_str("false").expect("valid wire default")
+}
+
+fn default_session_state_ambient_keys_blocked() -> bool {
 	serde_json::from_str("false").expect("valid wire default")
 }
 

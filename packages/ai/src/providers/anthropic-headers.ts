@@ -1,6 +1,6 @@
 import { isOfficialAnthropicApiUrl, resolveAnthropicApiVersion } from "@oh-my-pi/pi-catalog/compat/anthropic";
 import { isAnthropicOAuthToken } from "@oh-my-pi/pi-catalog/utils";
-import { $env, logger } from "@oh-my-pi/pi-utils";
+import { getAmbientEnv, logger } from "@oh-my-pi/pi-utils";
 import { NO_AUTH_SENTINEL } from "../auth-retry";
 import { getHeaderCaseInsensitive } from "../utils";
 import { isFoundryEnabled } from "../utils/foundry";
@@ -387,7 +387,7 @@ export function resolveAnthropicCustomHeadersForBaseUrl(
 	baseUrl: string | undefined,
 ): Record<string, string> | undefined {
 	if (!isFoundryEnabled() && isOfficialAnthropicApiUrl(baseUrl)) return undefined;
-	return parseAnthropicCustomHeaders($env.ANTHROPIC_CUSTOM_HEADERS);
+	return parseAnthropicCustomHeaders(getAmbientEnv("ANTHROPIC_CUSTOM_HEADERS"));
 }
 
 /**

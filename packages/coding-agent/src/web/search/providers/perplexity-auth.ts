@@ -1,5 +1,5 @@
 import type { AuthStorage, OAuthAccess } from "@oh-my-pi/pi-ai";
-import { $env } from "@oh-my-pi/pi-utils";
+import { $env, getAmbientEnv } from "@oh-my-pi/pi-utils";
 
 export const PERPLEXITY_CHAT_BASE_URL = "https://api.perplexity.ai";
 export const PERPLEXITY_RESPONSES_BASE_URL = "https://api.perplexity.ai/v1";
@@ -80,7 +80,7 @@ export async function getAvailableAuthMethods(
 	const methods: PerplexityAuth[] = [];
 
 	// 1. Cookies take precedence over OAuth as noted in comments/docs
-	const cookies = $env.PERPLEXITY_COOKIES?.trim();
+	const cookies = getAmbientEnv("PERPLEXITY_COOKIES")?.trim();
 	if (cookies) {
 		methods.push({ type: "cookies", cookies });
 	}

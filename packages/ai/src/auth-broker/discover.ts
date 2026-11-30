@@ -11,6 +11,7 @@ import {
 	$env,
 	$envExact,
 	getAgentDbPath,
+	getAmbientEnv,
 	getAgentDir,
 	getAuthBrokerSnapshotCachePath,
 	getConfigRootDir,
@@ -505,8 +506,9 @@ async function resolveBrokerConfig(
 	readConfig: ReadAuthSettings,
 	resolveConfig = defaultResolveConfigValue,
 ): Promise<AuthBrokerClientConfig | null> {
-	let url = process.env.OMP_AUTH_BROKER_URL;
-	let token = process.env.OMP_AUTH_BROKER_TOKEN;
+	// A broker named by the environment is an ambient credential source; config.yml still names one.
+	let url = getAmbientEnv("OMP_AUTH_BROKER_URL");
+	let token = getAmbientEnv("OMP_AUTH_BROKER_TOKEN");
 	if (!url) {
 		const { url: configured } = await readConfig();
 		if (configured) url = await resolveConfig(configured);

@@ -1,5 +1,6 @@
 import { type ApiKey, type FetchImpl, withAuth } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
+import { getAmbientEnv } from "@oh-my-pi/pi-utils";
 
 import { getDiagnostics } from "./diagnostics";
 import { EXTRACTION_SYSTEM_PROMPT, EXTRACTION_USER_TEMPLATE } from "./prompts";
@@ -59,7 +60,7 @@ export class ExtractionClient {
 
 	constructor(opts: ExtractionClientOptions = {}) {
 		this.model = opts.model || DEFAULT_EXTRACTION_MODEL;
-		this.apiKey = opts.apiKey ?? process.env.OPENROUTER_API_KEY ?? "";
+		this.apiKey = opts.apiKey ?? getAmbientEnv("OPENROUTER_API_KEY") ?? "";
 		this.baseUrl = (opts.baseUrl || OPENROUTER_BASE_URL).replace(/\/+$/, "");
 		this.fetchImpl = opts.fetch ?? fetch;
 	}

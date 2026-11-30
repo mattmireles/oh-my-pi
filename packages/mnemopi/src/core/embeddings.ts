@@ -9,6 +9,7 @@ import {
 	$flag,
 	extractHttpStatusFromError,
 	fetchWithRetry,
+	getAmbientEnv,
 	getFastembedCacheDir,
 	logger,
 	withLoopPhase,
@@ -225,7 +226,12 @@ function embeddingApiKey(): ApiKey {
 	if (active?.apiKey !== undefined) {
 		return active.apiKey;
 	}
-	return $env.MNEMOPI_EMBEDDING_API_KEY || $env.OPENROUTER_API_KEY || $env.OPENAI_API_KEY || "";
+	return (
+		getAmbientEnv("MNEMOPI_EMBEDDING_API_KEY") ||
+		getAmbientEnv("OPENROUTER_API_KEY") ||
+		getAmbientEnv("OPENAI_API_KEY") ||
+		""
+	);
 }
 
 /** A resolver always counts as configured; a static key only when non-empty. */

@@ -226,6 +226,13 @@ export interface RpcSessionState {
 	hasPendingAsyncWork: boolean;
 	/** Same predicate as `session_settled`: idle with nothing queued or pending. */
 	isSettled: boolean;
+	/**
+	 * The ambient-key lock is on in this process (`OMP_NO_AMBIENT_KEYS=1`): no credential is taken
+	 * from the environment, `.env` files or cloud SDK profiles; deliberate keys (`models.yml`,
+	 * `omp login`, `--api-key`) still work. A host reads it to know the lock holds in the worker it
+	 * is talking to.
+	 */
+	ambientKeysBlocked: boolean;
 	/** Displayable queue-chip text for pending user-authored messages, mirroring
 	 *  `AgentSession.getQueuedMessages()`. Render the queue from this snapshot
 	 *  (and the `queue_update` event) instead of tracking chips independently.

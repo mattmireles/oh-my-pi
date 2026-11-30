@@ -18,7 +18,7 @@ import {
 	withoutUnverifiedThinking,
 } from "@oh-my-pi/pi-catalog/model-thinking";
 import { isKimiCodeEndpoint } from "@oh-my-pi/pi-catalog/compat/kimi-code";
-import { $env, logger } from "@oh-my-pi/pi-utils";
+import { $env, isAmbientKeyLockEnv, logger } from "@oh-my-pi/pi-utils";
 import { getCustomApi } from "./api-registry";
 import {
 	type ApiKeyResolution,
@@ -445,6 +445,36 @@ function prepareProviderRequest(model: Model<Api>, options: StreamOptions): Prep
 	return definition?.prepareRequest?.(requestModel, options) ?? { model: requestModel, options };
 }
 
+/**
+ * Routes that authenticate with cloud SDK credentials (Google ADC, the AWS env and profile chain)
+ * whatever key the caller passes. Those credentials are ambient by construction.
+ */
+function usesCloudSdkCredentials(model: Model<Api>): boolean {
+	return (
+		model.api === "google-vertex" ||
+		model.api === "bedrock-converse-stream" ||
+		model.provider === "bedrock-mantle" ||
+		isGoogleVertexAuthenticatedModel(model)
+	);
+}
+
+/**
+ * Under the ambient-key lock a request must arrive with the credential its caller resolved
+ * (`KeyCascade`: runtime, `models.yml`, extension or login key). Past this point provider code
+ * falls back to credentials it finds itself (`$env.OPENAI_API_KEY`, provider hooks, extension
+ * APIs), so a keyless request stops here unless its provider takes no credential at all (local and
+ * on-device models, keyless web search). Cloud SDK routes stop here even with a key.
+ */
+function assertNoAmbientCredential(model: Model<Api>, apiKey: unknown): void {
+	if (!isAmbientKeyLockEnv()) return;
+	const cloud = usesCloudSdkCredentials(model);
+	if (!cloud && (apiKey || getProviderDefinition(model.provider)?.allowsMissingApiKey)) return;
+	throw new AIError.MissingApiKeyError(
+		model.provider,
+		`No credential for provider: ${model.provider} (OMP_NO_AMBIENT_KEYS is on: keys from the environment, .env files and cloud SDK profiles are refused; sign in with omp login or configure a key in models.yml)`,
+	);
+}
+
 function streamDispatch<TApi extends Api>(
 	model: Model<TApi>,
 	context: Context,
@@ -453,6 +483,7 @@ function streamDispatch<TApi extends Api>(
 ): AssistantMessageEventStream {
 	// A provider turned off in its auth rules is never called, even with a key passed in directly.
 	assertProviderEnabled(model.provider);
+	assertNoAmbientCredential(model, options?.apiKey);
 	const requestOptions = withSupportedSamplingParams(
 		model,
 		withTransportFetch(model, (options || {}) as StreamOptions),
@@ -1057,6 +1088,7 @@ function streamSimpleDispatch<TApi extends Api>(
 	// Check custom API registry (extension-provided APIs)
 	const customApiProvider = getCustomApi(model.api);
 	if (customApiProvider) {
+		assertNoAmbientCredential(model, requestOptions.apiKey);
 		return withThinkingLoopGuard(model, requestOptions, opts =>
 			withProviderInFlightLimit(model, opts, limited =>
 				customApiProvider.streamSimple(model, context, { ...opts, waitForTerminalDrain: limited }),

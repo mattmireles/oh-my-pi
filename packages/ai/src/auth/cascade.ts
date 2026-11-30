@@ -1,5 +1,5 @@
 import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
-import { $env, $envExact, logger } from "@oh-my-pi/pi-utils";
+import { $envExact, getAmbientEnv, logger } from "@oh-my-pi/pi-utils";
 import {
 	type ApiKeyResolver,
 	createOAuthProvenance,
@@ -233,7 +233,7 @@ export class KeyCascade implements KeysApi {
 	 */
 	#hasDedicatedEnvAuth(provider: string): boolean {
 		const oauthTokenEnv = authPolicyFor(provider)?.oauthTokenEnv;
-		if (oauthTokenEnv) return oauthTokenEnv.some(name => Boolean($env[name]?.trim()));
+		if (oauthTokenEnv) return oauthTokenEnv.some(name => Boolean(getAmbientEnv(name)?.trim()));
 		return Boolean(getEnvApiKey(provider));
 	}
 
@@ -270,11 +270,14 @@ export class KeyCascade implements KeysApi {
 	/** Check if a provider has a concrete env token, excluding ambient sentinel auth. */
 	#envConcrete(provider: string): boolean {
 		// Bedrock's bearer is transport-specific rather than an auth-stratum OAuth token.
-		if ((provider === "amazon-bedrock" || provider === "bedrock-mantle") && $env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
+		if (
+			(provider === "amazon-bedrock" || provider === "bedrock-mantle") &&
+			getAmbientEnv("AWS_BEARER_TOKEN_BEDROCK")?.trim()
+		) {
 			return true;
 		}
 		const oauthTokenEnv = authPolicyFor(provider)?.oauthTokenEnv;
-		if (oauthTokenEnv) return oauthTokenEnv.some(name => Boolean($env[name]?.trim()));
+		if (oauthTokenEnv) return oauthTokenEnv.some(name => Boolean(getAmbientEnv(name)?.trim()));
 		const envApiKey = getEnvApiKey(provider);
 		return envApiKey !== undefined && envApiKey !== AUTHENTICATED_SENTINEL;
 	}

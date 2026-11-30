@@ -10,7 +10,7 @@
  * `https://api.kimi.com/coding/v1` (mainland China).
  */
 import { type ApiKey, type AuthStorage, type FetchImpl, withAuth } from "@oh-my-pi/pi-ai";
-import { $env } from "@oh-my-pi/pi-utils";
+import { $env, getAmbientEnv } from "@oh-my-pi/pi-utils";
 import { providerBaseUrl } from "@oh-my-pi/pi-catalog/compat/providers";
 
 import type { SearchResponse, SearchSource } from "../types";
@@ -93,7 +93,8 @@ async function resolveKey(
 	signal: AbortSignal | undefined,
 ): Promise<{ key: ApiKey; url: string } | undefined> {
 	const urlOverride = asTrimmed($env.MOONSHOT_SEARCH_BASE_URL) ?? asTrimmed($env.KIMI_SEARCH_BASE_URL);
-	const envKey = asTrimmed($env.MOONSHOT_SEARCH_API_KEY) ?? asTrimmed($env.KIMI_SEARCH_API_KEY);
+	const envKey =
+		asTrimmed(getAmbientEnv("MOONSHOT_SEARCH_API_KEY")) ?? asTrimmed(getAmbientEnv("KIMI_SEARCH_API_KEY"));
 	if (envKey) return { key: envKey, url: urlOverride ?? `${providerBaseUrl("kimi-code")}/search` };
 
 	for (const provider of KIMI_SEARCH_PROVIDERS) {
@@ -209,8 +210,8 @@ export class KimiProvider extends SearchProvider {
 
 	isAvailable(authStorage: AuthStorage): boolean {
 		return (
-			!!asTrimmed($env.MOONSHOT_SEARCH_API_KEY) ||
-			!!asTrimmed($env.KIMI_SEARCH_API_KEY) ||
+			!!asTrimmed(getAmbientEnv("MOONSHOT_SEARCH_API_KEY")) ||
+			!!asTrimmed(getAmbientEnv("KIMI_SEARCH_API_KEY")) ||
 			KIMI_SEARCH_PROVIDERS.some(provider => authStorage.keys.source(provider) !== undefined)
 		);
 	}

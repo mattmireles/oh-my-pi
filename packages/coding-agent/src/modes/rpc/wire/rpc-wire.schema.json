@@ -2867,6 +2867,11 @@
 					"description": "Idle with nothing queued or pending; same predicate as `session_settled`.",
 					"default": false
 				},
+				"ambientKeysBlocked": {
+					"type": "boolean",
+					"description": "The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker.",
+					"default": false
+				},
 				"queuedMessages": {
 					"$ref": "#/$defs/QueuedMessagesState",
 					"default": {

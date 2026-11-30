@@ -9,7 +9,7 @@
  * through {@link buildAnthropicAuthConfig} for header/URL shaping.
  */
 import type { AnthropicCompat } from "@oh-my-pi/pi-catalog/types";
-import { $env } from "@oh-my-pi/pi-utils";
+import { $env, getAmbientEnv } from "@oh-my-pi/pi-utils";
 import {
 	buildAnthropicHeaders,
 	mergeHeaders,
@@ -38,7 +38,7 @@ export function resolveAnthropicBaseUrlFromEnv(): string | undefined {
 		const foundryBaseUrl = normalizeBaseUrl($env.FOUNDRY_BASE_URL);
 		if (foundryBaseUrl) return foundryBaseUrl;
 	}
-	const anthropicBaseUrl = normalizeBaseUrl($env.ANTHROPIC_BASE_URL);
+	const anthropicBaseUrl = normalizeBaseUrl(getAmbientEnv("ANTHROPIC_BASE_URL"));
 	return anthropicBaseUrl || undefined;
 }
 

@@ -2592,9 +2592,11 @@ type SessionState struct {
 	// Background jobs, their deliveries, child agents or queued peer messages can still wake the session.
 	HasPendingAsyncWork bool `json:"hasPendingAsyncWork"`
 	// Idle with nothing queued or pending; same predicate as `session_settled`.
-	IsSettled      bool                `json:"isSettled"`
-	QueuedMessages QueuedMessagesState `json:"queuedMessages"`
-	TodoPhases     []TodoPhase         `json:"todoPhases"`
+	IsSettled bool `json:"isSettled"`
+	// The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker.
+	AmbientKeysBlocked bool                `json:"ambientKeysBlocked"`
+	QueuedMessages     QueuedMessagesState `json:"queuedMessages"`
+	TodoPhases         []TodoPhase         `json:"todoPhases"`
 	// System prompt sections, for session dumps.
 	SystemPrompt []string         `json:"systemPrompt"`
 	DumpTools    []ToolDescriptor `json:"dumpTools"`
@@ -2634,6 +2636,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.defaulted("queuedMessageCount", &out.QueuedMessageCount, `0`)
 	d.defaulted("hasPendingAsyncWork", &out.HasPendingAsyncWork, `false`)
 	d.defaulted("isSettled", &out.IsSettled, `false`)
+	d.defaulted("ambientKeysBlocked", &out.AmbientKeysBlocked, `false`)
 	d.defaulted("queuedMessages", &out.QueuedMessages, `{"steering":[],"followUp":[],"liveSteered":0}`)
 	d.defaulted("todoPhases", &out.TodoPhases, `[]`)
 	d.scalarOrArray("systemPrompt")

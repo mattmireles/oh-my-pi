@@ -286,6 +286,47 @@ export function parseEnvFile(filePath: string): Record<string, string> {
 	return result;
 }
 
+const TRUTHY: Dict<boolean> = {
+	"1": true,
+	Y: true,
+	y: true,
+	TRUE: true,
+	true: true,
+	YES: true,
+	yes: true,
+	ON: true,
+	on: true,
+};
+/** Parse a boolean-ish env value ("1", "yes", "on", …); `def` when unset/empty. */
+export function parseFlag(value: string | undefined, def = false): boolean {
+	if (!value) return def;
+	return TRUTHY[value] === true;
+}
+
+/**
+ * True when `OMP_NO_AMBIENT_KEYS` is on (`1`, `true`, `yes`, `on`): the ambient-key lock.
+ *
+ * Under it OMP takes no credential it was not deliberately given. Ambient sources are refused:
+ * key variables in the process environment, every `.env` file (none is loaded at all), and
+ * credentials a provider would find on its own (cloud SDK env and profiles, an auth broker named by
+ * the environment). Deliberate sources still work: `--api-key`, a `models.yml` `apiKey` (even one
+ * that names an environment variable), a key an extension registers, and `omp login` credentials.
+ *
+ * Read on every call, so a child process inherits the lock and nothing caches an older answer.
+ * Hosts read it back from `get_state.ambientKeysBlocked`.
+ */
+export function isAmbientKeyLockEnv(): boolean {
+	return parseFlag(Bun.env.OMP_NO_AMBIENT_KEYS);
+}
+
+/**
+ * The environment variable `name`, or undefined under the ambient-key lock. For variables that carry
+ * a credential or send one elsewhere (a key, a token, an auth header, a gateway base URL).
+ */
+export function getAmbientEnv(name: string): string | undefined {
+	return isAmbientKeyLockEnv() ? undefined : Bun.env[name];
+}
+
 // Eagerly parse the user's $HOME/.env and the current project's .env (from cwd)
 const homeEnv = parseEnvFile(path.join(os.homedir(), ".env"));
 const piEnv = parseEnvFile(path.join(getConfigRootDir(), ".env"));
@@ -380,7 +421,8 @@ export function withOmpOtelEnv<T>(fn: () => T): T {
 	}
 }
 
-for (const file of [projectEnv, agentEnv, piEnv, homeEnv]) {
+// The ambient-key lock loads no `.env` file at all: one cut for every reader of the environment.
+for (const file of isAmbientKeyLockEnv() ? [] : [projectEnv, agentEnv, piEnv, homeEnv]) {
 	for (const key in file) {
 		if (isMacosMallocStackLoggingEnvName(key)) continue;
 		if (file !== projectEnv && claimOmpOtelEnvFileEntry(key, file[key])) continue;
@@ -543,23 +585,6 @@ export function isCompiledBinary(): boolean {
 	if (process.env.PI_COMPILED || Bun.env.PI_COMPILED) return true;
 	const url = import.meta.url;
 	return url.includes("$bunfs") || url.includes("~BUN") || url.includes("%7EBUN");
-}
-
-const TRUTHY: Dict<boolean> = {
-	"1": true,
-	Y: true,
-	y: true,
-	TRUE: true,
-	true: true,
-	YES: true,
-	yes: true,
-	ON: true,
-	on: true,
-};
-/** Parse a boolean-ish env value ("1", "yes", "on", …); `def` when unset/empty. */
-export function parseFlag(value: string | undefined, def = false): boolean {
-	if (!value) return def;
-	return TRUTHY[value] === true;
 }
 
 export function $flag(name: string, def: boolean = false): boolean {

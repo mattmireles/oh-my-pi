@@ -308,6 +308,7 @@ describe("RpcInputDispatcher", () => {
 						queuedMessageCount: 0,
 						hasPendingAsyncWork: false,
 						isSettled: true,
+						ambientKeysBlocked: false,
 						queuedMessages: { steering: [], followUp: [], liveSteered: 0 },
 						todoPhases: [],
 						goal: null,

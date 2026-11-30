@@ -147,6 +147,10 @@ export const stateDefs = {
 			doc("boolean", "Idle with nothing queued or pending; same predicate as `session_settled`."),
 			false,
 		),
+		ambientKeysBlocked: absentAs(
+			doc("boolean", "The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker."),
+			false,
+		),
 		queuedMessages: absentAs("QueuedMessagesState", { steering: [], followUp: [], liveSteered: 0 }),
 		todoPhases: absentAs("TodoPhase[]", []),
 		systemPrompt: absentAs(doc("string[]", "System prompt sections, for session dumps."), []),

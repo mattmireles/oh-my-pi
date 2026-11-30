@@ -21,7 +21,7 @@ import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-comple
 import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import type { Model, ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import { $env, asRecord, readSseJson, tryParseJson } from "@oh-my-pi/pi-utils";
+import { $env, asRecord, getAmbientEnv, readSseJson, tryParseJson } from "@oh-my-pi/pi-utils";
 import type { PerplexityRequest, PerplexitySearchResult } from "../../../web/search/types";
 import type { SearchCitation, SearchResponse, SearchSource } from "../types";
 import { SearchProviderError } from "../../../web/search/types";
@@ -1041,7 +1041,7 @@ export class PerplexityProvider extends SearchProvider {
 	 * explicit `openrouter/perplexity/…` selector, via OpenRouter grounding.
 	 */
 	isAvailable(authStorage: AuthStorage): boolean {
-		return !!$env.PERPLEXITY_COOKIES?.trim() || authStorage.keys.source("perplexity") !== undefined;
+		return !!getAmbientEnv("PERPLEXITY_COOKIES")?.trim() || authStorage.keys.source("perplexity") !== undefined;
 	}
 
 	/**

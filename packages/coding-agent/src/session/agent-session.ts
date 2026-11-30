@@ -103,6 +103,7 @@ import {
 	escapeXmlText,
 	formatDuration,
 	getAgentDbPath,
+	isAmbientKeyLockEnv,
 	isBunTestRuntime,
 	isInteractiveHost,
 	isRecord,
@@ -1080,6 +1081,13 @@ function cutsTurnOff(reason: postmortem.Reason | undefined): boolean {
 		default:
 			return true;
 	}
+}
+
+/** Where else a missing credential can come from; under the ambient-key lock the environment cannot. */
+function credentialSourceHint(): string {
+	return isAmbientKeyLockEnv()
+		? "add the key to models.yml (OMP_NO_AMBIENT_KEYS is on: environment and .env keys are not used)"
+		: "set an API key environment variable";
 }
 
 export class AgentSession implements SettingsScope, AgentViewSession {
@@ -10154,7 +10162,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (!model) {
 				throw new PromptPreflightError(
 					"No model selected.\n\n" +
-						`Use /login, set an API key environment variable, or create ${getAgentDbPath()}\n\n` +
+						`Use /login, ${credentialSourceHint()}, or create ${getAgentDbPath()}\n\n` +
 						"Then use /model to select a model.",
 				);
 			}
@@ -10165,7 +10173,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				if (setupAbort.signal.aborted) return false;
 				throw new PromptPreflightError(
 					`No API key found for ${model.provider}.\n\n` +
-						`Use /login, set an API key environment variable, or create ${getAgentDbPath()}`,
+						`Use /login, ${credentialSourceHint()}, or create ${getAgentDbPath()}`,
 				);
 			}
 
