@@ -74,6 +74,10 @@ export const stateDefs = {
 		{ goal: "Goal | null", state: "GoalModeState | null" },
 		"Outcome of every `goal` op; both fields are null when the session has no goal.",
 	),
+	CredentialSource: doc(
+		"'runtime' | 'config' | 'oauth' | 'api_key' | 'env'",
+		"Where the active model's next request takes its credential, in the cascade's order: `--api-key`, a `models.yml` key, a stored OAuth login, a stored API key, the environment.",
+	),
 	SlowModeScope: doc(
 		"'session' | 'global'",
 		"Where `/slow` lives: persisted config shared by every session, or this session's flex tier.",
@@ -151,6 +155,7 @@ export const stateDefs = {
 			doc("boolean", "The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker."),
 			false,
 		),
+		"credentialSource?": doc("CredentialSource", "Absent when the active model has no credential."),
 		queuedMessages: absentAs("QueuedMessagesState", { steering: [], followUp: [], liveSteered: 0 }),
 		todoPhases: absentAs("TodoPhase[]", []),
 		systemPrompt: absentAs(doc("string[]", "System prompt sections, for session dumps."), []),

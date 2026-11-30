@@ -3099,6 +3099,34 @@ pub struct GoalResult {
 	pub state: Option<GoalModeState>,
 }
 
+/// Where the active model's next request takes its credential, in the cascade's order: `--api-key`, a `models.yml` key, a stored OAuth login, a stored API key, the environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CredentialSource {
+	#[serde(rename = "runtime")]
+	Runtime,
+	#[serde(rename = "config")]
+	Config,
+	#[serde(rename = "oauth")]
+	Oauth,
+	#[serde(rename = "api_key")]
+	ApiKey,
+	#[serde(rename = "env")]
+	Env,
+}
+
+impl CredentialSource {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Runtime => "runtime",
+			Self::Config => "config",
+			Self::Oauth => "oauth",
+			Self::ApiKey => "api_key",
+			Self::Env => "env",
+		}
+	}
+}
+
 /// Where `/slow` lives: persisted config shared by every session, or this session's flex tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SlowModeScope {
@@ -3239,6 +3267,9 @@ pub struct SessionState {
 	/// The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker.
 	#[serde(rename = "ambientKeysBlocked", default = "default_session_state_ambient_keys_blocked")]
 	pub ambient_keys_blocked: bool,
+	/// Absent when the active model has no credential.
+	#[serde(rename = "credentialSource", default, skip_serializing_if = "Option::is_none")]
+	pub credential_source: Option<CredentialSource>,
 	#[serde(rename = "queuedMessages", default = "default_session_state_queued_messages")]
 	pub queued_messages: QueuedMessagesState,
 	#[serde(rename = "todoPhases", default = "default_session_state_todo_phases")]

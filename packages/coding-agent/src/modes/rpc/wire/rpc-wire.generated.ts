@@ -479,6 +479,9 @@ export interface GoalResult {
 	state: GoalModeState | null;
 }
 
+/** Where the active model's next request takes its credential, in the cascade's order: `--api-key`, a `models.yml` key, a stored OAuth login, a stored API key, the environment. */
+export type CredentialSource = "runtime" | "config" | "oauth" | "api_key" | "env";
+
 /** Where `/slow` lives: persisted config shared by every session, or this session's flex tier. */
 export type SlowModeScope = "session" | "global";
 
@@ -538,6 +541,8 @@ export interface SessionState {
 	isSettled?: boolean;
 	/** The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker. */
 	ambientKeysBlocked?: boolean;
+	/** Absent when the active model has no credential. */
+	credentialSource?: CredentialSource;
 	queuedMessages?: QueuedMessagesState;
 	todoPhases?: TodoPhase[];
 	/** System prompt sections, for session dumps. */

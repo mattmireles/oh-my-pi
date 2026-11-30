@@ -19,6 +19,7 @@ import type {
 	ToolExample,
 } from "@oh-my-pi/pi-ai";
 import type { BashResult } from "../../exec/bash-executor";
+import type { CredentialOriginKind } from "../../session/auth-storage";
 import type { ContextUsage } from "../../extensibility/extensions/types";
 import type { AgentSessionEvent, SessionStats } from "../../session/agent-session";
 import type { WireSessionEvent } from "../../session/loop-end-wire";
@@ -233,6 +234,13 @@ export interface RpcSessionState {
 	 * is talking to.
 	 */
 	ambientKeysBlocked: boolean;
+	/**
+	 * Where the active model's next request takes its credential (`authStorage.keys.source`, the
+	 * cascade's own order): `runtime` (`--api-key`), `config` (a `models.yml` key), `oauth`,
+	 * `api_key` (stored), `env`. Absent when the active model has none. A host that allows only
+	 * OAuth subscriptions checks it is `oauth`.
+	 */
+	credentialSource?: CredentialOriginKind;
 	/** Displayable queue-chip text for pending user-authored messages, mirroring
 	 *  `AgentSession.getQueuedMessages()`. Render the queue from this snapshot
 	 *  (and the `queue_update` event) instead of tracking chips independently.

@@ -129,6 +129,12 @@ _SUBAGENT_STATUS_VALUES: Final[frozenset[str]] = frozenset({"pending", "running"
 _decode_subagent_status = cast("Decoder[SubagentStatus]", literal(_SUBAGENT_STATUS_VALUES))
 
 
+CredentialSource: TypeAlias = Literal["runtime", "config", "oauth", "api_key", "env"]
+"""Where the active model's next request takes its credential, in the cascade's order: `--api-key`, a `models.yml` key, a stored OAuth login, a stored API key, the environment."""
+_CREDENTIAL_SOURCE_VALUES: Final[frozenset[str]] = frozenset({"runtime", "config", "oauth", "api_key", "env"})
+_decode_credential_source = cast("Decoder[CredentialSource]", literal(_CREDENTIAL_SOURCE_VALUES))
+
+
 SlowModeScope: TypeAlias = Literal["session", "global"]
 """Where `/slow` lives: persisted config shared by every session, or this session's flex tier."""
 _SLOW_MODE_SCOPE_VALUES: Final[frozenset[str]] = frozenset({"session", "global"})
@@ -696,6 +702,8 @@ class SessionState:
     """Idle with nothing queued or pending; same predicate as `session_settled`."""
     ambient_keys_blocked: bool = False
     """The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker."""
+    credential_source: CredentialSource | None = None
+    """Absent when the active model has no credential."""
     queued_messages: QueuedMessagesState = field(default_factory=lambda: parse_queued_messages_state({"steering": [], "followUp": [], "liveSteered": 0}, "queuedMessages"))
     todo_phases: tuple[TodoPhase, ...] = ()
     system_prompt: tuple[str, ...] = ()
@@ -2251,6 +2259,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         has_pending_async_work=defaulted(payload, "hasPendingAsyncWork", decode_bool, path, False),
         is_settled=defaulted(payload, "isSettled", decode_bool, path, False),
         ambient_keys_blocked=defaulted(payload, "ambientKeysBlocked", decode_bool, path, False),
+        credential_source=optional(payload, "credentialSource", _decode_credential_source, path),
         queued_messages=defaulted(payload, "queuedMessages", parse_queued_messages_state, path, parse_queued_messages_state({"steering": [], "followUp": [], "liveSteered": 0}, path)),
         todo_phases=defaulted(payload, "todoPhases", array(parse_todo_phase), path, ()),
         system_prompt=defaulted(payload, "systemPrompt", scalar_or_array(decode_str), path, ()),
@@ -4499,6 +4508,7 @@ __all__ = [
     "ConfiguredThinkingLevel",
     "ConfirmUiRequest",
     "ContextUsage",
+    "CredentialSource",
     "CustomMessage",
     "DeveloperMessage",
     "DictationEndEvent",

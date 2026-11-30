@@ -2436,6 +2436,30 @@ func (v *GoalResult) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+// Where the active model's next request takes its credential, in the cascade's order: `--api-key`, a `models.yml` key, a stored OAuth login, a stored API key, the environment.
+type CredentialSource string
+
+const (
+	CredentialSourceRuntime CredentialSource = "runtime"
+	CredentialSourceConfig  CredentialSource = "config"
+	CredentialSourceOauth   CredentialSource = "oauth"
+	CredentialSourceAPIKey  CredentialSource = "api_key"
+	CredentialSourceEnv     CredentialSource = "env"
+)
+
+func (v *CredentialSource) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "CredentialSource")
+	if err != nil {
+		return err
+	}
+	switch value := CredentialSource(s); value {
+	case CredentialSourceRuntime, CredentialSourceConfig, CredentialSourceOauth, CredentialSourceAPIKey, CredentialSourceEnv:
+		*v = value
+		return nil
+	}
+	return unknownValue("CredentialSource", s)
+}
+
 // Where `/slow` lives: persisted config shared by every session, or this session's flex tier.
 type SlowModeScope string
 
@@ -2594,9 +2618,11 @@ type SessionState struct {
 	// Idle with nothing queued or pending; same predicate as `session_settled`.
 	IsSettled bool `json:"isSettled"`
 	// The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker.
-	AmbientKeysBlocked bool                `json:"ambientKeysBlocked"`
-	QueuedMessages     QueuedMessagesState `json:"queuedMessages"`
-	TodoPhases         []TodoPhase         `json:"todoPhases"`
+	AmbientKeysBlocked bool `json:"ambientKeysBlocked"`
+	// Absent when the active model has no credential.
+	CredentialSource *CredentialSource   `json:"credentialSource,omitempty"`
+	QueuedMessages   QueuedMessagesState `json:"queuedMessages"`
+	TodoPhases       []TodoPhase         `json:"todoPhases"`
 	// System prompt sections, for session dumps.
 	SystemPrompt []string         `json:"systemPrompt"`
 	DumpTools    []ToolDescriptor `json:"dumpTools"`
@@ -2637,6 +2663,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.defaulted("hasPendingAsyncWork", &out.HasPendingAsyncWork, `false`)
 	d.defaulted("isSettled", &out.IsSettled, `false`)
 	d.defaulted("ambientKeysBlocked", &out.AmbientKeysBlocked, `false`)
+	d.optional("credentialSource", &out.CredentialSource)
 	d.defaulted("queuedMessages", &out.QueuedMessages, `{"steering":[],"followUp":[],"liveSteered":0}`)
 	d.defaulted("todoPhases", &out.TodoPhases, `[]`)
 	d.scalarOrArray("systemPrompt")

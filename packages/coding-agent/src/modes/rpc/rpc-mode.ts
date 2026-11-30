@@ -2579,6 +2579,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					// A scheduled goal continuation will start a turn: not settled.
 					isSettled: isSessionSettled(session, goalTurnScheduled),
 					ambientKeysBlocked: isAmbientKeyLockEnv(),
+					credentialSource: session.model
+						? session.modelRegistry.authStorage.keys.source(session.model.provider)?.kind
+						: undefined,
 					queuedMessages: {
 						steering: [...queuedMessages.steering],
 						followUp: [...queuedMessages.followUp],

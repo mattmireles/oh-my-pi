@@ -2698,6 +2698,17 @@
 			],
 			"description": "Outcome of every `goal` op; both fields are null when the session has no goal."
 		},
+		"CredentialSource": {
+			"enum": [
+				"runtime",
+				"config",
+				"oauth",
+				"api_key",
+				"env"
+			],
+			"type": "string",
+			"description": "Where the active model's next request takes its credential, in the cascade's order: `--api-key`, a `models.yml` key, a stored OAuth login, a stored API key, the environment."
+		},
 		"SlowModeScope": {
 			"enum": [
 				"session",
@@ -2871,6 +2882,10 @@
 					"type": "boolean",
 					"description": "The ambient-key lock (`OMP_NO_AMBIENT_KEYS=1`) is on in this worker.",
 					"default": false
+				},
+				"credentialSource": {
+					"$ref": "#/$defs/CredentialSource",
+					"description": "Absent when the active model has no credential."
 				},
 				"queuedMessages": {
 					"$ref": "#/$defs/QueuedMessagesState",
