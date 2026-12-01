@@ -1018,6 +1018,8 @@ export interface CreateAgentSessionOptions {
 	parentAgentId?: string;
 	/** Identity of the live spawning session, recorded alongside its registry id. */
 	parentSessionKey?: string;
+	/** Id of the spawning session, exposed to its commands as `PI_PARENT_SESSION_ID`. */
+	parentSessionId?: string;
 
 	/** Session manager. Default: session stored under the configured agentDir sessions root */
 	sessionManager?: SessionManager;
@@ -2727,6 +2729,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			trackEvalExecution: (execution, abortController) =>
 				session ? session.trackEvalExecution(execution, abortController) : execution,
 			getSessionId: () => sessionManager.getSessionId?.() ?? null,
+			parentSessionId: options.parentSessionId,
 			isDisposed: () => session?.isDisposed ?? false,
 			getHindsightSessionState: () => session?.getHindsightSessionState(),
 			getMnemopiSessionState: () => session?.getMnemopiSessionState(),

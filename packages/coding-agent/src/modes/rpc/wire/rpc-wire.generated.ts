@@ -843,11 +843,17 @@ export interface SubagentSnapshot {
 	agent: string;
 	agentSource: AgentSource;
 	status: SubagentStatus;
+	/** The child's own session id (its `PI_SESSION_ID`). */
+	sessionId: string;
 	lastUpdate: number;
 	description?: string;
 	task?: string;
 	assignment?: string;
 	sessionFile?: string;
+	/** The child's model as `provider/modelId`. */
+	model?: string;
+	/** Where the child's model takes its credential, as `get_state.credentialSource` for the active model. Absent when unknown or the model has none. */
+	credentialSource?: CredentialSource;
 	/** Raw `AgentProgress` record. */
 	progress?: Record<string, unknown>;
 	parentToolCallId?: string;
@@ -1267,6 +1273,10 @@ export interface SubagentLifecyclePayload {
 	index: number;
 	description?: string;
 	sessionFile?: string;
+	/** The child's own session id (its `PI_SESSION_ID`); set on start. */
+	sessionId?: string;
+	/** The child's model as `provider/modelId`; set on start. */
+	model?: string;
 	parentToolCallId?: string;
 	/** The subagent runs as a detached background job. */
 	detached?: boolean;
@@ -1872,6 +1882,12 @@ export interface CancelSubagentResult {
 export interface SteerSubagentParams {
 	subagentId: string;
 	message: string;
+	onlyIfStreaming?: boolean;
+}
+
+export interface MessageSubagentParams {
+	subagentId: string;
+	message: string;
 }
 
 export interface LiveStartParams {
@@ -2172,6 +2188,7 @@ export interface RpcWireCommands {
 	get_subagent_messages: { params: GetSubagentMessagesParams; result: SubagentMessages };
 	cancel_subagent: { params: CancelSubagentParams; result: CancelSubagentResult };
 	steer_subagent: { params: SteerSubagentParams; result: undefined };
+	message_subagent: { params: MessageSubagentParams; result: undefined };
 	live_start: { params: LiveStartParams; result: LiveStartResult };
 	live_connect: { params: LiveConnectParams; result: LiveConnectResult };
 	live_stop: { params: undefined; result: undefined };

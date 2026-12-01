@@ -653,6 +653,7 @@ Every command omp runs for a session receives the current session identity: `bas
 | ----------------- | ------------------------------------------------------------------------------------------ |
 | `PI_SESSION_ID`   | Current session ID                                                                         |
 | `PI_SESSION_FILE` | Absolute path to the current session JSONL file; empty when not persisted (`--no-session`) |
+| `PI_PARENT_SESSION_ID` | ID of the session that spawned this one as a subagent; empty for a top-level session |
 | `PI_TOOL_CALL_ID` | ID of the `bash` tool call running the command (`bash` tool calls only)                    |
 
 Values are read when each command starts, so the next command follows `/fork`, `/new`, and `/resume`, and a command already under way keeps the session it started in. They are always set, so an empty value replaces a stale one inherited from a parent omp process. `ovnfs new`, `fork`, and `run` record `PI_SESSION_ID` on the checkouts they open, and `ovnfs ls` shows it as SESSION.

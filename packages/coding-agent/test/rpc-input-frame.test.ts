@@ -361,6 +361,32 @@ describe("RpcInputDispatcher", () => {
 		expect(outputs.map(frame => (frame as RpcResponse).id)).toEqual(["abort", "steer"]);
 	});
 
+	test("a message_subagent reviving a parked subagent does not block a later abort", async () => {
+		const revived = Promise.withResolvers<void>();
+		const started: string[] = [];
+		const { deps, outputs } = makeDeps(async command => {
+			started.push(command.type);
+			if (command.type === "message_subagent") {
+				await revived.promise;
+				return { id: command.id, type: "response", command: "message_subagent", success: true };
+			}
+			if (command.type === "abort") return { id: command.id, type: "response", command: "abort", success: true };
+			throw new Error(`unexpected command type: ${command.type}`);
+		});
+		const dispatcher = new RpcInputDispatcher({ deps });
+
+		dispatcher.dispatch({ id: "msg", type: "message_subagent", subagentId: "SubagentA", message: "go" });
+		dispatcher.dispatch({ id: "abort", type: "abort" });
+		await flushMicrotasks();
+
+		expect(started).toEqual(["message_subagent", "abort"]);
+		expect(outputs.map(frame => (frame as RpcResponse).id)).toEqual(["abort"]);
+
+		revived.resolve();
+		await flushMicrotasks();
+		expect(outputs.map(frame => (frame as RpcResponse).id)).toEqual(["abort", "msg"]);
+	});
+
 	test("a pending handoff leaves the RPC queue available for abort", async () => {
 		const settled = Promise.withResolvers<void>();
 		const { deps, outputs } = makeDeps(async command => {

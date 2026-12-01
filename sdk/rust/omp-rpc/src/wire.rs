@@ -3698,6 +3698,9 @@ pub struct SubagentSnapshot {
 	#[serde(rename = "agentSource")]
 	pub agent_source: AgentSource,
 	pub status: SubagentStatus,
+	/// The child's own session id (its `PI_SESSION_ID`).
+	#[serde(rename = "sessionId")]
+	pub session_id: String,
 	#[serde(rename = "lastUpdate")]
 	pub last_update: i64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3708,6 +3711,12 @@ pub struct SubagentSnapshot {
 	pub assignment: Option<String>,
 	#[serde(rename = "sessionFile", default, skip_serializing_if = "Option::is_none")]
 	pub session_file: Option<String>,
+	/// The child's model as `provider/modelId`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub model: Option<String>,
+	/// Where the child's model takes its credential, as `get_state.credentialSource` for the active model. Absent when unknown or the model has none.
+	#[serde(rename = "credentialSource", default, skip_serializing_if = "Option::is_none")]
+	pub credential_source: Option<CredentialSource>,
 	/// Raw `AgentProgress` record.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub progress: Option<Map<String, Value>>,
@@ -4546,6 +4555,12 @@ pub struct SubagentLifecyclePayload {
 	pub description: Option<String>,
 	#[serde(rename = "sessionFile", default, skip_serializing_if = "Option::is_none")]
 	pub session_file: Option<String>,
+	/// The child's own session id (its `PI_SESSION_ID`); set on start.
+	#[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
+	pub session_id: Option<String>,
+	/// The child's model as `provider/modelId`; set on start.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub model: Option<String>,
 	#[serde(rename = "parentToolCallId", default, skip_serializing_if = "Option::is_none")]
 	pub parent_tool_call_id: Option<String>,
 	/// The subagent runs as a detached background job.
@@ -5769,6 +5784,15 @@ pub struct CancelSubagentResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SteerSubagentParams {
+	#[serde(rename = "subagentId")]
+	pub subagent_id: String,
+	pub message: String,
+	#[serde(rename = "onlyIfStreaming", default, skip_serializing_if = "Option::is_none")]
+	pub only_if_streaming: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageSubagentParams {
 	#[serde(rename = "subagentId")]
 	pub subagent_id: String,
 	pub message: String,
@@ -7138,16 +7162,37 @@ impl Command for CancelSubagentCommand {
 	}
 }
 
-/// Send a message to a running subagent as its user.
+/// Send a message to a running subagent as its user. With `onlyIfStreaming`, refuse (`not_streaming`) instead of starting a turn on a subagent that is not mid-turn.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SteerSubagentCommand {
 	#[serde(rename = "subagentId")]
 	pub subagent_id: String,
 	pub message: String,
+	#[serde(rename = "onlyIfStreaming", default, skip_serializing_if = "Option::is_none")]
+	pub only_if_streaming: Option<bool>,
 }
 
 impl Command for SteerSubagentCommand {
 	const NAME: &'static str = "steer_subagent";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = ();
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		let _ = data;
+		Ok(())
+	}
+}
+
+/// Send a message to one of this session's subagents in any state: steer a running one, revive a finished (idle or parked) one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageSubagentCommand {
+	#[serde(rename = "subagentId")]
+	pub subagent_id: String,
+	pub message: String,
+}
+
+impl Command for MessageSubagentCommand {
+	const NAME: &'static str = "message_subagent";
 	const TIMEOUT_MS: Option<u64> = None;
 	type Output = ();
 

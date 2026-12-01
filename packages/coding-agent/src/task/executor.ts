@@ -461,6 +461,12 @@ export function collectIrcPeerRoster(
 	return { peers, parkedCount, omittedCount };
 }
 
+/** The child's own session id and `provider/modelId`, carried on its lifecycle start so hosts can address it. */
+function subagentIdentity(session: Pick<AgentSession, "sessionId" | "model">): { sessionId: string; model?: string } {
+	const model = session.model;
+	return { sessionId: session.sessionId, ...(model ? { model: `${model.provider}/${model.id}` } : {}) };
+}
+
 /** Options for subagent execution */
 export interface ExecutorOptions {
 	cwd: string;
@@ -671,6 +677,8 @@ export interface ExecutorOptions {
 	parentAgentId?: string;
 	/** Runtime identity of the spawning session; names alone can collide across roots. */
 	parentSessionKey?: string;
+	/** Id of the spawning session, forwarded to the child as `PI_PARENT_SESSION_ID`. */
+	parentSessionId?: string;
 	/** Same-type siblings share a cache route without sharing conversation state. */
 	parentPromptCacheKey?: string;
 	/**
@@ -3771,6 +3779,7 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 			status: "started",
 			sessionFile,
 			index,
+			...subagentIdentity(session),
 		} as const;
 		emitSubagentFrame(options.eventBus, options.subagentEventBus, TASK_SUBAGENT_LIFECYCLE_CHANNEL, startedPayload);
 
@@ -4283,6 +4292,7 @@ async function driveFollowUpTurn(
 		status: "started",
 		sessionFile,
 		index,
+		...subagentIdentity(session),
 	} as const;
 	emitSubagentFrame(options.eventBus, options.subagentEventBus, TASK_SUBAGENT_LIFECYCLE_CHANNEL, startedPayload);
 
@@ -5364,6 +5374,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					asyncJobManager: options.asyncJobManager,
 					parentAgentId: options.parentAgentId,
 					parentSessionKey: options.parentSessionKey,
+					parentSessionId: options.parentSessionId,
 					agentId: id,
 					agentDisplayName: agent.name,
 					agentName: agent.name,
@@ -5538,6 +5549,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				status: "started" as const,
 				sessionFile: subtaskSessionFile,
 				index,
+				...subagentIdentity(session),
 			};
 			emitSubagentFrame(options.eventBus, options.subagentEventBus, TASK_SUBAGENT_LIFECYCLE_CHANNEL, startedPayload);
 

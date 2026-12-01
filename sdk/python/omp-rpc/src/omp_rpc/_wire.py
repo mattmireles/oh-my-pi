@@ -1039,11 +1039,17 @@ class SubagentSnapshot:
     agent: str
     agent_source: AgentSource
     status: SubagentStatus
+    session_id: str
+    """The child's own session id (its `PI_SESSION_ID`)."""
     last_update: int
     description: str | None = None
     task: str | None = None
     assignment: str | None = None
     session_file: str | None = None
+    model: str | None = None
+    """The child's model as `provider/modelId`."""
+    credential_source: CredentialSource | None = None
+    """Where the child's model takes its credential, as `get_state.credentialSource` for the active model. Absent when unknown or the model has none."""
     progress: JsonObject | None = None
     """Raw `AgentProgress` record."""
     parent_tool_call_id: str | None = None
@@ -1491,6 +1497,10 @@ class SubagentLifecyclePayload:
     index: int
     description: str | None = None
     session_file: str | None = None
+    session_id: str | None = None
+    """The child's own session id (its `PI_SESSION_ID`); set on start."""
+    model: str | None = None
+    """The child's model as `provider/modelId`; set on start."""
     parent_tool_call_id: str | None = None
     detached: bool | None = None
     """The subagent runs as a detached background job."""
@@ -2623,11 +2633,14 @@ def parse_subagent_snapshot(value: object, path: str = "SubagentSnapshot") -> Su
         agent=required(payload, "agent", decode_str, path),
         agent_source=required(payload, "agentSource", _decode_agent_source, path),
         status=required(payload, "status", _decode_subagent_status, path),
+        session_id=required(payload, "sessionId", decode_str, path),
         last_update=required(payload, "lastUpdate", decode_int, path),
         description=optional(payload, "description", decode_str, path),
         task=optional(payload, "task", decode_str, path),
         assignment=optional(payload, "assignment", decode_str, path),
         session_file=optional(payload, "sessionFile", decode_str, path),
+        model=optional(payload, "model", decode_str, path),
+        credential_source=optional(payload, "credentialSource", _decode_credential_source, path),
         progress=optional(payload, "progress", decode_json_object, path),
         parent_tool_call_id=optional(payload, "parentToolCallId", decode_str, path),
     )
@@ -3125,6 +3138,8 @@ def parse_subagent_lifecycle_payload(value: object, path: str = "SubagentLifecyc
         index=required(payload, "index", decode_int, path),
         description=optional(payload, "description", decode_str, path),
         session_file=optional(payload, "sessionFile", decode_str, path),
+        session_id=optional(payload, "sessionId", decode_str, path),
+        model=optional(payload, "model", decode_str, path),
         parent_tool_call_id=optional(payload, "parentToolCallId", decode_str, path),
         detached=optional(payload, "detached", decode_bool, path),
     )
@@ -3877,12 +3892,21 @@ class WireClient:
         params["subagentId"] = subagent_id
         return required(expect_object(self._command("cancel_subagent", params), "cancel_subagent"), "cancelled", decode_bool, "cancel_subagent")
 
-    def steer_subagent(self, subagent_id: str, message: str) -> None:
-        """Send a message to a running subagent as its user."""
+    def steer_subagent(self, subagent_id: str, message: str, *, only_if_streaming: bool | None = None) -> None:
+        """Send a message to a running subagent as its user. With `onlyIfStreaming`, refuse (`not_streaming`) instead of starting a turn on a subagent that is not mid-turn."""
         params: dict[str, object] = {}
         params["subagentId"] = subagent_id
         params["message"] = message
+        if only_if_streaming is not None:
+            params["onlyIfStreaming"] = only_if_streaming
         self._command("steer_subagent", params)
+
+    def message_subagent(self, subagent_id: str, message: str) -> None:
+        """Send a message to one of this session's subagents in any state: steer a running one, revive a finished (idle or parked) one."""
+        params: dict[str, object] = {}
+        params["subagentId"] = subagent_id
+        params["message"] = message
+        self._command("message_subagent", params)
 
     def live_start(self, *, voice: str | None = None, instructions: str | None = None) -> str:
         """Start a live voice session bound to this session; returns the voice in use."""
