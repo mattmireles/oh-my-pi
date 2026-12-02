@@ -383,15 +383,21 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	},
 	{
 		name: "get_file_changes",
-		doc: "Files the session's agents changed in a window of time, from its change journal.",
-		params: { sinceMs: "number", "untilMs?": "number", "path?": "string", "includeText?": "boolean" },
+		doc: "Files the session's agents (or only `agent`) changed in a window of time, from its change journal.",
+		params: {
+			sinceMs: "number",
+			"untilMs?": "number",
+			"agent?": "string",
+			"path?": "string",
+			"includeText?": "boolean",
+		},
 		result: { changes: "FileChange[]" },
 		unwrap: "changes",
 	},
 	{
 		name: "revert_file_changes",
 		doc: "Put back the files a window changed, when nothing else changed them; the rest are skipped with a reason.",
-		params: { sinceMs: "number", "untilMs?": "number", "dryRun?": "boolean" },
+		params: { sinceMs: "number", "untilMs?": "number", "agent?": "string", "dryRun?": "boolean" },
 		result: "RevertResult",
 	},
 	{

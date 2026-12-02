@@ -750,7 +750,7 @@
 			},
 			{
 				"name": "get_file_changes",
-				"doc": "Files the session's agents changed in a window of time, from its change journal.",
+				"doc": "Files the session's agents (or only `agent`) changed in a window of time, from its change journal.",
 				"params": "GetFileChangesParams",
 				"result": "GetFileChangesResult",
 				"nullable": false,
@@ -7688,6 +7688,9 @@
 				"untilMs": {
 					"type": "number"
 				},
+				"agent": {
+					"type": "string"
+				},
 				"path": {
 					"type": "string"
 				},
@@ -7721,6 +7724,9 @@
 				},
 				"untilMs": {
 					"type": "number"
+				},
+				"agent": {
+					"type": "string"
 				},
 				"dryRun": {
 					"type": "boolean"

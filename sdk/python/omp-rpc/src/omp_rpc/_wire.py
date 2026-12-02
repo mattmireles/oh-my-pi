@@ -4133,24 +4133,28 @@ class WireClient:
         params: dict[str, object] = {}
         return required(expect_object(self._command("get_subscription_usage", params), "get_subscription_usage"), "providers", array(parse_subscription_usage), "get_subscription_usage")
 
-    def get_file_changes(self, since_ms: float, *, until_ms: float | None = None, path: str | None = None, include_text: bool | None = None) -> tuple[FileChange, ...]:
-        """Files the session's agents changed in a window of time, from its change journal."""
+    def get_file_changes(self, since_ms: float, *, until_ms: float | None = None, agent: str | None = None, path: str | None = None, include_text: bool | None = None) -> tuple[FileChange, ...]:
+        """Files the session's agents (or only `agent`) changed in a window of time, from its change journal."""
         params: dict[str, object] = {}
         params["sinceMs"] = since_ms
         if until_ms is not None:
             params["untilMs"] = until_ms
+        if agent is not None:
+            params["agent"] = agent
         if path is not None:
             params["path"] = path
         if include_text is not None:
             params["includeText"] = include_text
         return required(expect_object(self._command("get_file_changes", params), "get_file_changes"), "changes", array(parse_file_change), "get_file_changes")
 
-    def revert_file_changes(self, since_ms: float, *, until_ms: float | None = None, dry_run: bool | None = None) -> RevertResult:
+    def revert_file_changes(self, since_ms: float, *, until_ms: float | None = None, agent: str | None = None, dry_run: bool | None = None) -> RevertResult:
         """Put back the files a window changed, when nothing else changed them; the rest are skipped with a reason."""
         params: dict[str, object] = {}
         params["sinceMs"] = since_ms
         if until_ms is not None:
             params["untilMs"] = until_ms
+        if agent is not None:
+            params["agent"] = agent
         if dry_run is not None:
             params["dryRun"] = dry_run
         return parse_revert_result(self._command("revert_file_changes", params), "revert_file_changes")

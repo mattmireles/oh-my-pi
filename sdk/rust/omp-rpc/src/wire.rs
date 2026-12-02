@@ -6019,6 +6019,8 @@ pub struct GetFileChangesParams {
 	#[serde(rename = "untilMs", default, skip_serializing_if = "Option::is_none")]
 	pub until_ms: Option<f64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub agent: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub path: Option<String>,
 	#[serde(rename = "includeText", default, skip_serializing_if = "Option::is_none")]
 	pub include_text: Option<bool>,
@@ -6035,6 +6037,8 @@ pub struct RevertFileChangesParams {
 	pub since_ms: f64,
 	#[serde(rename = "untilMs", default, skip_serializing_if = "Option::is_none")]
 	pub until_ms: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub agent: Option<String>,
 	#[serde(rename = "dryRun", default, skip_serializing_if = "Option::is_none")]
 	pub dry_run: Option<bool>,
 }
@@ -7786,13 +7790,15 @@ impl Command for GetSubscriptionUsageCommand {
 	}
 }
 
-/// Files the session's agents changed in a window of time, from its change journal.
+/// Files the session's agents (or only `agent`) changed in a window of time, from its change journal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetFileChangesCommand {
 	#[serde(rename = "sinceMs")]
 	pub since_ms: f64,
 	#[serde(rename = "untilMs", default, skip_serializing_if = "Option::is_none")]
 	pub until_ms: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub agent: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub path: Option<String>,
 	#[serde(rename = "includeText", default, skip_serializing_if = "Option::is_none")]
@@ -7816,6 +7822,8 @@ pub struct RevertFileChangesCommand {
 	pub since_ms: f64,
 	#[serde(rename = "untilMs", default, skip_serializing_if = "Option::is_none")]
 	pub until_ms: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub agent: Option<String>,
 	#[serde(rename = "dryRun", default, skip_serializing_if = "Option::is_none")]
 	pub dry_run: Option<bool>,
 }

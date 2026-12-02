@@ -7,6 +7,11 @@
  * appends a {@link CommitRecord} per commit it creates. Nothing else is recorded: what scripts,
  * formatters, and other processes change shows up only as the difference between recorded writes.
  *
+ * One exception, kept apart from the chain: the bash tool reads the files its command names before and
+ * after it ran (`observed-paths.ts`), and a difference becomes an {@link ObservedRecord}. It is
+ * listed on the Files changed card and is never undoable, and it neither extends a path's chain nor
+ * reaches `draft.ts`, so a commit and a replay see exactly what they saw before.
+ *
  * The embedded shell reports what its own builtins and redirections wrote ({@link shellChangeSnapshots}),
  * so `sed -i`, `mv`, `rm` and `cat > file` are recorded like an edit tool's write.
  *
@@ -90,7 +95,29 @@ export interface CommitRecord extends JournalAgent {
 	paths: string[];
 }
 
-export type JournalRecord = ChangeRecord | CommitRecord;
+/**
+ * A file a command named that changed while it ran, found by comparing it before and after, not seen
+ * being written: a program the shell spawned wrote it, or a peer did. `before` and `after` are blob keys
+ * (`null`: the file was absent; absent: too large or binary to store).
+ */
+export interface ObservedRecord extends JournalAgent {
+	type: "observed";
+	at: number;
+	tool: string;
+	path: string;
+	before?: string | null;
+	after?: string | null;
+	/** Epoch ms when the command's files were read before it ran: the start of the span this change fell in. */
+	since: number;
+	/**
+	 * Hash of the content after the change ({@link contentSum}). A chain record of the path with the same
+	 * `sum` written since `since` means the shell saw this write exactly and recorded it: the card lists it
+	 * once.
+	 */
+	sum: string;
+}
+
+export type JournalRecord = ChangeRecord | CommitRecord | ObservedRecord;
 
 /** Content snapshot passed to {@link ChangeJournal.recordChange}; `null` = file absent. */
 export interface ChangeInput extends JournalAgent {
@@ -142,7 +169,7 @@ interface Content {
 	text: string | null;
 }
 
-function contentSum(text: string | null): string {
+export function contentSum(text: string | null): string {
 	return text === null ? "-" : Bun.hash(text).toString(36);
 }
 
@@ -194,6 +221,13 @@ function applyDelta(lines: readonly string[], delta: LineDelta): readonly string
 	return parts.flat();
 }
 
+/** Whether both sides of a write can be stored: not oversized and not binary. */
+function storable(input: Pick<ChangeInput, "before" | "after">): boolean {
+	return [input.before, input.after].every(
+		text => text === null || (text.length <= MAX_SNAPSHOT_CHARS && !text.includes("\0")),
+	);
+}
+
 const journals = new Map<string, ChangeJournal>();
 
 /** Journal for one artifacts directory, shared by every session writing to it. */
@@ -243,9 +277,7 @@ export class ChangeJournal {
 			// record the next one carries a base instead of changes against content nobody can replay.
 			const tip = this.#takeTip(input.path);
 			// Oversized and binary snapshots are not stored; drafts commit such files whole anyway.
-			const stored = [input.before, input.after].every(
-				text => text === null || (text.length <= MAX_SNAPSHOT_CHARS && !text.includes("\0")),
-			);
+			const stored = storable(input);
 			if (stored) {
 				const before = toLines(input.before);
 				if (tip === undefined) {
@@ -259,6 +291,39 @@ export class ChangeJournal {
 			await this.#append(record);
 			if (stored) this.#setTip(input.path, input.after);
 		});
+	}
+
+	/**
+	 * Record a file a command named that changed while it ran ({@link ObservedRecord}). It stands apart
+	 * from the path's chain; `file-history.ts` drops it when the chain already holds the same write.
+	 * `since`: when the command's files were read before it ran.
+	 */
+	recordObserved(input: ChangeInput & { since: number }): void {
+		if (input.before === input.after) return;
+		const at = Date.now();
+		this.#enqueue(async () => {
+			const record: ObservedRecord = {
+				type: "observed",
+				at,
+				agent: input.agent,
+				parent: input.parent,
+				tool: input.tool,
+				path: input.path,
+				since: input.since,
+				sum: contentSum(input.after),
+			};
+			if (storable(input)) {
+				record.before = input.before === null ? null : await this.#storeBlob(input.before);
+				record.after = input.after === null ? null : await this.#storeBlob(input.after);
+			}
+			await this.#append(record);
+		});
+	}
+
+	/** Content of an observed record's `before` or `after` blob; `null` when the file was absent there, `undefined` when not stored. */
+	async observedContent(key: string | null | undefined): Promise<string | null | undefined> {
+		if (key === null || key === undefined) return key;
+		return this.#loadBlob(key);
 	}
 
 	/** Record a commit created by the selective commit flow; resolves once it is on disk. */

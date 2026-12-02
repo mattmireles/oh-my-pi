@@ -167,6 +167,11 @@ export interface FileChangeReport {
 	after: string | null;
 	/** Agent whose work this is, when not the reporting session's own (isolated subagent merge-back). */
 	agent?: { agent: string; parent?: string };
+	/**
+	 * Epoch ms when the files a command named were read, before it ran. Present only on a change found by
+	 * comparing them, not seen being written (see `ObservedRecord`).
+	 */
+	observedSince?: number;
 }
 
 /** Session context for tool factories */

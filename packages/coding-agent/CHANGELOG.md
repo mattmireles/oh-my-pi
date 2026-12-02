@@ -4,6 +4,8 @@
 
 ### Added
 
+- The change journal lists files that a program a command started (a script, a formatter) changed, when the command's text names the file. They are marked as observed and are never offered for Undo. Only files under the session directory up to 2 MB that git tracks or would track are read, before the command and after it (a background job when it finishes); services are not.
+- `get_file_changes` and `revert_file_changes` take an optional `agent` to limit a window to one agent's writes.
 - RPC clients can restore unanswered dialogs during startup with `get_pending_interactions` and match streamed messages to saved conversations by `sessionMessageId`.
 
 ## [19.3.0] - 2026-11-28

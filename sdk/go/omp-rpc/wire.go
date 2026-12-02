@@ -9117,11 +9117,12 @@ func (c Commands) GetSubscriptionUsage(ctx context.Context) ([]SubscriptionUsage
 type GetFileChangesCommand struct {
 	SinceMs     float64  `json:"sinceMs"`
 	UntilMs     *float64 `json:"untilMs,omitempty"`
+	Agent       *string  `json:"agent,omitempty"`
 	Path        *string  `json:"path,omitempty"`
 	IncludeText *bool    `json:"includeText,omitempty"`
 }
 
-// GetFileChanges sends "get_file_changes": Files the session's agents changed in a window of time, from its change journal.
+// GetFileChanges sends "get_file_changes": Files the session's agents (or only `agent`) changed in a window of time, from its change journal.
 func (c Commands) GetFileChanges(ctx context.Context, p GetFileChangesCommand) ([]FileChange, error) {
 	var out GetFileChangesResult
 	err := c.call(ctx, "get_file_changes", p, 0, &out)
@@ -9132,6 +9133,7 @@ func (c Commands) GetFileChanges(ctx context.Context, p GetFileChangesCommand) (
 type RevertFileChangesCommand struct {
 	SinceMs float64  `json:"sinceMs"`
 	UntilMs *float64 `json:"untilMs,omitempty"`
+	Agent   *string  `json:"agent,omitempty"`
 	DryRun  *bool    `json:"dryRun,omitempty"`
 }
 

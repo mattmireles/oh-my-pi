@@ -8,17 +8,22 @@
  * no unreplayable record, no fresh `base` that differs), the content to restore decoded without loss,
  * and the file on disk is still, byte for byte, what the last selected write left. Anything else is
  * listed with its reason and never written: the folder is shared with other agents and the owner.
+ *
+ * Files a command named and a program changed (`observed` records, see `journal.ts`) are listed too,
+ * always without Undo, unless the chain already holds the same write.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEnoent } from "@oh-my-pi/pi-utils";
-import { type ChangeJournal, type ChangeRecord, lineChangeCounts } from "./journal";
+import { type ChangeJournal, type ChangeRecord, lineChangeCounts, type ObservedRecord } from "./journal";
 
 export interface FileChangeWindow {
 	/** First write to include, epoch ms (inclusive). */
 	sinceMs: number;
 	/** First write to leave out, epoch ms (exclusive); open-ended when absent. */
 	untilMs?: number;
+	/** Only this agent's writes (`Main`, a subagent's registry id); every agent's when absent. */
+	agent?: string;
 }
 
 export interface FileChange {
@@ -52,11 +57,16 @@ interface PathWindow {
 }
 
 const REPLACEMENT = "�";
+const OBSERVED_REASON =
+	"It changed while a command that names it ran, and Borg can't tell which program or agent wrote it.";
 
 /** Each path's window: the content around it, and why it cannot be undone (if so). */
 async function pathWindows(journal: ChangeJournal, window: FileChangeWindow): Promise<PathWindow[]> {
-	const records = (await journal.read()).filter((record): record is ChangeRecord => record.type === "change");
+	const all = await journal.read();
+	const records = all.filter((record): record is ChangeRecord => record.type === "change");
 	const until = window.untilMs ?? Number.POSITIVE_INFINITY;
+	const inWindow = (record: { at: number; agent: string }) =>
+		record.at >= window.sinceMs && record.at < until && (window.agent === undefined || record.agent === window.agent);
 	const byPath = new Map<string, ChangeRecord[]>();
 	for (const record of records) {
 		const list = byPath.get(record.path);
@@ -65,14 +75,14 @@ async function pathWindows(journal: ChangeJournal, window: FileChangeWindow): Pr
 	}
 	const result: PathWindow[] = [];
 	for (const [file, chain] of byPath) {
-		const inside = chain
-			.map((record, index) => ({ record, index }))
-			.filter(({ record }) => record.at >= window.sinceMs && record.at < until);
+		const inside = chain.map((record, index) => ({ record, index })).filter(({ record }) => inWindow(record));
 		if (inside.length === 0) continue;
 		const firstIndex = inside[0].index;
 		const lastIndex = inside[inside.length - 1].index;
 		const writes = await journal.history(chain.slice(0, lastIndex + 1));
-		const selected = writes.slice(firstIndex, lastIndex + 1);
+		// The window's own writes (with an agent filter, that agent's): a write by someone else between two
+		// of them leaves a break in the chain, checked below.
+		const selected = inside.map(({ index }) => writes[index]);
 		const entry: PathWindow = {
 			path: file,
 			first: chain[firstIndex].at,
@@ -95,7 +105,49 @@ async function pathWindows(journal: ChangeJournal, window: FileChangeWindow): Pr
 		}
 		result.push(entry);
 	}
+	// An observed change the chain already holds (the shell saw that write and recorded it while the
+	// command ran) is listed once, whichever window the command's end fell in.
+	const observed = all.filter(
+		(record): record is ObservedRecord =>
+			record.type === "observed" &&
+			inWindow(record) &&
+			!byPath.get(record.path)?.some(change => change.at >= record.since && change.sum === record.sum),
+	);
+	await addObserved(journal, result, observed);
 	return result.sort((a, b) => a.first - b.first || a.path.localeCompare(b.path));
+}
+
+/**
+ * Folds the files a command named and a program changed into `result`: a path of its own, or the
+ * chain's path widened to cover them. Either way it can't be undone.
+ */
+async function addObserved(
+	journal: ChangeJournal,
+	result: PathWindow[],
+	observed: readonly ObservedRecord[],
+): Promise<void> {
+	const byPath = new Map<string, ObservedRecord[]>();
+	for (const record of observed) byPath.set(record.path, [...(byPath.get(record.path) ?? []), record]);
+	for (const [file, list] of byPath) {
+		const first = list[0];
+		const last = list[list.length - 1];
+		const before = await journal.observedContent(first.before);
+		const after = await journal.observedContent(last.after);
+		const entry = result.find(candidate => candidate.path === file);
+		if (!entry) {
+			result.push({ path: file, first: first.at, last: last.at, before, after, reason: OBSERVED_REASON });
+			continue;
+		}
+		entry.reason ??= OBSERVED_REASON;
+		if (first.at < entry.first) {
+			entry.first = first.at;
+			entry.before = before;
+		}
+		if (last.at > entry.last) {
+			entry.last = last.at;
+			entry.after = after;
+		}
+	}
 }
 
 /** The files the window's writes changed, oldest first. */
@@ -176,7 +228,13 @@ export async function revertFileChanges(
 		}
 		try {
 			if (await putBack(entry.path, before, after)) {
-				journal.recordChange({ agent: "Main", tool: "revert", path: entry.path, before: after, after: before });
+				journal.recordChange({
+					agent: window.agent ?? "Main",
+					tool: "revert",
+					path: entry.path,
+					before: after,
+					after: before,
+				});
 				result.restored.push(entry.path);
 			} else {
 				result.skipped.push({ path: entry.path, reason: "It changed while Borg was putting it back." });

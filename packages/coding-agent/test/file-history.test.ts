@@ -200,4 +200,97 @@ describe("file history for Undo", () => {
 		await revertFileChanges(journal, { sinceMs: turn });
 		expect(await read(file)).toBe("one\n");
 	});
+
+	it("lists a program's write as observed and never offers Undo for it", async () => {
+		const { journal, repo } = await setup();
+		const file = path.join(repo, "s.txt");
+		await fs.writeFile(file, "one\n");
+		const turn = await mark();
+		// A script the shell spawned: found by comparing the file the command named.
+		await fs.writeFile(file, "one\ntwo\n");
+		journal.recordObserved({
+			agent: "Main",
+			tool: "bash",
+			path: file,
+			before: "one\n",
+			after: "one\ntwo\n",
+			since: turn,
+		});
+		await journal.flush();
+		const [change] = await fileChanges(journal, { sinceMs: turn });
+		expect([change.added, change.removed, change.undoable]).toEqual([1, 0, false]);
+		expect(change.reason).toContain("program");
+		const result = await revertFileChanges(journal, { sinceMs: turn });
+		expect(result.restored).toEqual([]);
+		expect(await read(file)).toBe("one\ntwo\n");
+	});
+
+	it("lists a change once when the shell already journaled it exactly, and keeps its Undo", async () => {
+		const { journal, repo } = await setup();
+		const file = path.join(repo, "t.txt");
+		await fs.writeFile(file, "a\n");
+		const turn = await mark();
+		await fs.writeFile(file, "a\nb\n");
+		journal.recordChange({ agent: "Main", tool: "bash", path: file, before: "a\n", after: "a\nb\n" });
+		journal.recordObserved({ agent: "Main", tool: "bash", path: file, before: "a\n", after: "a\nb\n", since: turn });
+		const changes = await fileChanges(journal, { sinceMs: turn });
+		expect(changes.map(change => [change.added, change.undoable])).toEqual([[1, true]]);
+	});
+
+	it("widens an edited file's entry over a program's later write, and turns Undo off for it", async () => {
+		const { journal, repo } = await setup();
+		const file = path.join(repo, "w.txt");
+		await fs.writeFile(file, "one\n");
+		const turn = await mark();
+		await agentWrite(journal, file, "one\ntwo\n");
+		await fs.writeFile(file, "one\ntwo\nthree\n");
+		journal.recordObserved({
+			agent: "Main",
+			tool: "bash",
+			path: file,
+			before: "one\ntwo\n",
+			after: "one\ntwo\nthree\n",
+			since: turn,
+		});
+		const [change] = await fileChanges(journal, { sinceMs: turn, includeText: true });
+		expect([change.before, change.after, change.undoable]).toEqual(["one\n", "one\ntwo\nthree\n", false]);
+		expect((await revertFileChanges(journal, { sinceMs: turn })).restored).toEqual([]);
+	});
+
+	it("filters observed writes by agent, and journals an agent's revert under that agent", async () => {
+		const { journal, repo } = await setup();
+		const mine = path.join(repo, "mine.txt");
+		const other = path.join(repo, "other.txt");
+		await fs.writeFile(mine, "x\n");
+		const turn = await mark();
+		journal.recordObserved({ agent: "Child", tool: "bash", path: other, before: null, after: "y\n", since: turn });
+		await agentWrite(journal, mine, "x\nz\n", "Child");
+		const child = await fileChanges(journal, { sinceMs: turn, agent: "Child" });
+		expect(child.map(change => path.basename(change.path)).sort()).toEqual(["mine.txt", "other.txt"]);
+		expect(await fileChanges(journal, { sinceMs: turn, agent: "Main" })).toEqual([]);
+		await revertFileChanges(journal, { sinceMs: turn, agent: "Child" });
+		const records = (await journal.read()).filter(record => record.type === "change");
+		expect(records.at(-1)?.agent).toBe("Child");
+	});
+
+	it("limits a window to one agent, and flags a file another agent wrote in between", async () => {
+		const { journal, repo } = await setup();
+		const solo = path.join(repo, "solo.txt");
+		const shared = path.join(repo, "shared.txt");
+		await fs.writeFile(solo, "x\n");
+		await fs.writeFile(shared, "p\n");
+		const turn = await mark();
+		await agentWrite(journal, solo, "x\ny\n", "Child");
+		await agentWrite(journal, shared, "p\nq\n", "Child");
+		await agentWrite(journal, shared, "p\nq\nr\n", "Main");
+		await agentWrite(journal, shared, "p\nq\nr\ns\n", "Child");
+		const child = await fileChanges(journal, { sinceMs: turn, agent: "Child" });
+		expect(child.map(change => [path.basename(change.path), change.undoable])).toEqual([
+			["solo.txt", true],
+			["shared.txt", false],
+		]);
+		const main = await fileChanges(journal, { sinceMs: turn, agent: "Main" });
+		expect(main.map(change => [path.basename(change.path), change.added])).toEqual([["shared.txt", 1]]);
+		expect((await fileChanges(journal, { sinceMs: turn })).length).toBe(2);
+	});
 });

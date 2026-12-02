@@ -42,6 +42,7 @@ import {
 	resolveAutoBackgroundWaitMs,
 } from "../async";
 import { shellChangeSnapshots } from "../commit/selective/journal";
+import { observeNamedPaths } from "../commit/selective/observed-paths";
 import { type BoardEntry, registerOnBoard } from "../daemon/client";
 import { applyDirenvPreflight, type BashResult, executeBash, sessionShellEnv } from "../exec/bash-executor";
 import { BASH_SESSION_ENV, bashSessionTag } from "../exec/session-processes";
@@ -855,6 +856,26 @@ class ToolCommandRecorder {
 		const toolCommands = this.list();
 		return toolCommands.length > 0 ? { toolCommands } : {};
 	}
+}
+
+/**
+ * The files a foreground command names, read before it ran (see `BashTool.#startObservation`). `finish`
+ * reads them again and journals what changed. A job that went to the background is read when it settles
+ * (`deferTo`), not when the call returns.
+ */
+interface BashObservation {
+	deferred: boolean;
+	finish(): Promise<void>;
+	deferTo(settled: Promise<unknown>): void;
+}
+
+/** What one `execute` call learns while it runs, for its result and for the journal. */
+interface BashRun {
+	/** The directory the command actually ran in, once resolved. */
+	cwd?: string;
+	/** Set when a hoisted `cd <dir>; …` ran the remainder. */
+	cdSeparator?: ";";
+	observation?: BashObservation;
 }
 
 /**
@@ -1893,20 +1914,55 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// The directory the command actually ran in, set once resolved. A hoisted
 		// `cd <dir>; …` runs only the remainder, so renderers drawing the executed
 		// script read the directory from here instead of re-parsing the command.
-		const ran: { cwd?: string; cdSeparator?: ";" } = {};
+		const ran: BashRun = {};
 		const stamp = (details: BashToolDetails | undefined): BashToolDetails | undefined =>
 			ran.cwd === undefined
 				? details
 				: { ...details, cwd: ran.cwd, ...(ran.cdSeparator ? { cdSeparator: ran.cdSeparator } : {}) };
-		const result = await this.#execute(
-			toolCallId,
-			input,
-			ran,
-			signal,
-			onUpdate && (update => onUpdate({ ...update, details: stamp(update.details) })),
-			ctx,
-		);
+		let result: AgentToolResult<BashToolDetails>;
+		try {
+			result = await this.#execute(
+				toolCallId,
+				input,
+				ran,
+				signal,
+				onUpdate && (update => onUpdate({ ...update, details: stamp(update.details) })),
+				ctx,
+			);
+		} finally {
+			// A failed or aborted command may still have written what it named. A job that went to the
+			// background is read when it settles instead (`BashRun.observation.deferTo`).
+			if (ran.observation && !ran.observation.deferred) await ran.observation.finish();
+		}
 		return { ...result, details: stamp(result.details) };
+	}
+
+	/**
+	 * Reads the files a foreground command names before it runs, so a program it spawns (a script, a
+	 * formatter) is journaled as an observed write (`observed-paths.ts`). `command` and `cwd` are the ones
+	 * the shell runs, after the leading `cd` was hoisted. Undefined when the session keeps no journal.
+	 */
+	async #startObservation(command: string, cwd: string): Promise<BashObservation | undefined> {
+		const session = this.session;
+		if (!session.recordFileChange) return undefined;
+		const read = await observeNamedPaths(command, cwd, session.cwd, change =>
+			session.recordFileChange?.({
+				tool: "bash",
+				path: change.path,
+				before: change.before,
+				after: change.after,
+				observedSince: change.since,
+			}),
+		);
+		const observation: BashObservation = {
+			deferred: false,
+			finish: read,
+			deferTo(settled) {
+				this.deferred = true;
+				void settled.then(read, read);
+			},
+		};
+		return observation;
 	}
 
 	async #execute(
@@ -1920,7 +1976,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			notify: rawNotify,
 			pty,
 		}: BashToolInput,
-		ran: { cwd?: string; cdSeparator?: ";" },
+		ran: BashRun,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<BashToolDetails>,
 		ctx?: AgentToolContext,
@@ -2163,6 +2219,10 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			pendingNotices.push(formatTimeoutClampNotice(requestedTimeoutSec, timeoutSec));
 		}
 
+		// Read the files the command names now, and again once it has finished: a foreground command when
+		// the call returns, a job that runs in the background when it settles.
+		ran.observation = await this.#startObservation(command, commandCwd);
+
 		if (asyncRequested) {
 			if (!this.session.asyncJobManager) {
 				throw new ToolError("Async job manager unavailable for this session.");
@@ -2185,6 +2245,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 				toolCommands: toolCommandNameList,
 				context: ctx,
 			});
+			ran.observation?.deferTo(job.completion);
 			return this.#buildBackgroundStartResult(job.jobId, "", timeoutSec, {
 				requestedTimeoutSec,
 				notices: notifyNotice ? [...pendingNotices, notifyNotice] : pendingNotices,
@@ -2241,6 +2302,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 				onApprovalPrompt: () => approvalPrompt.resolve({ kind: "approval" }),
 			});
 			if (startBackgrounded) {
+				ran.observation?.deferTo(job.completion);
 				return this.#buildBackgroundStartResult(job.jobId, "", timeoutSec, {
 					requestedTimeoutSec,
 					notices: pendingNotices,
@@ -2266,11 +2328,14 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 				throw waitResult.error;
 			}
 			if (waitResult.kind === "aborted") {
+				// The cancelled program may still write while it dies: read when it has settled.
+				ran.observation?.deferTo(job.completion);
 				autoBgManager.cancel(job.jobId);
 				autoBgManager.releaseForegroundJob(job.jobId);
 				throw new ToolAbortError(job.getLatestText() || "[aborted]");
 			}
 			job.background();
+			ran.observation?.deferTo(job.completion);
 			autoBgManager.backgroundJob(job.jobId);
 			// "steer": a queued user/peer message arrived mid-wait — background
 			// the command (it keeps running) so the message injects promptly.

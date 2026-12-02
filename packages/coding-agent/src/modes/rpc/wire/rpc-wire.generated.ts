@@ -2047,6 +2047,7 @@ export interface GetSubscriptionUsageResult {
 export interface GetFileChangesParams {
 	sinceMs: number;
 	untilMs?: number;
+	agent?: string;
 	path?: string;
 	includeText?: boolean;
 }
@@ -2058,6 +2059,7 @@ export interface GetFileChangesResult {
 export interface RevertFileChangesParams {
 	sinceMs: number;
 	untilMs?: number;
+	agent?: string;
 	dryRun?: boolean;
 }
 
