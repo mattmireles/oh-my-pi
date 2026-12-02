@@ -47,9 +47,35 @@ export function namedPaths(command: string, cwd: string, root: string): string[]
 	return [...found];
 }
 
-async function snapshotSmall(file: string): Promise<FileSnapshot | undefined> {
+/**
+ * Whether `file` lies under `realRoot` once every symlink in its parent directories is resolved. The
+ * nearest existing ancestor is resolved, so a file that does not exist yet is judged by where it
+ * would be created.
+ */
+async function parentStaysUnder(file: string, realRoot: string): Promise<boolean> {
+	let dir = path.dirname(file);
+	for (;;) {
+		try {
+			const real = await fs.realpath(dir);
+			return real === realRoot || real.startsWith(realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep);
+		} catch (error) {
+			const parent = path.dirname(dir);
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === dir) return false;
+			dir = parent;
+		}
+	}
+}
+
+/**
+ * The content of `file`, or `undefined` when it is not read: too large, not a regular file, a symlink
+ * (git tracks the link, not its target, whose bytes may lie outside the repository or be ignored), or
+ * reached through a symlinked directory that leaves the real root. A skipped path is never journaled,
+ * so it is never restorable and Undo cannot touch it.
+ */
+async function snapshotSmall(file: string, realRoot: string): Promise<FileSnapshot | undefined> {
+	if (!(await parentStaysUnder(file, realRoot))) return undefined;
 	try {
-		const stat = await fs.stat(file);
+		const stat = await fs.lstat(file);
 		if (!stat.isFile() || stat.size > MAX_OBSERVED_BYTES) return undefined;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
@@ -92,15 +118,16 @@ export async function observeNamedPaths(
 	report: (change: Pick<ChangeInput, "path" | "before" | "after"> & { since: number }) => void,
 ): Promise<() => Promise<void>> {
 	const since = Date.now();
+	const realRoot = await fs.realpath(root).catch(() => path.resolve(root));
 	const before = new Map<string, FileSnapshot>();
 	for (const file of namedPaths(command, cwd, root)) {
-		const snapshot = await snapshotSmall(file);
+		const snapshot = await snapshotSmall(file, realRoot);
 		if (snapshot) before.set(file, snapshot);
 	}
 	return async () => {
 		const changes: Array<{ path: string; before: string | null; after: string | null }> = [];
 		for (const [file, was] of before) {
-			const now = await snapshotSmall(file);
+			const now = await snapshotSmall(file, realRoot);
 			if (now && now.text !== was.text) changes.push({ path: file, before: was.text, after: now.text });
 		}
 		if (changes.length === 0) return;
