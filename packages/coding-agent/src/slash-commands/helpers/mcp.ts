@@ -11,6 +11,7 @@ import {
 } from "../../mcp/config-writer";
 import { cfgMcpEnableProjectConfig } from "../../mcp/settings";
 import { MCPManager } from "../../mcp/manager";
+import { reloadSessionMCPServers } from "../../mcp/reload";
 import {
 	findMcpServerForAuth,
 	MCPOAuthCancelledError,
@@ -495,6 +496,25 @@ const MCP_HELP_TEXT = [
 
 const TUI_ONLY_MCP_VERBS = new Set(["unauth", "reconnect"]);
 
+/**
+ * `/mcp reload`: rediscover every `.mcp.json` (extension roots included) and reconnect the live manager, so a
+ * host that adds or rewrites a server reaches a running session without restarting it.
+ */
+async function handleReloadCommand(runtime: SlashCommandRuntime): Promise<SlashCommandResult> {
+	const manager = runtime.mcpManager;
+	if (manager) {
+		const result = await reloadSessionMCPServers(manager, runtime.session, runtime.settings);
+		const lines = [`MCP reload complete. Connected servers: ${manager.getConnectedServers().length}`];
+		for (const [name, error] of result.errors) lines.push(`  ${name}: ${error}`);
+		await runtime.refreshCommands();
+		await runtime.output(lines.join("\n"));
+		return commandConsumed();
+	}
+	await runtime.refreshCommands();
+	await runtime.output("MCP runtime reload requested.");
+	return commandConsumed();
+}
+
 /** ACP/text-mode `/mcp` handler. Shared by both dispatchers via the spec. */
 export async function handleMcpAcp(
 	command: ParsedSlashCommand,
@@ -526,9 +546,7 @@ export async function handleMcpAcp(
 		case "add":
 			return await handleAddCommand(rest, runtime);
 		case "reload":
-			await runtime.refreshCommands();
-			await runtime.output("MCP runtime reload requested.");
-			return commandConsumed();
+			return await handleReloadCommand(runtime);
 		case "list":
 			return await handleListCommand(runtime);
 		case "enable":

@@ -1,7 +1,11 @@
 import { clearCache as clearFsCache } from "../capability/fs";
 import type { LoadedCustomCommand } from "../extensibility/custom-commands";
 import type { CustomTool } from "../extensibility/custom-tools/types";
+import type { EffectiveExtensionRoots } from "../capability/types";
+import type { Settings } from "../config/settings";
 import type { MCPDiscoverOptions, MCPLoadResult, MCPManager } from "./manager";
+import { cfgMcpEnableProjectConfig } from "./settings";
+import { resolveMCPTransformContext } from "./transforms";
 
 /** The session surface an MCP reconnect rebinds. */
 export interface MCPReloadHost {
@@ -29,4 +33,32 @@ export async function reconnectMCPServers(
 	const result = await manager.discoverAndConnect(options);
 	await host.refreshMCPTools(manager.getTools());
 	return result;
+}
+
+/** The session surface a full reload reads its discovery filters from. */
+export interface MCPSessionReloadHost extends MCPReloadHost {
+	readonly effectiveExtensionRoots: EffectiveExtensionRoots;
+	getEvalPreludes(): readonly { name: string }[];
+	getActiveToolNames(): string[];
+}
+
+/**
+ * `/mcp reload` for every mode: rediscover `.mcp.json` (project, user and extension roots) and reconnect,
+ * with startup's discovery filters, so a host that writes an extension root's `.mcp.json` into a running
+ * session reaches it without a restart. Shared by the TUI controller and the RPC/ACP text handler.
+ */
+export function reloadSessionMCPServers(
+	manager: MCPManager,
+	session: MCPSessionReloadHost,
+	settings: Settings,
+): Promise<MCPLoadResult> {
+	return reconnectMCPServers(manager, session, {
+		enableProjectConfig: cfgMcpEnableProjectConfig.get(settings),
+		filterExa: true,
+		filterBrowser: session.getEvalPreludes().some(definition => definition.name === "browser"),
+		builtinTransforms: resolveMCPTransformContext(settings, {
+			evalActive: session.getActiveToolNames().includes("eval"),
+		}),
+		extensionRoots: session.effectiveExtensionRoots,
+	});
 }

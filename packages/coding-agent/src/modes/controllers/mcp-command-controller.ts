@@ -14,7 +14,7 @@ import {
 	loadAllMCPConfigs,
 	MCPManager,
 	OAuthIssuerMismatchError,
-	reconnectMCPServers,
+	reloadSessionMCPServers,
 	resolveMCPTransformContext,
 } from "../../mcp";
 import {
@@ -1627,15 +1627,7 @@ export class MCPCommandController {
 		}
 
 		// Rediscover and connect, mirroring startup's discovery filters.
-		const result = await reconnectMCPServers(this.ctx.mcpManager, this.ctx.session, {
-			enableProjectConfig: cfgMcpEnableProjectConfig.get(this.ctx.settings),
-			filterExa: true,
-			filterBrowser: this.ctx.session.getEvalPreludes().some(definition => definition.name === "browser"),
-			builtinTransforms: resolveMCPTransformContext(this.ctx.settings, {
-				evalActive: this.ctx.session.getActiveToolNames().includes("eval"),
-			}),
-			extensionRoots: this.ctx.session.effectiveExtensionRoots,
-		});
+		const result = await reloadSessionMCPServers(this.ctx.mcpManager, this.ctx.session, this.ctx.settings);
 
 		this.#showMCPConnectionErrors(result.errors);
 	}
