@@ -100,6 +100,11 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 
 	{ name: "get_state", doc: "Snapshot the session state.", result: "SessionState" },
 	{
+		name: "get_background_work",
+		doc: "Read-only report of work the session still holds that stopping its process would lose. Counts include what would not wake the run: jobs with suppressed delivery, work after an interrupt, and children blocked on this session. `busy` is true when `settled` is false or any count is above zero.",
+		result: "BackgroundWork",
+	},
+	{
 		name: "set_fast_mode",
 		doc: "Enable or disable fast mode for the session.",
 		params: { enabled: "boolean" },

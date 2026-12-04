@@ -3367,6 +3367,44 @@ func (v *TokenUsage) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type BackgroundWork struct {
+	// The session is quiescent, as `get_state.isSettled` reports it.
+	Settled bool `json:"settled"`
+	// `settled` is false or any count below is above zero.
+	Busy bool `json:"busy"`
+	// Running or pending-delivery background jobs the session owns, suppressed deliveries included; eval `agent()` handles are jobs.
+	Jobs int64 `json:"jobs"`
+	// Running subagents the session spawned, including ones blocked on it.
+	ChildAgents int64 `json:"childAgents"`
+	// Running eval completion handles, judgment batches and open workpools.
+	EvalHandles int64 `json:"evalHandles"`
+	// Live `launch` services the session owns.
+	Services int64 `json:"services"`
+	// Leftover `&`/`nohup` shell process roots the session's bash calls left.
+	LeftoverProcesses int64 `json:"leftoverProcesses"`
+}
+
+func (v *BackgroundWork) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "BackgroundWork", v.decodeFrom)
+}
+
+func (v *BackgroundWork) decodeFrom(raw map[string]json.RawMessage) error {
+	var out BackgroundWork
+	d := fieldDecoder{raw: raw, owner: "BackgroundWork"}
+	d.required("settled", &out.Settled)
+	d.required("busy", &out.Busy)
+	d.required("jobs", &out.Jobs)
+	d.required("childAgents", &out.ChildAgents)
+	d.required("evalHandles", &out.EvalHandles)
+	d.required("services", &out.Services)
+	d.required("leftoverProcesses", &out.LeftoverProcesses)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SessionCredits struct {
 	Cost          float64 `json:"cost"`
 	CommittedCost float64 `json:"committedCost"`
@@ -8566,6 +8604,13 @@ func (c Commands) OpenSession(ctx context.Context, p OpenSessionCommand) (OpenSe
 func (c Commands) GetState(ctx context.Context) (SessionState, error) {
 	var out SessionState
 	err := c.call(ctx, "get_state", nil, 0, &out)
+	return out, err
+}
+
+// GetBackgroundWork sends "get_background_work": Read-only report of work the session still holds that stopping its process would lose. Counts include what would not wake the run: jobs with suppressed delivery, work after an interrupt, and children blocked on this session. `busy` is true when `settled` is false or any count is above zero.
+func (c Commands) GetBackgroundWork(ctx context.Context) (BackgroundWork, error) {
+	var out BackgroundWork
+	err := c.call(ctx, "get_background_work", nil, 0, &out)
 	return out, err
 }
 

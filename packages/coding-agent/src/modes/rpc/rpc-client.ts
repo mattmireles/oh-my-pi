@@ -15,6 +15,7 @@ import type { TodoPhase } from "../../tools/details/todo";
 import type { FileSink } from "bun";
 import type { BashResult } from "../../exec/bash-executor";
 import type { AgentSessionEvent, SessionStats } from "../../session/agent-session";
+import type { BackgroundWork } from "../../session/agent-session-events";
 import type { CacheWarmingMode } from "../../session/cache-warmer";
 import type { WireSessionEvent } from "../../session/loop-end-wire";
 import type { SessionEntry, SessionTreeNode } from "../../session/session-entries";
@@ -860,6 +861,12 @@ export class RpcClient {
 	 */
 	async clearContext(): Promise<{ droppedCount: number }> {
 		const response = await this.#send({ type: "clear_context" });
+		return this.#getData(response);
+	}
+
+	/** Work the session still holds that stopping its process would lose; read-only. */
+	async getBackgroundWork(): Promise<BackgroundWork> {
+		const response = await this.#send({ type: "get_background_work" });
 		return this.#getData(response);
 	}
 

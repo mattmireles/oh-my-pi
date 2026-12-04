@@ -2751,6 +2751,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				return success(id, "get_state", state);
 			}
 
+			case "get_background_work": {
+				return success(id, "get_background_work", await session.backgroundWork(goalTurnScheduled));
+			}
+
 			case "set_fast_mode": {
 				const supported = session.setFastMode(command.enabled);
 				if (command.enabled && !supported) {

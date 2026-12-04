@@ -89,6 +89,21 @@ export class LeftoverProcessTracker {
 		if (killed > 0) logger.debug("Leftover processes: reaped at session end", { killed });
 	}
 
+	/**
+	 * Number of leftover roots, independent of `bash.reapBackground`. When the service registry
+	 * cannot be read, roots the services would have excluded are counted too: never under-counts.
+	 */
+	async count(): Promise<number> {
+		const leftovers = await this.#list();
+		if (leftovers) return leftovers.length;
+		const sessionId = this.#host.sessionManager.getSessionId();
+		const excluded: number[] = [];
+		for (const job of this.#host.asyncJobManager()?.getAllJobs() ?? []) {
+			if (job.status === "running" && job.process) excluded.push(...job.process.pids());
+		}
+		return listLeftoverProcesses(sessionId, heldShellProcesses(sessionId), excluded).length;
+	}
+
 	/** Leftover roots; undefined when the service registry cannot be read (nothing is safe to act on). */
 	async #list(): Promise<LeftoverProcess[] | undefined> {
 		const sessionId = this.#host.sessionManager.getSessionId();

@@ -150,6 +150,7 @@ Important edge behavior from runtime:
 ### State
 
 - `{ id?, type: "get_state" }`
+- `{ id?, type: "get_background_work" }` → `data: { settled, busy, jobs, childAgents, evalHandles, services, leftoverProcesses }`: a read-only report of work this process still holds that stopping it would lose, for a supervisor deciding whether the worker may be stopped. `settled` is `get_state.isSettled`; `busy` is `!settled` or any count above zero. Counts take everything that exists and ignore what would not wake the run, so they survive an owner `abort`: `jobs` is every running or queued-for-delivery background job the session owns, suppressed deliveries included (eval `agent()` handles are jobs); `childAgents` every running subagent it spawned, including ones blocked on it; `evalHandles` running eval `completion()` handles, `judge_batch()` runs and open `workpool()`s; `services` live `launch` services; `leftoverProcesses` the `&`/`nohup` roots its bash calls left behind (counted whatever `bash.reapBackground` says). When a source cannot be read reliably it is counted, and a scan that fails outright answers with an error instead of zeros. The call changes nothing and is not part of `get_state`.
 - `{ id?, type: "set_fast_mode", enabled: boolean }`
 - `{ id?, type: "set_slow_mode", enabled: boolean }`
 - `{ id?, type: "goal", op: "get" | "create" | "resume" | "pause" | "drop", objective?: string, token_budget?: number }`

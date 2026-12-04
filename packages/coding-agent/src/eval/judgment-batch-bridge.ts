@@ -507,6 +507,15 @@ export function getJudgmentBatch(id: string, session: ToolSession): JudgmentBatc
 	return batch && batch.ownerId === ownerOf(session) ? batch : undefined;
 }
 
+/** Batches owned by `ownerId` still fanning out. */
+export function countRunningJudgmentBatches(ownerId: string): number {
+	let running = 0;
+	for (const batch of batches.values()) {
+		if (batch.ownerId === ownerId && batch.status().running) running++;
+	}
+	return running;
+}
+
 /** Cancel and forget every batch owned by an agent session. */
 export function releaseJudgmentBatches(ownerId: string): void {
 	for (const [id, batch] of batches) {

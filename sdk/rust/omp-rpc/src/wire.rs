@@ -3584,6 +3584,27 @@ pub struct TokenUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundWork {
+	/// The session is quiescent, as `get_state.isSettled` reports it.
+	pub settled: bool,
+	/// `settled` is false or any count below is above zero.
+	pub busy: bool,
+	/// Running or pending-delivery background jobs the session owns, suppressed deliveries included; eval `agent()` handles are jobs.
+	pub jobs: i64,
+	/// Running subagents the session spawned, including ones blocked on it.
+	#[serde(rename = "childAgents")]
+	pub child_agents: i64,
+	/// Running eval completion handles, judgment batches and open workpools.
+	#[serde(rename = "evalHandles")]
+	pub eval_handles: i64,
+	/// Live `launch` services the session owns.
+	pub services: i64,
+	/// Leftover `&`/`nohup` shell process roots the session's bash calls left.
+	#[serde(rename = "leftoverProcesses")]
+	pub leftover_processes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionCredits {
 	pub cost: f64,
 	#[serde(rename = "committedCost")]
@@ -6901,6 +6922,20 @@ impl Command for GetStateCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<SessionState>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Read-only report of work the session still holds that stopping its process would lose. Counts include what would not wake the run: jobs with suppressed delivery, work after an interrupt, and children blocked on this session. `busy` is true when `settled` is false or any count is above zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetBackgroundWorkCommand {}
+
+impl Command for GetBackgroundWorkCommand {
+	const NAME: &'static str = "get_background_work";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = BackgroundWork;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<BackgroundWork>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

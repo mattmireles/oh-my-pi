@@ -156,8 +156,8 @@ import { type FastServiceTier, isServiceTierForFamily, serviceTierSettingToTier 
 import { combine, type SettingsScope } from "../config/registry";
 import { type Settings, withActiveSettings } from "../config/settings";
 import { RawSseDebugBuffer } from "../debug/raw-sse-buffer";
-import { releaseCompletionHandles } from "../eval/completion-bridge";
-import { releaseJudgmentBatches } from "../eval/judgment-batch-bridge";
+import { countRunningCompletionHandles, releaseCompletionHandles } from "../eval/completion-bridge";
+import { countRunningJudgmentBatches, releaseJudgmentBatches } from "../eval/judgment-batch-bridge";
 import type { EvalPreludeDefinition } from "../eval/preludes";
 import type { PythonResult } from "../eval/py/executor";
 import { EVAL_STATE_CONTEXT_TYPE, formatEvalStateContext, isEvalStateContext } from "../eval/state";
@@ -247,9 +247,9 @@ import {
 	obfuscateProviderContext,
 } from "../secrets/message-transform";
 import type { SecretObfuscator } from "../secrets/obfuscator";
-import { hasLiveOwnedService } from "../launch/services";
+import { countLiveOwnedServices, hasLiveOwnedService } from "../launch/services";
 import { USER_AWAIT_ID } from "../registry/agent-awaits";
-import { type AgentRef, AgentRegistry, type AgentRegistryApi } from "../registry/agent-registry";
+import { type AgentRef, AgentRegistry, type AgentRegistryApi, MAIN_AGENT_ID } from "../registry/agent-registry";
 import { cfgSecretsEnabled } from "../secrets/settings";
 import { releaseSharpshooterSession } from "../sharpshooter/backend";
 import { flushSharpshooterExtraction } from "../sharpshooter/extract";
@@ -324,7 +324,8 @@ import {
 import { generateSessionTitle, nerdGlyphsActive } from "../utils/title-generator";
 import { buildNamedToolChoice, isToolChoiceActive } from "../utils/tool-choice";
 import type { VibeModeState } from "../vibe/state";
-import type { AgentSessionEvent, AgentSessionEventListener, WakeSources } from "./agent-session-events";
+import type { AgentSessionEvent, AgentSessionEventListener, BackgroundWork, WakeSources } from "./agent-session-events";
+import { isSessionSettled } from "./session-settle";
 import {
 	type AgentModelChange,
 	type AgentModelSelectionState,
@@ -3918,6 +3919,50 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	get wakeSources(): WakeSources | undefined {
 		return this.#wakeSources();
+	}
+
+	/**
+	 * Everything this session still holds that stopping its process would lose, read-only. Unlike
+	 * {@link wakeSources} it ignores what would not wake the run: delivery suppression, a user
+	 * interrupt, plan mode, wake holds, and a child blocked on this agent all still count. Where a
+	 * source cannot be told apart from a countable one, it counts.
+	 * `scheduledTurn` is the owner's pending-turn probe, as for {@link isSessionSettled}.
+	 */
+	async backgroundWork(scheduledTurn?: () => boolean): Promise<BackgroundWork> {
+		const agentId = this.#agentId;
+		const manager = this.#asyncJobManager;
+		const jobIds = new Set<string>();
+		if (manager) {
+			const ownerFilter = agentId ? { ownerId: agentId } : undefined;
+			for (const job of manager.getRunningJobs(ownerFilter)) jobIds.add(job.id);
+			const deliveryFilter = { ownerId: agentId, includeSuppressed: true };
+			for (const jobId of manager.getDeliveryState(deliveryFilter).pendingJobIds) jobIds.add(jobId);
+		}
+		let childAgents = 0;
+		const registry = this.#agentRegistry;
+		if (registry && agentId) {
+			for (const ref of registry.list()) {
+				if (ref.parentId === agentId && ref.kind === "sub" && registry.isRunning(ref)) childAgents++;
+			}
+		}
+		const evalOwnerId = agentId ?? MAIN_AGENT_ID;
+		const evalHandles =
+			countRunningCompletionHandles(evalOwnerId) +
+			countRunningJudgmentBatches(evalOwnerId) +
+			WorkPoolRegistry.global().countOpen(evalOwnerId);
+		const services = this.#evalToolSession ? countLiveOwnedServices(this.#evalToolSession) : 0;
+		const leftoverProcesses = await this.#leftoverProcesses.count();
+		const settled = isSessionSettled(this, scheduledTurn);
+		const jobs = jobIds.size;
+		return {
+			settled,
+			busy: !settled || jobs + childAgents + evalHandles + services + leftoverProcesses > 0,
+			jobs,
+			childAgents,
+			evalHandles,
+			services,
+			leftoverProcesses,
+		};
 	}
 
 	#wakeSources(): WakeSources | undefined {

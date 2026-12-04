@@ -359,6 +359,11 @@ export interface AsyncJobRegisterOptions {
  */
 export interface AsyncJobFilter {
 	ownerId: string | undefined;
+	/**
+	 * {@link AsyncJobManagerApi.getDeliveryState} only: also report queued and in-flight deliveries
+	 * whose delivery is suppressed (acknowledged, watched), which it otherwise omits.
+	 */
+	includeSuppressed?: boolean;
 }
 
 /** What a job body receives from {@link AsyncJobManagerApi.register}. */
@@ -1423,13 +1428,17 @@ export class AsyncJobManager implements AsyncJobManagerApi {
 
 	#filterDeliveries(filter?: AsyncJobFilter): AsyncJobDelivery[] {
 		return this.#deliveries.filter(
-			delivery => (!filter || delivery.ownerId === filter.ownerId) && !this.isDeliverySuppressed(delivery.jobId),
+			delivery =>
+				(!filter || delivery.ownerId === filter.ownerId) &&
+				(filter?.includeSuppressed === true || !this.isDeliverySuppressed(delivery.jobId)),
 		);
 	}
 
 	#filterInFlightDeliveries(filter?: AsyncJobFilter): AsyncJobDelivery[] {
 		return this.#inFlightDeliveries.filter(
-			delivery => (!filter || delivery.ownerId === filter.ownerId) && !this.isDeliverySuppressed(delivery.jobId),
+			delivery =>
+				(!filter || delivery.ownerId === filter.ownerId) &&
+				(filter?.includeSuppressed === true || !this.isDeliverySuppressed(delivery.jobId)),
 		);
 	}
 

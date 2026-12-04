@@ -766,6 +766,23 @@ export interface TokenUsage {
 	reasoning?: number;
 }
 
+export interface BackgroundWork {
+	/** The session is quiescent, as `get_state.isSettled` reports it. */
+	settled: boolean;
+	/** `settled` is false or any count below is above zero. */
+	busy: boolean;
+	/** Running or pending-delivery background jobs the session owns, suppressed deliveries included; eval `agent()` handles are jobs. */
+	jobs: number;
+	/** Running subagents the session spawned, including ones blocked on it. */
+	childAgents: number;
+	/** Running eval completion handles, judgment batches and open workpools. */
+	evalHandles: number;
+	/** Live `launch` services the session owns. */
+	services: number;
+	/** Leftover `&`/`nohup` shell process roots the session's bash calls left. */
+	leftoverProcesses: number;
+}
+
 export interface SessionCredits {
 	cost: number;
 	committedCost: number;
@@ -2173,6 +2190,7 @@ export interface RpcWireCommands {
 	clear_context: { params: undefined; result: ClearContextResult };
 	open_session: { params: OpenSessionParams; result: OpenSessionResult };
 	get_state: { params: undefined; result: SessionState };
+	get_background_work: { params: undefined; result: BackgroundWork };
 	set_fast_mode: { params: SetFastModeParams; result: FastModeResult };
 	set_slow_mode: { params: SetSlowModeParams; result: SetSlowModeResult };
 	goal: { params: GoalParams; result: GoalResult };

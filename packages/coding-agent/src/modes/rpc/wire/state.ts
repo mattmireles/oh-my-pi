@@ -338,6 +338,21 @@ export const stateDefs = {
 		cacheWrite: "number.integer",
 		total: "number.integer",
 	},
+	BackgroundWork: {
+		settled: doc("boolean", "The session is quiescent, as `get_state.isSettled` reports it."),
+		busy: doc("boolean", "`settled` is false or any count below is above zero."),
+		jobs: doc(
+			"number.integer",
+			"Running or pending-delivery background jobs the session owns, suppressed deliveries included; eval `agent()` handles are jobs.",
+		),
+		childAgents: doc("number.integer", "Running subagents the session spawned, including ones blocked on it."),
+		evalHandles: doc("number.integer", "Running eval completion handles, judgment batches and open workpools."),
+		services: doc("number.integer", "Live `launch` services the session owns."),
+		leftoverProcesses: doc(
+			"number.integer",
+			"Leftover `&`/`nohup` shell process roots the session's bash calls left.",
+		),
+	},
 	SessionCredits: { cost: "number", committedCost: "number", acuCost: "number" },
 	SessionAiu: {
 		nano: doc("number", "Reported charge in nano-AIU (1e9 = 1 AI credit)."),

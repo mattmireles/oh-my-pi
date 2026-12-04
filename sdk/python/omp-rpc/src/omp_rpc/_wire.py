@@ -953,6 +953,24 @@ class TokenUsage:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class BackgroundWork:
+    settled: bool
+    """The session is quiescent, as `get_state.isSettled` reports it."""
+    busy: bool
+    """`settled` is false or any count below is above zero."""
+    jobs: int
+    """Running or pending-delivery background jobs the session owns, suppressed deliveries included; eval `agent()` handles are jobs."""
+    child_agents: int
+    """Running subagents the session spawned, including ones blocked on it."""
+    eval_handles: int
+    """Running eval completion handles, judgment batches and open workpools."""
+    services: int
+    """Live `launch` services the session owns."""
+    leftover_processes: int
+    """Leftover `&`/`nohup` shell process roots the session's bash calls left."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class SessionCredits:
     cost: float
     committed_cost: float
@@ -2534,6 +2552,19 @@ def parse_token_usage(value: object, path: str = "TokenUsage") -> TokenUsage:
     )
 
 
+def parse_background_work(value: object, path: str = "BackgroundWork") -> BackgroundWork:
+    payload = expect_object(value, path)
+    return BackgroundWork(
+        settled=required(payload, "settled", decode_bool, path),
+        busy=required(payload, "busy", decode_bool, path),
+        jobs=required(payload, "jobs", decode_int, path),
+        child_agents=required(payload, "childAgents", decode_int, path),
+        eval_handles=required(payload, "evalHandles", decode_int, path),
+        services=required(payload, "services", decode_int, path),
+        leftover_processes=required(payload, "leftoverProcesses", decode_int, path),
+    )
+
+
 def parse_session_credits(value: object, path: str = "SessionCredits") -> SessionCredits:
     payload = expect_object(value, path)
     return SessionCredits(
@@ -3806,6 +3837,11 @@ class WireClient:
         params: dict[str, object] = {}
         return parse_session_state(self._command("get_state", params), "get_state")
 
+    def get_background_work(self) -> BackgroundWork:
+        """Read-only report of work the session still holds that stopping its process would lose. Counts include what would not wake the run: jobs with suppressed delivery, work after an interrupt, and children blocked on this session. `busy` is true when `settled` is false or any count is above zero."""
+        params: dict[str, object] = {}
+        return parse_background_work(self._command("get_background_work", params), "get_background_work")
+
     def set_fast_mode(self, enabled: bool) -> FastModeResult:
         """Enable or disable fast mode for the session."""
         params: dict[str, object] = {}
@@ -4509,6 +4545,7 @@ __all__ = [
     "AutoRetryStartEvent",
     "AvailableCommandsUpdateEvent",
     "AvailableSlashCommand",
+    "BackgroundWork",
     "BashExecutionMessage",
     "BashResult",
     "BranchMessage",
@@ -4726,6 +4763,7 @@ __all__ = [
     "parse_auto_retry_start_event",
     "parse_available_commands_update_event",
     "parse_available_slash_command",
+    "parse_background_work",
     "parse_bash_execution_message",
     "parse_bash_result",
     "parse_branch_message",

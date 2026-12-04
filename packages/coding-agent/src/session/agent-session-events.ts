@@ -134,5 +134,27 @@ export interface WakeSources {
 	readonly queued: boolean;
 }
 
+/**
+ * Work a session still holds that stopping its process would lose; see
+ * {@link AgentSession.backgroundWork}. Every count includes what would not wake the run
+ * (suppressed deliveries, interrupted runs, children blocked on the session).
+ */
+export interface BackgroundWork {
+	/** The session is quiescent, as `get_state.isSettled` reports it. */
+	readonly settled: boolean;
+	/** Not settled, or any count below is non-zero. */
+	readonly busy: boolean;
+	/** Running or pending-delivery background jobs the session owns (eval `agent()` handles included). */
+	readonly jobs: number;
+	/** Running subagents the session spawned. */
+	readonly childAgents: number;
+	/** Running eval completion handles, judgment batches and open workpools. */
+	readonly evalHandles: number;
+	/** Live `launch` services the session owns. */
+	readonly services: number;
+	/** Leftover `&`/`nohup` bash roots. */
+	readonly leftoverProcesses: number;
+}
+
 /** Listener function for agent session events. */
 export type AgentSessionEventListener = (event: AgentSessionEvent) => void;

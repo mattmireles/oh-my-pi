@@ -135,6 +135,15 @@ export function getCompletionHandle(id: string): CompletionHandleEntry | undefin
 	return completionHandles.get(id);
 }
 
+/** Completion handles owned by `ownerId` whose request has not settled. */
+export function countRunningCompletionHandles(ownerId: string): number {
+	let running = 0;
+	for (const entry of completionHandles.values()) {
+		if (entry.ownerId === ownerId && !entry.settled) running++;
+	}
+	return running;
+}
+
 /** Cancel and remove every completion handle owned by an agent session. */
 export function releaseCompletionHandles(ownerId: string): void {
 	for (const [id, entry] of completionHandles) {

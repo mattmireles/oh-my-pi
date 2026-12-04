@@ -671,6 +671,15 @@ export class WorkPoolRegistry {
 		return this.#pools.get(this.#key(ownerId, name));
 	}
 
+	/** Pools owned by `ownerId` still accepting work: they may hold queued or running items. */
+	countOpen(ownerId: string): number {
+		let open = 0;
+		for (const pool of this.#pools.values()) {
+			if (pool.ownerId === ownerId && !pool.closed) open++;
+		}
+		return open;
+	}
+
 	/** Close and forget every pool owned by an ending session. */
 	releaseOwner(ownerId: string): void {
 		for (const [key, pool] of this.#pools) {
