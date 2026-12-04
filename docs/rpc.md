@@ -270,6 +270,8 @@ correlate it via `id`. Ordering across concurrent commands is not guaranteed
 
 `set_label` sets an entry's label, or clears it when `label` is omitted; it fails for an unknown `entryId`.
 
+`get_branch_messages` returns `{ messages: [{ entryId, text, sessionMessageId }] }`: every user request in the session that has text, a user-invoked `/skill:` prompt included (its `text` is the draft, `/skill:name args`). `sessionMessageId` is the identity the request's streamed and restored messages carry, so a host maps a shown prompt to its `entryId` without comparing text.
+
 ### Messages
 
 - `{ id?, type: "get_messages" }`

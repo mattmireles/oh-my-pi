@@ -304,7 +304,11 @@ export const stateDefs = {
 		},
 		"User-authored queued input withdrawn before the abort, oldest first.",
 	),
-	BranchMessage: { entryId: "string", text: "string" },
+	BranchMessage: {
+		entryId: "string",
+		text: "string",
+		sessionMessageId: doc("string", "The request's durable identity, as on its streamed and restored messages."),
+	},
 	FileChange: {
 		path: "string",
 		status: "'created' | 'modified' | 'deleted'",

@@ -707,6 +707,8 @@ export interface AbortAndRestoreQueueResult {
 export interface BranchMessage {
 	entryId: string;
 	text: string;
+	/** The request's durable identity, as on its streamed and restored messages. */
+	sessionMessageId: string;
 }
 
 export interface FileChange {

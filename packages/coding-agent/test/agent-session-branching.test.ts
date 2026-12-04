@@ -18,6 +18,7 @@ import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { sessionMessageIdentity } from "@oh-my-pi/pi-coding-agent/session/message-identity";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { createTools, type ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
@@ -282,6 +283,40 @@ describe("AgentSession historical image prompts", () => {
 
 			expect(result).toMatchObject({ editorText: "aborted prompt", cancelled: false });
 			expect(ctx.sessionManager.getLeafId()).toBe(parentId);
+		} finally {
+			await ctx.cleanup();
+		}
+	});
+});
+
+describe("AgentSession branch targets", () => {
+	it("lists typed and user-invoked skill prompts with their durable identities", async () => {
+		const ctx = await createTestSession({ inMemory: true });
+		try {
+			const typed = ctx.sessionManager.appendMessage({ role: "user", content: "fix it", timestamp: Date.now() });
+			ctx.sessionManager.appendMessage(assistantMsg("Fixed."));
+			const skill = ctx.sessionManager.appendCustomMessageEntry(
+				"skill-prompt",
+				"Expanded SKILL.md body",
+				true,
+				{ name: "review", args: "the diff" },
+				"user",
+				Date.now(),
+				undefined,
+				"skill-durable-id",
+			);
+
+			const rows = ctx.session.getUserMessagesForBranching();
+			expect(rows).toEqual([
+				{ entryId: typed, text: "fix it", sessionMessageId: typed },
+				{ entryId: skill, text: "/skill:review the diff", sessionMessageId: "skill-durable-id" },
+			]);
+			// Each row's identity is the one the restored transcript gives its message, which a host's bubble holds.
+			const restored = ctx.sessionManager
+				.buildSessionContext({ transcript: true })
+				.messages.map(message => sessionMessageIdentity(message));
+			for (const row of rows) expect(restored).toContain(row.sessionMessageId);
+			expect((await ctx.session.branch(skill)).selectedText).toBe("/skill:review the diff");
 		} finally {
 			await ctx.cleanup();
 		}

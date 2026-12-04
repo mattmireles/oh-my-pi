@@ -885,6 +885,8 @@ class AbortAndRestoreQueueResult:
 class BranchMessage:
     entry_id: str
     text: str
+    session_message_id: str
+    """The request's durable identity, as on its streamed and restored messages."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2470,6 +2472,7 @@ def parse_branch_message(value: object, path: str = "BranchMessage") -> BranchMe
     return BranchMessage(
         entry_id=required(payload, "entryId", decode_str, path),
         text=required(payload, "text", decode_str, path),
+        session_message_id=required(payload, "sessionMessageId", decode_str, path),
     )
 
 
@@ -4160,7 +4163,7 @@ class WireClient:
         self._command("set_label", params)
 
     def get_branch_messages(self) -> tuple[BranchMessage, ...]:
-        """List user messages that can be branched from."""
+        """List user requests that can be branched from: typed prompts and user-invoked `/skill:` prompts."""
         params: dict[str, object] = {}
         return required(expect_object(self._command("get_branch_messages", params), "get_branch_messages"), "messages", array(parse_branch_message), "get_branch_messages")
 

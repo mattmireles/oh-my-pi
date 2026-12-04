@@ -1325,9 +1325,10 @@ export class RpcClient {
 	/**
 	 * Get messages available for branching.
 	 */
-	async getBranchMessages(): Promise<Array<{ entryId: string; text: string }>> {
+	async getBranchMessages(): Promise<Array<{ entryId: string; text: string; sessionMessageId: string }>> {
 		const response = await this.#send({ type: "get_branch_messages" });
-		return this.#getData<{ messages: Array<{ entryId: string; text: string }> }>(response).messages;
+		return this.#getData<{ messages: Array<{ entryId: string; text: string; sessionMessageId: string }> }>(response)
+			.messages;
 	}
 
 	/**

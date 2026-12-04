@@ -376,7 +376,7 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	},
 	{
 		name: "get_branch_messages",
-		doc: "List user messages that can be branched from.",
+		doc: "List user requests that can be branched from: typed prompts and user-invoked `/skill:` prompts.",
 		result: { messages: "BranchMessage[]" },
 		unwrap: "messages",
 	},

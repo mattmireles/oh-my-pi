@@ -3503,6 +3503,9 @@ pub struct BranchMessage {
 	#[serde(rename = "entryId")]
 	pub entry_id: String,
 	pub text: String,
+	/// The request's durable identity, as on its streamed and restored messages.
+	#[serde(rename = "sessionMessageId")]
+	pub session_message_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7797,7 +7800,7 @@ impl Command for SetLabelCommand {
 	}
 }
 
-/// List user messages that can be branched from.
+/// List user requests that can be branched from: typed prompts and user-invoked `/skill:` prompts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GetBranchMessagesCommand {}
 

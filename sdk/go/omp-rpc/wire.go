@@ -3128,6 +3128,8 @@ func (v *AbortAndRestoreQueueResult) decodeFrom(raw map[string]json.RawMessage) 
 type BranchMessage struct {
 	EntryID string `json:"entryId"`
 	Text    string `json:"text"`
+	// The request's durable identity, as on its streamed and restored messages.
+	SessionMessageID string `json:"sessionMessageId"`
 }
 
 func (v *BranchMessage) UnmarshalJSON(data []byte) error {
@@ -3139,6 +3141,7 @@ func (v *BranchMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	d := fieldDecoder{raw: raw, owner: "BranchMessage"}
 	d.required("entryId", &out.EntryID)
 	d.required("text", &out.Text)
+	d.required("sessionMessageId", &out.SessionMessageID)
 	if d.err != nil {
 		return d.err
 	}
@@ -9144,7 +9147,7 @@ func (c Commands) SetLabel(ctx context.Context, p SetLabelCommand) error {
 	return c.call(ctx, "set_label", p, 0, nil)
 }
 
-// GetBranchMessages sends "get_branch_messages": List user messages that can be branched from.
+// GetBranchMessages sends "get_branch_messages": List user requests that can be branched from: typed prompts and user-invoked `/skill:` prompts.
 func (c Commands) GetBranchMessages(ctx context.Context) ([]BranchMessage, error) {
 	var out GetBranchMessagesResult
 	err := c.call(ctx, "get_branch_messages", nil, 0, &out)

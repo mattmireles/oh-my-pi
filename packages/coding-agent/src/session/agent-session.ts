@@ -16112,11 +16112,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/**
-	 * Get all user messages from session for branch selector.
+	 * Get the session's user requests with text (typed prompts and user-invoked skills) for the branch
+	 * selector. `sessionMessageId` is the request's durable identity, the one its streamed and restored
+	 * messages carry, so a host finds the entry by identity.
 	 */
-	getUserMessagesForBranching(): Array<{ entryId: string; text: string }> {
+	getUserMessagesForBranching(): Array<{ entryId: string; text: string; sessionMessageId: string }> {
 		const entries = this.sessionManager.getEntries();
-		const result: Array<{ entryId: string; text: string }> = [];
+		const result: Array<{ entryId: string; text: string; sessionMessageId: string }> = [];
 
 		for (const entry of entries) {
 			if (!isTranscriptEntry(entry) || !isUserRequestEntry(entry)) continue;
@@ -16124,7 +16126,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// by its draft (`/skill:name args`) or Edit and Rewind cannot find the prompt.
 			const text = userTurnDraft(entry);
 			if (text) {
-				result.push({ entryId: entry.id, text });
+				// The same identity restored and streamed messages carry (`session-context.ts`).
+				result.push({ entryId: entry.id, text, sessionMessageId: entry.sessionMessageId ?? entry.id });
 			}
 		}
 
