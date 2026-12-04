@@ -103,6 +103,7 @@ import {
 	isHarmonyDialectModel,
 } from "../utils/harmony-leak";
 import type { CapturedHttpErrorResponse } from "../utils/http-inspector";
+import { internInputTransformation } from "../utils/intern-input-transformations";
 import { getOpenRouterHeaders } from "../utils/openrouter-headers";
 import { isForcedToolChoice } from "../utils/tool-choice";
 import {
@@ -3483,7 +3484,7 @@ export function recordResponsesInputTransformations(output: AssistantMessage, va
 	const transformations: ProviderInputTransformation[] = [];
 	for (const entry of value) {
 		if (!isRecord(entry) || typeof entry.type !== "string") continue;
-		transformations.push({ ...entry, type: entry.type });
+		transformations.push(internInputTransformation({ ...entry, type: entry.type }));
 	}
 	if (transformations.length === 0) return;
 	output.inputTransformations = transformations;

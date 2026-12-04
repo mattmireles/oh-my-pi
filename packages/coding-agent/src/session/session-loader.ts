@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import { internInputTransformations } from "@oh-my-pi/pi-ai/utils/intern-input-transformations";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
@@ -162,6 +163,19 @@ function applyTitleSlot(entry: FileEntry | undefined, slot: SessionTitleUpdate |
 	}
 }
 
+/**
+ * An assistant message's provider-reported `inputTransformations` repeat the same records on every later
+ * message; keep one object per distinct record (see `internInputTransformations`). Memory only: the entry
+ * serializes to the same JSON.
+ */
+function shareInputTransformations(entry: FileEntry): void {
+	if (entry.type !== "message") return;
+	const message = entry.message as { role?: string; inputTransformations?: unknown };
+	if (message.role === "assistant" && Array.isArray(message.inputTransformations)) {
+		internInputTransformations(message.inputTransformations);
+	}
+}
+
 /** Parse session JSONL while stripping and folding the optional fixed title slot. */
 export function parseSessionContent(content: string): SessionLoadResult {
 	const { body, slot } = splitTitleSlot(content);
@@ -172,6 +186,7 @@ export function parseSessionContent(content: string): SessionLoadResult {
 		},
 	}) as FileEntry[];
 	applyTitleSlot(entries[0], slot);
+	for (const entry of entries) shareInputTransformations(entry);
 	return {
 		entries,
 		titleSlot: slot,
@@ -441,6 +456,7 @@ export async function loadEntriesFromFileStream(
 	const titleSlot = await visitEntriesFromFileStream(
 		filePath,
 		entry => {
+			shareInputTransformations(entry);
 			entries.push(entry);
 		},
 		{

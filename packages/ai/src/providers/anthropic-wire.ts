@@ -13,6 +13,7 @@
  */
 import type { ProviderInputTransformation, TokenTaskBudget } from "../types";
 import { isRecord } from "../utils";
+import { internInputTransformation } from "../utils/intern-input-transformations";
 
 // ─── Cache control ──────────────────────────────────────────────────────────
 
@@ -435,7 +436,7 @@ export function parseAnthropicInputTransformations(value: unknown): ProviderInpu
 	const transformations: ProviderInputTransformation[] = [];
 	for (const entry of value) {
 		if (!isRecord(entry) || typeof entry.type !== "string") continue;
-		transformations.push({ ...entry, type: entry.type });
+		transformations.push(internInputTransformation({ ...entry, type: entry.type }));
 	}
 	return transformations;
 }
