@@ -3,8 +3,8 @@
  * tests read the same lists. Nothing here imports the engine: the factory and the router both load it.
  */
 
-/** Wire version of the shard envelope and its own commands (`shard_ready.shardProtocol`). 2: fair output, refusals, `generation`. 3: draining (`shard_draining` frame and open code, `shard_retired`), closed-while-opening answers for held frames. */
-export const SHARD_PROTOCOL = 3;
+/** Wire version of the shard envelope and its own commands (`shard_ready.shardProtocol`). 2: fair output, refusals, `generation`. 3: draining (`shard_draining` frame and open code, `shard_retired`), closed-while-opening answers for held frames. 4: lsp, browser and debug are on in a shard (`disabledFeatures` is now `["stt.enabled"]`); `shard_status` cwd follows `/move`/`/wt`. */
+export const SHARD_PROTOCOL = 4;
 
 /**
  * Session commands the shard answers itself with `code: "unsupported_in_shard"` instead of running them:

@@ -109,7 +109,7 @@ describe("rpc-shard: two sessions in one engine", () => {
 		client = new ShardClient(home, { extraArgs: ["-e", EXTENSION] });
 		const ready = await client.ready();
 		expect(ready.maxSessions).toBe(8);
-		expect(ready.shardProtocol).toBe(3);
+		expect(ready.shardProtocol).toBe(4);
 		expect(ready.generation).toBeNull();
 		expect(ready.refusedCommands).toEqual(expect.arrayContaining(["login", "logout", "live_start", "dictation_start"]));
 		expect(ready.disabledFeatures).toEqual(["stt.enabled"]);
