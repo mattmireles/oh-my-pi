@@ -106,6 +106,7 @@ import {
 	isAmbientKeyLockEnv,
 	isBunTestRuntime,
 	isInteractiveHost,
+	isShardProcess,
 	isRecord,
 	Laps,
 	logger,
