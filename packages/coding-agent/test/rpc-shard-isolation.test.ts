@@ -359,6 +359,16 @@ describe("rpc-shard: two sessions in one engine", () => {
 		expect((await state(client, "b")).model.id).toBe("mock-2");
 	});
 
+	test("get_branch_messages lists each session's own requests only", async () => {
+		await Promise.all([client.prompt("a", "SAY branch-alpha-request"), client.prompt("b", "SAY branch-bravo-request")]);
+		const listA = JSON.stringify(dataOf<{ messages: unknown[] }>(await client.command("a", { type: "get_branch_messages" })).messages);
+		const listB = JSON.stringify(dataOf<{ messages: unknown[] }>(await client.command("b", { type: "get_branch_messages" })).messages);
+		expect(listA).toContain("branch-alpha-request");
+		expect(listA).not.toContain("branch-bravo-request");
+		expect(listB).toContain("branch-bravo-request");
+		expect(listB).not.toContain("branch-alpha-request");
+	});
+
 	test("a tool that throws, calls process.exit or raises an uncaught exception costs only its own session", async () => {
 		const thrown = toolResults(await client.prompt("a", "CALL shard_throw {}"));
 		expect(thrown.find(result => result.toolName === "shard_throw")?.isError).toBe(true);
