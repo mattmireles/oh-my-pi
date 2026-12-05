@@ -100,6 +100,8 @@ import { formatSessionContinuationNotice } from "./modes/persistence-failure";
 import type { PrintModeOptions } from "./modes/print-mode";
 import type { RpcModeOptions } from "./modes/rpc/rpc-mode";
 import type { ShardSessionFactory } from "./modes/rpc/rpc-shard";
+import { SHARD_DISABLED_FEATURES } from "./modes/rpc/rpc-shard-policy";
+import { cfgSecretsEnabled } from "./secrets/settings";
 import { claimRpcInput } from "./modes/rpc/rpc-input";
 import type { NoticeEvent } from "./modes/rpc/wire/rpc-wire.generated";
 import { CURRENT_SETUP_VERSION } from "./config/setup-version";
@@ -200,12 +202,21 @@ import {
 	cfgOmitThinking,
 	cfgPrewalkEnabled,
 	cfgPrewalkInto,
+	cfgProvidersMaxInFlightRequests,
+	cfgProvidersMuseCodeStoreResponses,
+	cfgProvidersOpenaiCodexDaybreak,
 	cfgSessionMaxCost,
 	cfgSessionWarnCost,
 	cfgSessionWorktreeScope,
 } from "./session/settings";
 import { cfgDisabledProviders, cfgEnabledModels, cfgModelProviderOrder, cfgModelRoles } from "./config/model-settings";
-import { cfgTaskAgentIdleTtlMs, cfgTaskMaxRecursionDepth } from "./task/settings";
+import {
+	cfgTaskAgentIdleTtlMs,
+	cfgTaskMaxRecursionDepth,
+	cfgTaskShowResolvedModelBadge,
+	cfgWorktreeBase,
+} from "./task/settings";
+import { cfgOperatorUnpausedProviders } from "./config/model-settings";
 import { canSpawnAtDepth } from "./task/types";
 import { cfgSkillsIncludeSkills } from "./extensibility/settings";
 import { cfgWorkspaceAdditionalDirectories } from "./session/context-settings";
@@ -768,6 +779,29 @@ export interface ShardSessionFactoryOptions {
 }
 
 /**
+ * Settings whose value drives process-wide state through a module-level effect (`config/registry.ts`
+ * `effect(`): the engine cannot hold a different value per session, so a shard serves every session the
+ * shard's own. A session whose effective value differs (a project config, a host overlay) is refused at
+ * open with the setting named, instead of silently getting the shard's value or changing its siblings'.
+ */
+const SHARD_EFFECT_SETTINGS: readonly { id: string; read: (settings: Settings) => unknown }[] = [
+	{ id: "secrets.enabled", read: settings => cfgSecretsEnabled.get(settings) },
+	{ id: "providers.maxInFlightRequests", read: settings => cfgProvidersMaxInFlightRequests.get(settings) },
+	{ id: "providers.museCode.storeResponses", read: settings => cfgProvidersMuseCodeStoreResponses.get(settings) },
+	{ id: "providers.openaiCodex.daybreak", read: settings => cfgProvidersOpenaiCodexDaybreak.get(settings) },
+	{ id: "worktree.base", read: settings => cfgWorktreeBase.get(settings) },
+	{ id: "auth.unpausedProviders", read: settings => cfgOperatorUnpausedProviders.get(settings) },
+	{ id: "task.showResolvedModelBadge", read: settings => cfgTaskShowResolvedModelBadge.get(settings) },
+];
+
+/** Names the settings in `session` that differ from the shard's own among {@link SHARD_EFFECT_SETTINGS}. */
+export function shardEffectSettingsDiffering(shard: Settings, session: Settings): string[] {
+	return SHARD_EFFECT_SETTINGS.filter(
+		({ read }) => JSON.stringify(read(shard)) !== JSON.stringify(read(session)),
+	).map(({ id }) => id);
+}
+
+/**
  * Build the per-`shard_open` session factory of `--mode rpc-shard`: the session `rpc-ui` would start for
  * the same flags, but scoped to the client's cwd, settings and model with no process-wide state shared
  * with its siblings (`shardSession`), on the session model {@link createAcpSessionFactory} established.
@@ -785,7 +819,14 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 			...spec.settings,
 			...(spec.approvalMode ? { "tools.approvalMode": spec.approvalMode } : {}),
 			"task.workerThreads": 0,
+			...SHARD_DISABLED_FEATURES,
 		});
+		const differing = shardEffectSettingsDiffering(args.settings, nextSettings);
+		if (differing.length > 0) {
+			throw new Error(
+				`These settings are process-wide in a shard and differ from the shard's: ${differing.join(", ")}. Start a new generation for this configuration.`,
+			);
+		}
 		return withShardSettings(nextSettings, async () => {
 			const hydrateStartupModelCaches = args.modelRegistry.createStartupModelCacheHydrator();
 			const nextOptions: CreateAgentSessionOptions = { ...args.baseOptions, hydrateStartupModelCaches };

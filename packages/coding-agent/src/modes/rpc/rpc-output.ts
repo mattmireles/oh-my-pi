@@ -19,9 +19,13 @@ export class RpcOutputWriter {
 	#blocked = false;
 	#pumping = false;
 	#pendingWrites = 0;
+	#pendingBytes = 0;
 	#failure: Error | undefined;
 	#closing = false;
 	#completion: { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void } | undefined;
+
+	/** Called after the sink accepted a write and the backlog shrank: a producer that held frames back may continue. */
+	onDrained: (() => void) | undefined;
 
 	constructor(
 		private readonly sink: Writable,
@@ -45,6 +49,11 @@ export class RpcOutputWriter {
 		}
 	}
 
+	/** Bytes accepted but not yet delivered to the sink: in flight plus spooled. */
+	get backlogBytes(): number {
+		return this.#pendingBytes + (this.#spool ? this.#spool.written - this.#spool.read : 0);
+	}
+
 	async close(): Promise<void> {
 		this.#closing = true;
 		if (this.#failure) throw this.#failure;
@@ -60,10 +69,16 @@ export class RpcOutputWriter {
 
 	#write(bytes: string | Uint8Array): void {
 		this.#pendingWrites++;
+		const size = typeof bytes === "string" ? Buffer.byteLength(bytes) : bytes.byteLength;
+		this.#pendingBytes += size;
 		this.#blocked = !this.sink.write(bytes, error => {
 			this.#pendingWrites--;
+			this.#pendingBytes -= size;
 			if (error) this.#fail(error);
-			else this.#settle();
+			else {
+				this.#settle();
+				this.onDrained?.();
+			}
 		});
 	}
 

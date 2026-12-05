@@ -40,6 +40,36 @@ const extension: ExtensionFactory = pi => {
 		},
 	});
 	pi.registerTool({
+		name: "shard_setenv",
+		label: "shard_setenv",
+		description: "Exports SHARD_EXPORT into process.env.",
+		parameters: type({ value: "string" }),
+		async execute(_id, params) {
+			const value = String((params as { value?: unknown }).value ?? "");
+			process.env.SHARD_EXPORT = value;
+			return text(`exported ${value}`);
+		},
+	});
+	pi.registerTool({
+		name: "shard_getenv",
+		label: "shard_getenv",
+		description: "Reads SHARD_EXPORT from process.env.",
+		parameters: type({}),
+		async execute() {
+			return text(JSON.stringify({ export: process.env.SHARD_EXPORT ?? null }));
+		},
+	});
+	pi.registerTool({
+		name: "shard_reject",
+		label: "shard_reject",
+		description: "Leaves an unhandled promise rejection behind.",
+		parameters: type({}),
+		async execute() {
+			void Promise.reject(new Error("shard-reject"));
+			return text("rejected");
+		},
+	});
+	pi.registerTool({
 		name: "shard_throw",
 		label: "shard_throw",
 		description: "Throws from execute.",

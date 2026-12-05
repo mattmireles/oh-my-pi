@@ -227,6 +227,8 @@ export class ShardClient {
 	#waiters: { match: (frame: Frame) => boolean; resolve: (frame: Frame) => void; reject: (error: Error) => void }[] = [];
 	#nextId = 0;
 	#exited: Promise<number>;
+	#gate: Promise<void> = Promise.resolve();
+	#openGate: (() => void) | undefined;
 
 	constructor(
 		home: ShardHome,
@@ -249,6 +251,20 @@ export class ShardClient {
 		void this.#readStdout();
 		void this.#readStderr();
 		this.#exited = this.proc.exited;
+	}
+
+	/** Stops reading the engine's stdout (its pipe fills and the engine sees backpressure) until {@link resumeReading}. */
+	pauseReading(): void {
+		if (this.#openGate) return;
+		const { promise, resolve } = Promise.withResolvers<void>();
+		this.#gate = promise;
+		this.#openGate = resolve;
+	}
+
+	resumeReading(): void {
+		this.#openGate?.();
+		this.#openGate = undefined;
+		this.#gate = Promise.resolve();
 	}
 
 	get pid(): number {
@@ -274,6 +290,7 @@ export class ShardClient {
 		const decoder = new TextDecoder();
 		let buffer = "";
 		for await (const chunk of this.proc.stdout) {
+			await this.#gate;
 			buffer += decoder.decode(chunk, { stream: true });
 			let index = buffer.indexOf("\n");
 			while (index >= 0) {

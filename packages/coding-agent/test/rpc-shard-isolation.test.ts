@@ -65,7 +65,9 @@ interface SessionState {
 	sessionFile: string;
 	autoCompactionEnabled: boolean;
 	ambientKeysBlocked: boolean;
+	isSettled: boolean;
 	systemPrompt: string[];
+	dumpTools: { name: string }[];
 }
 
 async function state(client: ShardClient, session: string): Promise<SessionState> {
@@ -107,7 +109,10 @@ describe("rpc-shard: two sessions in one engine", () => {
 		client = new ShardClient(home, { extraArgs: ["-e", EXTENSION] });
 		const ready = await client.ready();
 		expect(ready.maxSessions).toBe(8);
-		expect(ready.shardProtocolVersion).toBe(1);
+		expect(ready.shardProtocol).toBe(2);
+		expect(ready.generation).toBeNull();
+		expect(ready.refusedCommands).toEqual(expect.arrayContaining(["login", "logout", "live_start", "dictation_start"]));
+		expect(ready.disabledFeatures).toEqual(["browser.enabled", "debug.enabled", "lsp.enabled", "stt.enabled"]);
 		const opened = await Promise.all([
 			client.open("a", {
 				cwd: cwdA,
@@ -215,9 +220,9 @@ describe("rpc-shard: two sessions in one engine", () => {
 		const probeB = JSON.parse(toolResults(framesB).find(result => result.toolName === "shard_probe")!.text);
 		expect(fs.realpathSync(probeA.cwd)).toBe(fs.realpathSync(cwdA));
 		expect(fs.realpathSync(probeB.cwd)).toBe(fs.realpathSync(cwdB));
-		// The shard's own process environment holds neither session's variables.
-		expect(probeA.probe).toBeNull();
-		expect(probeB.probe).toBeNull();
+		// `process.env` inside a session is that session's view: its own variable, never a sibling's.
+		expect(probeA.probe).toBe("probe-a");
+		expect(probeB.probe).toBe("probe-b");
 	});
 
 	test("JS eval state set in A is not visible in B", async () => {
@@ -283,6 +288,66 @@ describe("rpc-shard: two sessions in one engine", () => {
 			expect(result?.isError).toBe(false);
 			expect(result?.text).toContain("Spawned agent `Twin`");
 		}
+		// The spawned children finish and report back as turns of their own: let both sessions settle.
+		for (const session of ["a", "b"]) {
+			for (let attempt = 0; attempt < 300 && !(await state(client, session)).isSettled; attempt++) await Bun.sleep(100);
+			expect((await state(client, session)).isSettled).toBe(true);
+		}
+	});
+
+	test("process.env writes by a session's code stay in that session", async () => {
+		const set = toolResults(await client.prompt("a", 'CALL shard_setenv {"value":"exported-a"}'));
+		expect(set.find(result => result.toolName === "shard_setenv")?.isError).toBe(false);
+		const readA = JSON.parse(toolResults(await client.prompt("a", "CALL shard_getenv {}")).find(item => item.toolName === "shard_getenv")!.text);
+		const readB = JSON.parse(toolResults(await client.prompt("b", "CALL shard_getenv {}")).find(item => item.toolName === "shard_getenv")!.text);
+		expect(readA.export).toBe("exported-a");
+		expect(readB.export).toBeNull();
+		// The commands A starts inherit it; B's do not.
+		const bashA = await client.command("a", { type: "bash", command: 'echo "[$SHARD_EXPORT]"' });
+		const bashB = await client.command("b", { type: "bash", command: 'echo "[$SHARD_EXPORT]"' });
+		expect(dataOf<{ output: string }>(bashA).output.trim()).toBe("[exported-a]");
+		expect(dataOf<{ output: string }>(bashB).output.trim()).toBe("[]");
+	});
+
+	test("login, logout and voice are refused per session; browser, debug, lsp and stt are off", async () => {
+		for (const type of ["login", "logout", "live_start", "dictation_start"]) {
+			const refused = await client.command("a", { type, providerId: "x", credentialId: 1, captureId: "c" });
+			expect(refused.success).toBe(false);
+			expect(refused.code).toBe("unsupported_in_shard");
+			expect(String(refused.error)).toMatch(/shard/);
+		}
+		const names = (await state(client, "a")).dumpTools.map(tool => tool.name);
+		for (const off of ["browser", "debug", "lsp"]) expect(names).not.toContain(off);
+		// A model that asks for one gets an error result in its own session; nothing is shared.
+		const asked = toolResults(await client.prompt("a", "CALL browser {}"));
+		expect(asked.find(result => result.toolName === "browser")?.isError).toBe(true);
+		expect((await state(client, "b")).model.id).toBe("mock-2");
+	});
+
+	test("a setting that drives process-wide state differently from the shard's is refused at open", async () => {
+		const attempts = await Promise.all(
+			[true, false].map(value => client.request({ type: "shard_open", session: `fx${value}`, cwd: mkdir(home.root, `fx-${value}`), settings: { "secrets.enabled": value } })),
+		);
+		const refused = attempts.filter(response => response.success === false);
+		expect(refused).toHaveLength(1);
+		expect(refused[0].code).toBe("open_failed");
+		expect(String(refused[0].error)).toContain("secrets.enabled");
+		expect(String(refused[0].error)).toContain("process-wide in a shard");
+		const accepted = attempts.find(response => response.success === true);
+		expect(accepted).toBeDefined();
+		await client.request({ type: "shard_close", session: accepted?.session });
+	});
+
+	test("an unhandled rejection is contained: warned, counted, and no session ends", async () => {
+		const framesA = await client.prompt("a", "CALL shard_reject {}");
+		expect(toolResults(framesA).find(result => result.toolName === "shard_reject")?.text).toBe("rejected");
+		const warning = await client.waitFor(frame => frame.type === "shard_warning" && frame.code === "unhandled_rejection", 15_000, "shard_warning");
+		expect(String(warning.error)).toContain("shard-reject");
+		const status = dataOf<{ unhandledRejections: number; sessions: { session: string; state: string }[] }>(await client.request({ type: "shard_status" }));
+		expect(status.unhandledRejections).toBeGreaterThan(0);
+		expect(status.sessions.every(entry => entry.state === "open")).toBe(true);
+		expect((await state(client, "a")).model.id).toBe("mock-1");
+		expect((await state(client, "b")).model.id).toBe("mock-2");
 	});
 
 	test("a tool that throws, calls process.exit or raises an uncaught exception costs only its own session", async () => {
@@ -431,4 +496,92 @@ describe("rpc-shard: capacity and containment", () => {
 			await second.stop();
 		}
 	}, 180_000);
+});
+
+describe("rpc-shard: a flooding session cannot starve another", () => {
+	test("B's answer overtakes A's backlog while the client is not reading", async () => {
+		const model = startMockModel();
+		const home = createShardHome(model.url);
+		const client = new ShardClient(home);
+		try {
+			await client.ready();
+			expect((await client.open("a", { cwd: mkdir(home.root, "flood-a") })).success).toBe(true);
+			expect((await client.open("b", { cwd: mkdir(home.root, "flood-b") })).success).toBe(true);
+			client.pauseReading();
+			const flood = 400;
+			for (let index = 0; index < flood; index++) client.send({ type: "get_state", session: "a", id: `flood-${index}` });
+			// A real wait: the engine must produce A's frames and fill the pipe before B asks.
+			await Bun.sleep(2000);
+			client.send({ type: "get_state", session: "b", id: "b-probe" });
+			await Bun.sleep(500);
+			client.resumeReading();
+			const answer = await client.waitFor(frame => frame.session === "b" && frame.id === "b-probe", 60_000, "B's answer");
+			const aAnswersBefore = client.frames.slice(0, client.frames.indexOf(answer)).filter(frame => frame.session === "a" && frame.type === "response").length;
+			// FIFO would put B behind all 400; the fair queue lets it through after what the pipe already held.
+			expect(aAnswersBefore).toBeLessThan(80);
+			await client.waitFor(frame => frame.session === "a" && frame.id === `flood-${flood - 1}`, 60_000, "A's last answer");
+			const afterwards = await client.command("b", { type: "get_state" });
+			expect(afterwards.success).toBe(true);
+		} finally {
+			client.resumeReading();
+			await client.stop();
+			model.stop();
+			home.cleanup();
+		}
+	}, 180_000);
+});
+
+describe("rpc-shard: MCP servers are per session", () => {
+	test("two sessions with different MCP configs see only their own servers; closing one leaves the other's alive", async () => {
+		const model = startMockModel();
+		const home = createShardHome(model.url, "");
+		const client = new ShardClient(home);
+		const server = path.resolve(import.meta.dir, "fixtures", "mcp-stdio-server.ts");
+		const cwds = { a: mkdir(home.root, "mcp-a"), b: mkdir(home.root, "mcp-b") };
+		for (const [tag, name] of [["a", "alpha"], ["b", "bravo"]] as const) {
+			fs.writeFileSync(
+				path.join(cwds[tag], ".mcp.json"),
+				JSON.stringify({ mcpServers: { [name]: { command: process.execPath, args: ["--no-env-file", server, name] } } }),
+			);
+		}
+		const alive = (pid: number): boolean => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		try {
+			await client.ready();
+			// MCP tools mount as top-level tools (not eval namespaces) so the tool list shows them.
+			for (const tag of ["a", "b"] as const) {
+				const opened = await client.open(tag, { cwd: cwds[tag] });
+				expect(opened.success).toBe(true);
+			}
+			// The server each session's own MCP manager started for its own cwd's config (tool visibility could
+			// not be observed through the RPC surface of `rpc-ui` either, so the lifecycle is what this checks).
+			const waitForPid = async (cwd: string): Promise<number> => {
+				const file = path.join(cwd, "mcp.pid");
+				for (let attempt = 0; attempt < 60 && !fs.existsSync(file); attempt++) await Bun.sleep(250);
+				return Number(fs.readFileSync(file, "utf8"));
+			};
+			await Promise.all([waitForPid(cwds.a), waitForPid(cwds.b)]);
+			const pidA = Number(fs.readFileSync(path.join(cwds.a, "mcp.pid"), "utf8"));
+			const pidB = Number(fs.readFileSync(path.join(cwds.b, "mcp.pid"), "utf8"));
+			expect(pidA).not.toBe(pidB);
+			expect(alive(pidA) && alive(pidB)).toBe(true);
+			expect((await client.request({ type: "shard_close", session: "a" })).success).toBe(true);
+			expect(alive(pidB)).toBe(true);
+			// A's server goes away with its session (its last lease), once it has wound down.
+			const deadline = Date.now() + 15_000;
+			while (alive(pidA) && Date.now() < deadline) await Bun.sleep(100);
+			expect(alive(pidA)).toBe(false);
+			expect(alive(pidB)).toBe(true);
+		} finally {
+			await client.stop();
+			model.stop();
+			home.cleanup();
+		}
+	}, 120_000);
 });

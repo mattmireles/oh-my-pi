@@ -255,8 +255,11 @@ export interface ShardSessionScope {
 	readonly sessionId: string;
 	/** The session's working directory, absolute. */
 	readonly cwd: string;
-	/** Environment the session layers over the process's for the commands it runs. */
-	readonly env?: Readonly<Record<string, string>>;
+	/**
+	 * Environment the session layers over the process's for the commands it runs. Writes to `process.env`
+	 * made by this session's code land here (see the shard guards), never in the process.
+	 */
+	readonly env?: Record<string, string>;
 }
 
 const shardSessionScope = new AsyncLocalStorage<ShardSessionScope>();

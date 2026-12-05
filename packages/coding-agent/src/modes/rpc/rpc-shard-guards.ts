@@ -8,9 +8,13 @@
  * - `process.chdir` throws: the shard never changes its directory, sessions carry their own cwd.
  * - With `trapCwd`, `process.cwd()` called from the engine's own sources throws: in a shard it names the
  *   launch directory, which is no session's directory. Off in production; the engine's tests turn it on.
+ * - `process.env` (and `Bun.env`, the same object) is a view: a write made by a session's code is kept in
+ *   that session's environment (`ShardSessionScope.env`, which the commands and workers it starts inherit);
+ *   a read there sees it; code outside any session reads and writes the real environment. A deletion drops
+ *   the session's own value only (a child's inherited variable cannot be unset).
  * - `getProjectDir()` / `setProjectDir()` are guarded in pi-utils (`enterShardProcess`).
  */
-import { enterShardProcess, postmortem } from "@oh-my-pi/pi-utils";
+import { currentShardSession, enterShardProcess, postmortem } from "@oh-my-pi/pi-utils";
 
 /** Thrown by `process.exit` inside a shard. */
 export class ShardProcessExitError extends Error {
@@ -56,6 +60,8 @@ export function installShardGuards(options: ShardGuardOptions): void {
 		throw new Error(`process.chdir(${directory}) called inside a sharded engine: sessions carry their own cwd`);
 	}) as typeof process.chdir;
 
+	installSessionEnvironment();
+
 	if (options.trapCwd) {
 		const nativeCwd = process.cwd.bind(process);
 		process.cwd = (() => {
@@ -66,5 +72,55 @@ export function installShardGuards(options: ShardGuardOptions): void {
 			}
 			return nativeCwd();
 		}) as typeof process.cwd;
+	}
+}
+
+/** Replaces `process.env` and `Bun.env` with the per-session view described in the file header. */
+function installSessionEnvironment(): void {
+	const real = process.env;
+	const own = (scope: ReturnType<typeof currentShardSession>, key: PropertyKey): scope is NonNullable<typeof scope> =>
+		scope?.env !== undefined && typeof key === "string" && Object.hasOwn(scope.env, key);
+	const view = new Proxy(real, {
+		get(target, key, receiver) {
+			const scope = currentShardSession();
+			if (own(scope, key)) return scope.env?.[key as string];
+			return Reflect.get(target, key, receiver);
+		},
+		has(target, key) {
+			return own(currentShardSession(), key) || Reflect.has(target, key);
+		},
+		set(target, key, value) {
+			const scope = currentShardSession();
+			if (scope?.env && typeof key === "string") {
+				scope.env[key] = String(value);
+				return true;
+			}
+			return Reflect.set(target, key, value);
+		},
+		deleteProperty(target, key) {
+			const scope = currentShardSession();
+			if (scope?.env && typeof key === "string") {
+				delete scope.env[key];
+				return true;
+			}
+			return Reflect.deleteProperty(target, key);
+		},
+		ownKeys(target) {
+			const scope = currentShardSession();
+			return [...new Set([...Reflect.ownKeys(target), ...Object.keys(scope?.env ?? {})])];
+		},
+		getOwnPropertyDescriptor(target, key) {
+			const scope = currentShardSession();
+			if (own(scope, key)) {
+				return { value: scope.env?.[key as string], writable: true, enumerable: true, configurable: true };
+			}
+			return Reflect.getOwnPropertyDescriptor(target, key);
+		},
+	});
+	process.env = view;
+	try {
+		Object.defineProperty(Bun, "env", { value: view, configurable: true, writable: true });
+	} catch {
+		// Bun.env stays the real environment where it cannot be replaced; process.env is the common path.
 	}
 }

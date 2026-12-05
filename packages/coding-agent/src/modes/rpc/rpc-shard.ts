@@ -30,14 +30,13 @@ import type { ExtensionUIContext } from "../../extensibility/extensions/types";
 import type { EventBus } from "../../utils/event-bus";
 import type { MCPManager } from "../../mcp/manager";
 import { MAX_RPC_FRAME_BYTES } from "./rpc-frame";
+import { SHARD_DISABLED_FEATURES, SHARD_PROTOCOL, SHARD_REFUSED_COMMANDS } from "./rpc-shard-policy";
 import { claimRpcInput, readRpcInputFrames } from "./rpc-input";
 import { RpcOutputWriter } from "./rpc-output";
 import { type RpcModeOptions, serveRpcSession } from "./rpc-mode";
 
 /** Sessions one shard hosts at most. The owner accepted K = 8 (Plan 057). */
 export const SHARD_MAX_SESSIONS = 8;
-/** Wire version of the shard envelope and its own commands. */
-export const SHARD_PROTOCOL_VERSION = 1;
 /** Bytes the envelope adds to a physical line: `{"session":"` + id (≤ 64) + `",`, with headroom. */
 export const SHARD_ENVELOPE_RESERVE_BYTES = 128;
 /** A client-chosen session id: 1-64 of these characters. */
@@ -175,12 +174,115 @@ function sessionIdOf(frame: Record<string, unknown>): string | undefined {
 	return typeof frame.session === "string" ? frame.session : undefined;
 }
 
+/** What the shard writes through: the shared writer and its delivery backlog. */
+interface ShardWriter {
+	write(lines: Iterable<string>): void;
+	close(): Promise<void>;
+	readonly backlogBytes: number;
+	onDrained: (() => void) | undefined;
+}
+
+/** Bytes the shared writer may hold undelivered before the fair queue holds frames back. */
+const FAIR_HIGH_WATER_BYTES = 256 * 1024;
+/** Bytes one session may have queued behind a slow reader before it is ended (its siblings are unaffected). */
+export const SHARD_SESSION_QUEUE_LIMIT_BYTES = 128 * 1024 * 1024;
+
+/**
+ * Per-session output queues in front of the one shared writer. The writer takes whole logical frames
+ * from the queues round-robin, one frame per non-empty session per turn, and only while its own backlog
+ * is small, so a session that floods a slow or stopped reader fills its own queue, not the pipe in front of
+ * everyone else. Shard frames (responses to `shard_*` commands) are served first. Each session's frames
+ * keep their order.
+ */
+class FairOutput {
+	readonly #queues = new Map<string, { groups: string[][]; bytes: number }>();
+	readonly #order: string[] = [];
+	#cursor = 0;
+	#idle: PromiseWithResolvers<void> | undefined;
+
+	constructor(
+		private readonly writer: ShardWriter,
+		private readonly onOverflow: (session: string) => void,
+		private readonly isLive: (session: string) => boolean,
+	) {
+		writer.onDrained = () => this.#pump();
+	}
+
+	/** Queue one logical frame (its physical lines stay contiguous). `session` undefined is a shard frame. */
+	enqueue(session: string | undefined, lines: Iterable<string>): void {
+		const key = session ?? "";
+		const group = Array.from(lines);
+		let queue = this.#queues.get(key);
+		if (!queue) {
+			queue = { groups: [], bytes: 0 };
+			this.#queues.set(key, queue);
+			this.#order.push(key);
+		}
+		queue.groups.push(group);
+		for (const line of group) queue.bytes += line.length;
+		this.#pump();
+		if (session !== undefined && queue.bytes > SHARD_SESSION_QUEUE_LIMIT_BYTES) this.onOverflow(session);
+	}
+
+	/** Drop a finished session's queue (anything it still holds is not delivered). */
+	forget(session: string): void {
+		this.#queues.delete(session);
+		const index = this.#order.indexOf(session);
+		if (index >= 0) {
+			this.#order.splice(index, 1);
+			if (this.#cursor > index) this.#cursor--;
+		}
+	}
+
+	#pump(): void {
+		while (this.writer.backlogBytes < FAIR_HIGH_WATER_BYTES) {
+			const next = this.#next();
+			if (!next) break;
+			const group = next.groups.shift() as string[];
+			for (const line of group) next.bytes -= line.length;
+			this.writer.write(group);
+		}
+		// A finished session's queue goes once its last frame (`shard_session_ended`) was handed over.
+		for (const key of [...this.#order]) {
+			if (key !== "" && !this.isLive(key) && (this.#queues.get(key)?.groups.length ?? 0) === 0) this.forget(key);
+		}
+		if (this.#empty()) this.#idle?.resolve();
+	}
+
+	#next(): { groups: string[][]; bytes: number } | undefined {
+		const shard = this.#queues.get("");
+		if (shard && shard.groups.length > 0) return shard;
+		for (let tried = 0; tried < this.#order.length; tried++) {
+			const key = this.#order[this.#cursor % this.#order.length];
+			this.#cursor = (this.#cursor + 1) % Math.max(1, this.#order.length);
+			const queue = this.#queues.get(key);
+			if (queue && queue.groups.length > 0) return queue;
+		}
+		return undefined;
+	}
+
+	#empty(): boolean {
+		for (const queue of this.#queues.values()) if (queue.groups.length > 0) return false;
+		return true;
+	}
+
+	/** Resolves once every queued frame was handed to the writer. */
+	async flush(): Promise<void> {
+		this.#pump();
+		if (this.#empty()) return;
+		this.#idle = Promise.withResolvers<void>();
+		await this.#idle.promise;
+		this.#idle = undefined;
+	}
+}
+
 /** The shard host: routes enveloped frames to sessions and owns the single output channel. */
 export class RpcShardServer {
 	readonly #factory: ShardSessionFactory;
 	readonly #max: number;
 	readonly #sessions = new Map<string, ShardEntry>();
-	readonly #writer: Pick<RpcOutputWriter, "write" | "close">;
+	readonly #writer: ShardWriter;
+	readonly #output: FairOutput;
 	readonly #exit: (code: number) => never;
 	readonly #generation: Record<string, unknown> | undefined;
 	readonly #startedAt = Date.now();
@@ -189,9 +291,16 @@ export class RpcShardServer {
 	#shuttingDown = false;
 	#done = Promise.withResolvers<number>();
 	#unsubscribeUncaught: (() => void) | undefined;
+	#unsubscribeRejections: (() => void) | undefined;
+	#rejections = 0;
 
-	constructor(options: RpcShardOptions, writer: Pick<RpcOutputWriter, "write" | "close">, input: ReadableStream<Uint8Array>) {
+	constructor(options: RpcShardOptions, writer: ShardWriter, input: ReadableStream<Uint8Array>) {
 		this.#factory = options.factory;
+		this.#output = new FairOutput(
+			writer,
+			session => this.#overflow(session),
+			session => this.#sessions.has(session),
+		);
 		this.#max = options.maxSessions ?? SHARD_MAX_SESSIONS;
 		this.#writer = writer;
 		this.#input = input;
@@ -203,7 +312,7 @@ export class RpcShardServer {
 	/** Frames of the shard itself (no `session`), or one session's frame when `session` is given. */
 	#emit(frame: object, session?: string): void {
 		const line = `${JSON.stringify(frame)}\n`;
-		this.#writer.write(session === undefined ? [line] : envelope(session, [line]));
+		this.#output.enqueue(session, session === undefined ? [line] : envelope(session, [line]));
 	}
 
 	#respond(
@@ -226,15 +335,19 @@ export class RpcShardServer {
 	/** Serve until the input ends or `shard_shutdown`; resolves with the process exit code. */
 	async run(): Promise<number> {
 		this.#unsubscribeUncaught = postmortem.interceptUncaughtExceptions(error => this.#attributeFault(error));
+		this.#unsubscribeRejections = postmortem.interceptUnhandledRejections(reason => this.#containRejection(reason));
 		this.#emit({
 			type: "shard_ready",
-			shardProtocolVersion: SHARD_PROTOCOL_VERSION,
+			shardProtocol: SHARD_PROTOCOL,
+			shardProtocolVersion: SHARD_PROTOCOL,
 			maxSessions: this.#max,
 			maxFrameBytes: MAX_RPC_FRAME_BYTES,
 			envelopeReserveBytes: SHARD_ENVELOPE_RESERVE_BYTES,
 			pid: process.pid,
 			...(this.#engineVersion ? { engineVersion: this.#engineVersion } : {}),
-			...(this.#generation ? { generation: this.#generation } : {}),
+			generation: this.#generation ?? null,
+			refusedCommands: Object.keys(SHARD_REFUSED_COMMANDS),
+			disabledFeatures: Object.keys(SHARD_DISABLED_FEATURES),
 		});
 		void readRpcInputFrames(
 			this.#input,
@@ -308,6 +421,11 @@ export class RpcShardServer {
 			});
 			return;
 		}
+		const refusal = Object.hasOwn(SHARD_REFUSED_COMMANDS, type) ? SHARD_REFUSED_COMMANDS[type] : undefined;
+		if (refusal) {
+			this.#respond(type, id, sessionId, { success: false, error: refusal, code: "unsupported_in_shard" });
+			return;
+		}
 		delete frame.session;
 		withShardSession(entry.scope, () => entry.feed.push(frame));
 	}
@@ -340,6 +458,7 @@ export class RpcShardServer {
 			maxSessions: this.#max,
 			...(this.#generation ? { generation: this.#generation } : {}),
 			uptimeMs: Date.now() - this.#startedAt,
+			unhandledRejections: this.#rejections,
 			projectDirFallbacks: shardProjectDirFallbackCount(),
 			projectDirFallbackSites: shardProjectDirFallbackSites(),
 			sessions: [...this.#sessions.values()].map(entry => ({
@@ -432,7 +551,7 @@ export class RpcShardServer {
 		const entry: ShardEntry = {
 			id: sessionId,
 			state: "opening",
-			scope: { sessionId, cwd: spec.cwd, ...(spec.env ? { env: spec.env } : {}) },
+			scope: { sessionId, cwd: spec.cwd, env: { ...spec.env } },
 			spec,
 			feed: new SessionFeed(),
 			openedAt: Date.now(),
@@ -492,7 +611,7 @@ export class RpcShardServer {
 					write: lines => {
 						// Nothing a finished session emits late may follow its `shard_session_ended`.
 						if (entry.state === "ended") return;
-						this.#writer.write(envelope(entry.id, lines));
+						this.#output.enqueue(entry.id, envelope(entry.id, lines));
 					},
 				},
 				frames: entry.feed.frames,
@@ -538,6 +657,18 @@ export class RpcShardServer {
 	#release(entry: ShardEntry): void {
 		if (this.#sessions.get(entry.id) === entry) this.#sessions.delete(entry.id);
 		entry.markEnded();
+	}
+
+	/** A session's queue outgrew its limit behind a slow reader: end that session only. */
+	#overflow(session: string): void {
+		const entry = this.#sessions.get(session);
+		if (!entry || entry.state === "ended" || entry.fault) return;
+		entry.fault = new Error("Output backlog exceeded the per-session limit; the client is not reading");
+		logger.error("Shard session output backlog exceeded", { session });
+		void this.#stopEntry(entry).finally(() => {
+			this.#output.forget(session);
+			this.#sessionEnded(entry, 1, "fault", entry.fault);
+		});
 	}
 
 	/** Stops one session the way a signal stops a worker: dispose (aborts turns, tools, jobs), then end its input. */
@@ -599,6 +730,7 @@ export class RpcShardServer {
 		logger.debug("Shard shutting down", { reason });
 		await this.#stopAll();
 		try {
+			await this.#output.flush();
 			await this.#writer.close();
 		} catch (error) {
 			logger.warn("Shard output close failed", { error: String(error) });
@@ -609,7 +741,24 @@ export class RpcShardServer {
 	#finish(code: number): void {
 		this.#unsubscribeUncaught?.();
 		this.#unsubscribeUncaught = undefined;
+		this.#unsubscribeRejections?.();
+		this.#unsubscribeRejections = undefined;
 		this.#done.resolve(code);
+	}
+
+	/**
+	 * An unhandled rejection cannot be attributed to a session: Bun delivers it with no async context (probed
+	 * for rejections raised directly, after an await and after a timer), so the engine cannot know whose it
+	 * was. Ending the whole shard for it would cost up to eight chats for one stray promise, so it is
+	 * contained: logged, counted in `shard_status.unhandledRejections`, and reported to every open session as
+	 * a `notice` plus one `shard_warning`. A session that can be identified by an uncaught exception is still ended.
+	 */
+	#containRejection(reason: unknown): boolean {
+		this.#rejections++;
+		const message = reason instanceof Error ? reason.message : String(reason);
+		logger.error("Unhandled rejection contained by the shard", { error: message, count: this.#rejections });
+		this.#emit({ type: "shard_warning", code: "unhandled_rejection", error: message, count: this.#rejections });
+		return true;
 	}
 
 	/**
