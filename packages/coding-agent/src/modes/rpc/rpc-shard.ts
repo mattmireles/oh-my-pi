@@ -404,17 +404,17 @@ export class RpcShardServer {
 			fail(`Session ${sessionId} already exists`, "session_exists");
 			return;
 		}
+		const spec = this.#parseSpec(frame);
+		if (typeof spec === "string") {
+			fail(spec, "invalid_spec");
+			return;
+		}
 		// A session that is still closing keeps its slot until its teardown finished.
 		if (this.#sessions.size >= this.#max) {
 			fail(`The shard hosts ${this.#max} sessions already`, "shard_full", {
 				maxSessions: this.#max,
 				open: this.#sessions.size,
 			});
-			return;
-		}
-		const spec = this.#parseSpec(frame);
-		if (typeof spec === "string") {
-			fail(spec, "invalid_spec");
 			return;
 		}
 		const ended = Promise.withResolvers<void>();

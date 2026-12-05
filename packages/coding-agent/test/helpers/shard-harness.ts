@@ -50,8 +50,12 @@ export function startMockModel(): MockModel {
 			const body = (await request.json()) as { model: string; messages?: { role: string; content?: unknown }[] };
 			const messages = body.messages ?? [];
 			const last = messages[messages.length - 1];
-			const lastText = messageText(last);
+			// The engine prepends system reminders to the user's text: the script is what follows them.
+			const scripted =
+				last?.role === "tool" ? last : [...messages].reverse().find(message => message.role === "user");
+			const lastText = messageText(scripted).replace(/^(\s*<system-reminder>[\s\S]*?<\/system-reminder>\s*)+/, "");
 			requests.push(lastText.slice(0, 200));
+			if (process.env.SHARD_MOCK_DEBUG) console.error("MOCK", JSON.stringify(messages.map(message => ({ role: message.role, text: messageText(message).slice(0, 160) }))));
 			const id = `chatcmpl-${++counter}`;
 			const base = { id, object: "chat.completion.chunk", created: 1, model: body.model };
 			const encoder = new TextEncoder();
@@ -268,7 +272,10 @@ export class ShardClient {
 			() =>
 				reject(
 					new Error(
-						`Timed out waiting for ${label}; stderr tail: ${this.stderr.join("").slice(-2000)}; frames: ${JSON.stringify(this.frames.slice(-5)).slice(0, 1500)}`,
+						`Timed out waiting for ${label}; stderr tail: ${this.stderr.join("").slice(-1500)}; last frames: ${this.frames
+							.slice(-12)
+							.map(frame => `${String(frame.session ?? "-")}:${frame.type}${frame.command ? `(${String(frame.command)})` : ""}`)
+							.join(" ")}`,
 					),
 				),
 			timeoutMs,
