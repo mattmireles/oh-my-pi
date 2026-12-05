@@ -7393,7 +7393,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			await state?.dispose({ timeoutMs: consolidateTimeoutMs });
 		} finally {
 			// Consolidation may embed final memories, so drop the embedding-server connection only afterward.
-			await shutdownMnemopiEmbedClient();
+			// One embedding server serves every session of a shard: one session's end must not drop it.
+			if (!isShardProcess()) await shutdownMnemopiEmbedClient();
 		}
 	}
 
