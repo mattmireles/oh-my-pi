@@ -10,7 +10,7 @@ import type { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
 import type { ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { getModelPricingStatus, modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { ModelKind } from "@oh-my-pi/pi-catalog/types";
-import { ensureSqliteLockShim, errorMessage, isEnoent, isEnotdir } from "@oh-my-pi/pi-utils";
+import { ensureSqliteLockShim, errorMessage, isEnoent, isEnotdir, outsideShardSession } from "@oh-my-pi/pi-utils";
 import { bindAgentMesh } from "./irc/mesh";
 import {
 	APP_NAME,
@@ -72,7 +72,7 @@ import {
 import { ModelsConfigFile } from "./config/models-config";
 import { serviceTierSettingToTier } from "./config/service-tier";
 import { all, combine, type ProtocolHost } from "./config/registry";
-import { Settings, settings, withShardSettings } from "./config/settings";
+import { outsideShardSettings, Settings, settings, withShardSettings } from "./config/settings";
 import { initializeWithSettings } from "./discovery";
 import {
 	clearPluginRootsAndCaches,
@@ -776,6 +776,8 @@ export interface ShardSessionFactoryOptions {
 	parsedArgs: Pick<Args, "trustedExtensions" | "tools" | "invalidFlagValues" | "model" | "models" | "thinking">;
 	rawArgs: string[];
 	createSession: (options: CreateAgentSessionOptions) => Promise<CreateAgentSessionResult>;
+	/** Extension source paths the shard's first session loaded; later sessions must load the same set. */
+	shardExtensionSources: { value?: string[] };
 }
 
 /**
@@ -859,6 +861,18 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 			if (extensionsResult.errors.length > 0 && (args.parsedArgs.trustedExtensions?.length ?? 0) > 0) {
 				throw new Error(
 					`Trusted extension failed to load: ${extensionsResult.errors.map(item => item.error).join("; ")}`,
+				);
+			}
+			// The model registry is shared, so extension-registered providers are too: every session of a shard
+			// loads the same extension sources as the first one, or its open is refused (one source set per shard).
+			const sources = extensionsResult.extensions.map(extension => extension.path).sort();
+			args.shardExtensionSources.value ??= sources;
+			const expected = args.shardExtensionSources.value;
+			const unexpected = sources.filter(source => !expected.includes(source));
+			const missing = expected.filter(source => !sources.includes(source));
+			if (unexpected.length > 0 || missing.length > 0) {
+				throw new Error(
+					`This session's extension sources differ from the shard's (${[...unexpected.map(item => `+${item}`), ...missing.map(item => `-${item}`)].join(", ")}). Extension-registered providers are shared by the shard; start a new generation.`,
 				);
 			}
 			const reparsedArgs = applyExtensionFlags(
@@ -2879,7 +2893,9 @@ export async function runRootCommand(
 			// discovery arms; running these concurrently contends for the event loop and stretches
 			// every parallel arm by ~30ms. Interactive startup defers it further, behind the first
 			// frame (see `startDeferredStartupWork`), for the same reason.
-			if (!isInteractive) modelRegistry.refreshInBackground();
+			// Shared background work serves the whole process: started inside a shard session's scope it would be
+			// attributed to that chat, and a fault in it would end that chat.
+			if (!isInteractive) outsideShardSession(() => outsideShardSettings(() => modelRegistry.refreshInBackground()));
 			return result;
 		};
 
@@ -2890,9 +2906,10 @@ export async function runRootCommand(
 			const { runRpcShard } = await import("./modes/rpc/rpc-shard");
 			const { isolateProtocolStdout } = await import("./modes/acp/acp-mode");
 			installShardGuards({
-				strict: $env.PI_SHARD_STRICT === "1",
-				trapCwd: $env.PI_SHARD_STRICT === "1",
-				traceProjectDir: $env.PI_SHARD_TRACE_DIRS === "1",
+				// Test hooks, honoured only when running from sources: a shipped (compiled) engine ignores them.
+				strict: !isCompiledBinary() && $env.PI_SHARD_STRICT === "1",
+				trapCwd: !isCompiledBinary() && $env.PI_SHARD_STRICT === "1",
+				traceProjectDir: !isCompiledBinary() && $env.PI_SHARD_TRACE_DIRS === "1",
 			});
 			const createShardSession = createShardSessionFactory({
 				baseOptions: sessionOptions,
@@ -2902,7 +2919,9 @@ export async function runRootCommand(
 				parsedArgs,
 				rawArgs,
 				createSession,
+				shardExtensionSources: {},
 			});
+			// Marketplace auto-update is shard-wide work: it runs once here, outside any session's scope.
 			scheduleMarketplaceAutoUpdate(marketplaceAutoUpdateOptions);
 			// New sessions clone the shard's settings at open, so on-disk config edits reach the sessions
 			// opened after them (never one already open).

@@ -3298,7 +3298,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// Process provider registrations queued during extension loading.
 		// This must happen before the runner is created so that models registered by
 		// extensions are available for model selection on session resume / fallback.
-		if (!restrictToolNames) {
+		// A shard shares one registry among sessions: pruning or clearing "sources" there would remove what a
+		// sibling's extensions registered (the shard refuses opens whose extension sources differ instead).
+		if (!restrictToolNames && !options.shardSession) {
 			const activeExtensionSources = extensionsResult.extensions.map(extension => extension.path);
 			modelRegistry.syncExtensionSources(activeExtensionSources);
 			modelRegistry.clearSourceRegistrations(new Set(activeExtensionSources));
