@@ -447,7 +447,9 @@ export function directoryIsEnterableSync(dir: string): boolean {
  */
 export function getSafeProjectCwd(): string {
 	try {
-		const dir = getProjectDir();
+		// A spawn that merely needs somewhere to start runs in the session's cwd inside a shard (never the
+		// process-wide project directory, and never an error the caller would swallow).
+		const dir = shardProjectDirPolicy ? (shardSessionScope.getStore()?.cwd ?? shardLaunchProjectDir ?? os.homedir()) : getProjectDir();
 		if (directoryIsEnterableSync(dir)) return dir;
 	} catch {}
 	return os.homedir();

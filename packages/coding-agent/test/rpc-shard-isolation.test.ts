@@ -109,7 +109,7 @@ describe("rpc-shard: two sessions in one engine", () => {
 		client = new ShardClient(home, { extraArgs: ["-e", EXTENSION] });
 		const ready = await client.ready();
 		expect(ready.maxSessions).toBe(8);
-		expect(ready.shardProtocol).toBe(2);
+		expect(ready.shardProtocol).toBe(3);
 		expect(ready.generation).toBeNull();
 		expect(ready.refusedCommands).toEqual(expect.arrayContaining(["login", "logout", "live_start", "dictation_start"]));
 		expect(ready.disabledFeatures).toEqual(["browser.enabled", "debug.enabled", "lsp.enabled", "stt.enabled"]);
@@ -408,9 +408,9 @@ describe("rpc-shard: two sessions in one engine", () => {
 		// B is gone for good: its id is unknown until reopened.
 		const lateB = await client.command("b", { type: "get_state" });
 		expect(lateB.code).toBe("unknown_session");
-		const status = dataOf<{ sessions: { session: string }[]; projectDirFallbacks: number }>(await client.request({ type: "shard_status" }));
+		const status = dataOf<{ sessions: { session: string }[]; projectDirFallbacks: number; projectDirFallbackSites: Record<string, number> }>(await client.request({ type: "shard_status" }));
 		expect(status.sessions.map(entry => entry.session)).toEqual(["a"]);
-		expect(status.projectDirFallbacks).toBe(0);
+		if (status.projectDirFallbacks !== 0) throw new Error(`project-dir defaults: ${JSON.stringify(status.projectDirFallbackSites)}`);
 	}, 120_000);
 });
 

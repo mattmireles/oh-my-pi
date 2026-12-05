@@ -212,7 +212,8 @@ export function engineEnv(home: ShardHome, extra: Record<string, string> = {}): 
 		PI_NOTIFICATIONS: "off",
 		OMP_NO_AMBIENT_KEYS: "1",
 		PI_CODEX_WEBSOCKET: "1",
-		PI_SHARD_STRICT: "1",
+		PI_SHARD_STRICT: process.env.SHARD_STRICT ?? "1",
+		...(process.env.SHARD_TRACE ? { PI_SHARD_TRACE_DIRS: "1" } : {}),
 		...extra,
 	};
 }
