@@ -70,7 +70,26 @@ export function startMockModel(): MockModel {
 						}
 						push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage });
 					};
-					if (last?.role === "tool") {
+					const userIndex = messages.map(message => message.role).lastIndexOf("user");
+					const userText = messageText(messages[userIndex]).replace(/^(\s*<system-reminder>[\s\S]*?<\/system-reminder>\s*)+/, "");
+					const loop = /^LOOP (\d+) (\S+) (.*)$/s.exec(userText.trim());
+					const pace = /^PACE (\d+) (\d+) (.*)$/s.exec(userText.trim());
+					if (loop && Number(loop[1]) > messages.slice(userIndex + 1).filter(message => message.role === "tool").length) {
+						// Busy tool loop: the same tool call until N results exist after the user's message.
+						push({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "" } }] });
+						push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${counter}`, type: "function", function: { name: loop[2], arguments: loop[3] } }] } }] });
+						push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage });
+					} else if (loop) {
+						text("loop done");
+					} else if (pace && last?.role !== "tool") {
+						// Streamed turn: N chunks, DELAY ms apart.
+						push({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "" } }] });
+						for (let chunk = 0; chunk < Number(pace[1]); chunk++) {
+							await Bun.sleep(Number(pace[2]));
+							push({ ...base, choices: [{ index: 0, delta: { content: `${pace[3]} ` } }] });
+						}
+						push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage });
+					} else if (last?.role === "tool") {
 						text(`tool said: ${lastText.slice(0, 120)}`);
 					} else {
 						const call = /^CALL (\S+) (.*)$/s.exec(lastText.trim());
@@ -138,6 +157,8 @@ export function createShardHome(modelUrl: string, extraOverlay = ""): ShardHome 
 	const launchDir = path.join(root, "launch");
 	fs.mkdirSync(agentDir, { recursive: true });
 	fs.mkdirSync(launchDir, { recursive: true });
+	// The engine spools output here when the reader is slow; a missing TMPDIR made the shard exit on a big frame.
+	fs.mkdirSync(path.join(root, "tmp"), { recursive: true });
 	fs.writeFileSync(
 		path.join(agentDir, "models.yml"),
 		[
@@ -203,7 +224,7 @@ export class ShardClient {
 	readonly proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
 	readonly frames: Frame[] = [];
 	readonly stderr: string[] = [];
-	#waiters: { match: (frame: Frame) => boolean; resolve: (frame: Frame) => void }[] = [];
+	#waiters: { match: (frame: Frame) => boolean; resolve: (frame: Frame) => void; reject: (error: Error) => void }[] = [];
 	#nextId = 0;
 	#exited: Promise<number>;
 
@@ -239,6 +260,17 @@ export class ShardClient {
 	}
 
 	async #readStdout(): Promise<void> {
+		try {
+			await this.#readStdoutLines();
+		} finally {
+			// The engine closed stdout: nothing more will arrive for anyone still waiting.
+			const waiters = this.#waiters;
+			this.#waiters = [];
+			for (const waiter of waiters) waiter.reject(new Error(`Engine stdout ended; stderr tail: ${this.stderr.join("").slice(-800)}`));
+		}
+	}
+
+	async #readStdoutLines(): Promise<void> {
 		const decoder = new TextDecoder();
 		let buffer = "";
 		for await (const chunk of this.proc.stdout) {
@@ -287,6 +319,10 @@ export class ShardClient {
 			resolve: frame => {
 				clearTimeout(timer);
 				resolve(frame);
+			},
+			reject: error => {
+				clearTimeout(timer);
+				reject(error);
 			},
 		});
 		return promise;
