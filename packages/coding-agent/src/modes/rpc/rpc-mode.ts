@@ -2265,7 +2265,15 @@ async function serveRpcSessionFlow(
 			// process.exit() cannot await the host's registered exit callback.
 			await disposeProcessHosts();
 		} catch (error) {
-			if (!persistenceFailure || error !== persistenceFailure) throw error;
+			if (!persistenceFailure || error !== persistenceFailure) {
+				if (!transport) throw error;
+				// On a host-owned transport a failed dispose still ends this session (the host reports it), so
+				// its slot never stays on a half-disposed AgentSession.
+				logger.error("Session dispose failed", { error: String(error) });
+				output({ type: "notice", level: "error", message: toError(error).message, source: "dispose" });
+				finish(1);
+				return;
+			}
 			await disposeProcessHosts();
 			// The notice frame this failure queued must reach the client before the
 			// process ends (review 3983906393).

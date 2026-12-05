@@ -25,6 +25,7 @@ import {
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
 import type { Writable } from "node:stream";
 import { withShardSettings } from "../../config/settings";
+import { disposeLocalMcpHost } from "../../mcp/host/local";
 import type { AgentSession } from "../../session/agent-session";
 import type { ExtensionUIContext } from "../../extensibility/extensions/types";
 import type { EventBus } from "../../utils/event-bus";
@@ -170,6 +171,11 @@ function* envelope(id: string, lines: Iterable<string>): Generator<string> {
 	}
 }
 
+/** A session id as it may be repeated back: only a valid id, never a client's unvalidated string. */
+function shownSession(value: string | undefined): string {
+	return value !== undefined && SHARD_SESSION_ID_PATTERN.test(value) ? value : "(invalid id)";
+}
+
 function sessionIdOf(frame: Record<string, unknown>): string | undefined {
 	return typeof frame.session === "string" ? frame.session : undefined;
 }
@@ -293,6 +299,10 @@ export class RpcShardServer {
 	#unsubscribeUncaught: (() => void) | undefined;
 	#unsubscribeRejections: (() => void) | undefined;
 	#rejections = 0;
+	#strays = 0;
+	/** Sessions whose teardown did not finish in time; they hold their slots until the process ends. */
+	readonly #stuck = new Set<ShardEntry>();
+	#draining = false;
 
 	constructor(options: RpcShardOptions, writer: ShardWriter, input: ReadableStream<Uint8Array>) {
 		this.#factory = options.factory;
@@ -321,6 +331,8 @@ export class RpcShardServer {
 		session: string | undefined,
 		result: { success: true; data?: object } | { success: false; error: string; code: string; data?: object },
 	): void {
+		// Never echo a session id the client sent that is not a valid id (length, characters, empty).
+		const echo = session !== undefined && SHARD_SESSION_ID_PATTERN.test(session) ? session : undefined;
 		this.#emit(
 			{
 				...(id === undefined ? {} : { id }),
@@ -328,7 +340,7 @@ export class RpcShardServer {
 				command,
 				...result,
 			},
-			session,
+			echo,
 		);
 	}
 
@@ -366,7 +378,10 @@ export class RpcShardServer {
 	/** The output channel failed: nobody is listening, so stop every session and end. */
 	failOutput(failure: unknown): void {
 		logger.error("Shard output delivery failed", { error: String(failure) });
-		void this.#stopAll().finally(() => this.#finish(1));
+		void this.#stopAll()
+			.then(() => disposeLocalMcpHost())
+			.catch(error => logger.warn("MCP host dispose failed", { error: String(error) }))
+			.finally(() => this.#finish(1));
 	}
 
 	#route(frame: unknown): void {
@@ -408,7 +423,7 @@ export class RpcShardServer {
 		if (!entry || entry.state === "ended") {
 			this.#respond(type, id, sessionId, {
 				success: false,
-				error: `No open session ${sessionId}`,
+				error: `No open session ${shownSession(sessionId)}`,
 				code: "unknown_session",
 			});
 			return;
@@ -416,7 +431,7 @@ export class RpcShardServer {
 		if (entry.state === "closing") {
 			this.#respond(type, id, sessionId, {
 				success: false,
-				error: `Session ${sessionId} is closing`,
+				error: `Session ${shownSession(sessionId)} is closing`,
 				code: "session_closing",
 			});
 			return;
@@ -427,7 +442,11 @@ export class RpcShardServer {
 			return;
 		}
 		delete frame.session;
-		withShardSession(entry.scope, () => entry.feed.push(frame));
+		const handle = entry.handle;
+		// Commands run in the session's scope and with its settings answering the global lookups.
+		withShardSession(entry.scope, () =>
+			handle ? withShardSettings(handle.session.settings, () => entry.feed.push(frame)) : entry.feed.push(frame),
+		);
 	}
 
 	async #shardCommand(type: string, frame: Record<string, unknown>, id: string | undefined): Promise<void> {
@@ -459,6 +478,8 @@ export class RpcShardServer {
 			...(this.#generation ? { generation: this.#generation } : {}),
 			uptimeMs: Date.now() - this.#startedAt,
 			unhandledRejections: this.#rejections,
+			strayFaults: this.#strays,
+			draining: this.#draining,
 			projectDirFallbacks: shardProjectDirFallbackCount(),
 			projectDirFallbackSites: shardProjectDirFallbackSites(),
 			sessions: [...this.#sessions.values()].map(entry => ({
@@ -530,6 +551,10 @@ export class RpcShardServer {
 			fail("The shard is shutting down", "shutting_down");
 			return;
 		}
+		if (this.#draining) {
+			fail("The shard is draining: place this chat on another shard", "shard_draining");
+			return;
+		}
 		if (this.#sessions.has(sessionId)) {
 			fail(`Session ${sessionId} already exists`, "session_exists");
 			return;
@@ -581,9 +606,20 @@ export class RpcShardServer {
 		entry.handle = handle;
 		if (entry.closeRequested || this.#shuttingDown) {
 			// Closed while it was opening: the factory's result goes straight back.
-			await handle.session.dispose().catch(() => {});
+			const held = entry.feed.takeHeld();
+			await withShardSession(entry.scope, () =>
+				withShardSettings(handle.session.settings, () => handle.session.dispose()),
+			).catch(error => logger.warn("Dispose of a session closed while opening failed", { error: String(error) }));
 			this.#release(entry);
 			fail("The session was closed while it opened", "closed_while_opening");
+			for (const pending of held) {
+				if (!isRecord(pending) || typeof pending.type !== "string") continue;
+				this.#respond(pending.type, typeof pending.id === "string" ? pending.id : undefined, sessionId, {
+					success: false,
+					error: `Session ${sessionId} was closed while it opened`,
+					code: "closed_while_opening",
+				});
+			}
 			return;
 		}
 		entry.state = "open";
@@ -625,7 +661,9 @@ export class RpcShardServer {
 			code => this.#sessionEnded(entry, code, code === 0 ? (entry.closeRequested ? "closed" : "shutdown") : "store_failure"),
 			error => {
 				logger.error("Shard session failed", { session: entry.id, error: String(error) });
-				this.#sessionEnded(entry, 1, "fault", error);
+				entry.fault ??= error instanceof Error ? error : new Error(String(error));
+				// Its MCP servers, jobs, kernels and timers go with it before its slot is released.
+				void this.#stopEntry(entry).finally(() => this.#sessionEnded(entry, 1, "fault", error));
 			},
 		);
 	}
@@ -656,7 +694,27 @@ export class RpcShardServer {
 
 	#release(entry: ShardEntry): void {
 		if (this.#sessions.get(entry.id) === entry) this.#sessions.delete(entry.id);
+		this.#stuck.delete(entry);
 		entry.markEnded();
+		this.#maybeRetire();
+	}
+
+	/** Refuses new sessions (`shard_draining`) and tells the host; the shard retires when its live sessions have ended. */
+	#startDraining(reason: string): void {
+		if (this.#draining) return;
+		this.#draining = true;
+		logger.error("Shard draining", { reason });
+		this.#emit({ type: "shard_draining", reason, stuckSessions: [...this.#stuck].map(entry => entry.id) });
+		this.#maybeRetire();
+	}
+
+	/** A draining shard ends once only sessions that cannot end remain: nothing live is lost by exiting. */
+	#maybeRetire(): void {
+		if (!this.#draining || this.#shuttingDown) return;
+		if ([...this.#sessions.values()].every(entry => this.#stuck.has(entry))) {
+			this.#emit({ type: "shard_retired", reason: "draining shard has no live sessions left" });
+			void this.#shutdown("retired");
+		}
 	}
 
 	/** A session's queue outgrew its limit behind a slow reader: end that session only. */
@@ -695,7 +753,7 @@ export class RpcShardServer {
 		if (!entry || entry.state === "ended") {
 			this.#respond("shard_close", id, sessionId, {
 				success: false,
-				error: `No open session ${sessionId}`,
+				error: `No open session ${shownSession(sessionId)}`,
 				code: "unknown_session",
 			});
 			return;
@@ -709,6 +767,9 @@ export class RpcShardServer {
 		]);
 		if (timedOut) {
 			// The session still holds its slot and whatever it was waiting on: say so, never claim it ended.
+			// The shard can no longer be trusted to place new chats: it drains.
+			this.#stuck.add(entry);
+			this.#startDraining(`session ${entry.id} did not finish tearing down`);
 			this.#respond("shard_close", id, entry.id, {
 				success: false,
 				error: `Session ${entry.id} did not finish tearing down within ${timeoutMs} ms`,
@@ -729,6 +790,8 @@ export class RpcShardServer {
 		this.#shuttingDown = true;
 		logger.debug("Shard shutting down", { reason });
 		await this.#stopAll();
+		// Sessions released their MCP leases; the process-wide host and its store end here, before the exit.
+		await disposeLocalMcpHost().catch(error => logger.warn("MCP host dispose failed", { error: String(error) }));
 		try {
 			await this.#output.flush();
 			await this.#writer.close();
@@ -758,6 +821,14 @@ export class RpcShardServer {
 		const message = reason instanceof Error ? reason.message : String(reason);
 		logger.error("Unhandled rejection contained by the shard", { error: message, count: this.#rejections });
 		this.#emit({ type: "shard_warning", code: "unhandled_rejection", error: message, count: this.#rejections });
+		// The supervisor keeps only session frames: every open session also gets the documented `notice`.
+		for (const entry of this.#sessions.values()) {
+			if (entry.state !== "open") continue;
+			this.#emit(
+				{ type: "notice", level: "warning", message: `Unhandled rejection contained by the shard: ${message}`, source: "shard" },
+				entry.id,
+			);
+		}
 		return true;
 	}
 
@@ -767,8 +838,18 @@ export class RpcShardServer {
 	 */
 	#attributeFault(error: Error): boolean {
 		const scope = currentShardSession();
-		const entry = scope ? this.#sessions.get(scope.sessionId) : undefined;
-		if (!entry || entry.state === "ended") return false;
+		if (!scope) return false;
+		const entry = this.#sessions.get(scope.sessionId);
+		// Work still running for a session that already ended, was replaced under the same id, or is already
+		// being ended is that session's leftover (an interval its dispose did not clear), not a shard fault: contain it.
+		if (!entry || entry.scope !== scope || entry.state === "ended" || entry.fault) {
+			this.#strays++;
+			logger.warn("Uncaught exception from a finished or replaced shard session contained", {
+				session: scope.sessionId,
+				err: error,
+			});
+			return true;
+		}
 		logger.error("Uncaught exception in a shard session; ending it", { session: entry.id, err: error });
 		this.#emit({ type: "notice", level: "error", message: `Session crashed: ${error.message}`, source: "shard" }, entry.id);
 		entry.fault ??= error;

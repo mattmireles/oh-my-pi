@@ -4601,6 +4601,11 @@ export function withActiveSettings<T>(instance: Settings | undefined, fn: () => 
  */
 const shardSettingsScope = new AsyncLocalStorage<Settings>();
 
+/** Runs `fn` with the global settings lookups answering the shard's own again (shard-wide work, outside any session). */
+export function outsideShardSettings<T>(fn: () => T): T {
+	return shardSettingsScope.exit(fn);
+}
+
 /** Runs `fn` with {@link settings} and {@link Settings.instance} answering `instance` (a shard session's settings). */
 export function withShardSettings<T>(instance: Settings, fn: () => T): T {
 	return shardSettingsScope.run(instance, fn);

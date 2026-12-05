@@ -303,6 +303,15 @@ export function withShardSession<T>(scope: ShardSessionScope, fn: () => T): T {
 	return shardSessionScope.run(scope, fn);
 }
 
+/**
+ * Runs `fn` outside every shard session scope. Work that serves the whole shard (a background refresh of a
+ * shared registry) must start here: started inside a session's scope it would be attributed to that session,
+ * and its faults would end that chat.
+ */
+export function outsideShardSession<T>(fn: () => T): T {
+	return shardSessionScope.exit(fn);
+}
+
 /** The shard session the current async context runs for, if any. */
 export function currentShardSession(): ShardSessionScope | undefined {
 	return shardSessionScope.getStore();
