@@ -253,8 +253,11 @@ let projectDir: string | undefined;
  */
 export interface ShardSessionScope {
 	readonly sessionId: string;
-	/** The session's working directory, absolute. */
-	readonly cwd: string;
+	/**
+	 * The session's working directory, absolute. It changes only through {@link setProjectDir} called by
+	 * this session's own work (`/move`, `/wt`): the session moves, the process never does.
+	 */
+	cwd: string;
 	/**
 	 * Environment the session layers over the process's for the commands it runs. Writes to `process.env`
 	 * made by this session's code land here (see the shard guards), never in the process.
@@ -382,7 +385,13 @@ export function getProjectDir(): string {
 /** Set the project directory. */
 export function setProjectDir(dir: string): void {
 	if (shardProjectDirPolicy) {
-		throw new ShardProjectDirError("setProjectDir() would move every session of a sharded engine");
+		// In a shard this moves the calling session only: its scope's cwd, never the process's.
+		const scope = shardSessionScope.getStore();
+		if (!scope) throw new ShardProjectDirError("setProjectDir() outside any session would move every session of a sharded engine");
+		const resolved = standardizeProjectPath(path.resolve(dir));
+		if (!fs.statSync(resolved).isDirectory()) throw new Error(`Not a directory: ${resolved}`);
+		scope.cwd = resolved;
+		return;
 	}
 	const resolved = standardizeProjectPath(path.resolve(dir));
 	process.chdir(resolved);

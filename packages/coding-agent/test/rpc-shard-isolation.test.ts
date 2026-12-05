@@ -745,3 +745,77 @@ describe("rpc-shard: lifecycle edge cases", () => {
 		}
 	});
 });
+
+describe("rpc-shard: a session's cwd moves without moving the process or its siblings", () => {
+	test("/wt and /move change only the calling session's cwd; a restart from its transcript lands in the moved cwd", async () => {
+		const model = startMockModel();
+		const home = createShardHome(model.url);
+		const client = new ShardClient(home);
+		const git = (cwd: string, ...args: string[]) => {
+			const result = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+			if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+		};
+		const real = (value: string) => fs.realpathSync(value.trim());
+		const run = async (session: string, command: string): Promise<string> =>
+			dataOf<{ output: string }>(await client.command(session, { type: "bash", command })).output.trim();
+		const command = async (session: string, message: string): Promise<string> => {
+			const before = client.frames.length;
+			expect((await client.command(session, { type: "prompt", message })).success).toBe(true);
+			const output = await client.waitFor(
+				frame => frame.session === session && frame.type === "command_output" && client.frames.indexOf(frame) >= before,
+				60_000,
+				`${message} output`,
+			);
+			return String(output.text);
+		};
+		try {
+			const repoA = mkdir(home.root, "wt-repo-a");
+			git(repoA, "init", "-q", "-b", "main");
+			fs.writeFileSync(path.join(repoA, "tracked.txt"), "tracked-in-a\n");
+			git(repoA, "add", ".");
+			git(repoA, "commit", "-q", "-m", "init");
+			const cwdB = mkdir(home.root, "wt-b");
+			fs.writeFileSync(path.join(cwdB, "only-b.txt"), "b-file\n");
+			const moved = mkdir(home.root, "wt-moved");
+			fs.writeFileSync(path.join(moved, "in-moved.txt"), "moved-file\n");
+			await client.ready();
+			expect((await client.open("a", { cwd: repoA })).success).toBe(true);
+			expect((await client.open("b", { cwd: cwdB })).success).toBe(true);
+
+			await client.prompt("a", "SAY a-says-before-moving");
+			const worktreeOutput = await command("a", "/wt feature-x");
+			expect(worktreeOutput).toContain("feature-x");
+			const inWorktree = real(await run("a", "pwd"));
+			expect(inWorktree).not.toBe(real(repoA));
+			expect(await run("a", "cat tracked.txt")).toBe("tracked-in-a");
+			// B did not move.
+			expect(real(await run("b", "pwd"))).toBe(real(cwdB));
+			expect(await run("b", "cat only-b.txt")).toBe("b-file");
+			expect(await run("b", "ls tracked.txt 2>&1; true")).toContain("No such file");
+
+			expect(await command("a", `/move ${moved}`)).toContain("Moved to");
+			expect(real(await run("a", "pwd"))).toBe(real(moved));
+			expect(await run("a", "cat in-moved.txt")).toBe("moved-file");
+			expect(real(await run("b", "pwd"))).toBe(real(cwdB));
+			expect(await run("b", "cat only-b.txt")).toBe("b-file");
+			const status = dataOf<{ sessions: { session: string; cwd: string }[] }>(await client.request({ type: "shard_status" }));
+			expect(real(status.sessions.find(entry => entry.session === "a")?.cwd ?? "")).toBe(real(moved));
+			expect(real(status.sessions.find(entry => entry.session === "b")?.cwd ?? "")).toBe(real(cwdB));
+
+			// Restart from the transcript: the moved session file opens in the moved cwd.
+			const sessionFile = (await state(client, "a")).sessionFile;
+			expect((await client.request({ type: "shard_close", session: "a" })).success).toBe(true);
+			expect(real(await run("b", "pwd"))).toBe(real(cwdB));
+			expect((await client.open("a2", { cwd: moved })).success).toBe(true);
+			const resumed = await client.command("a2", { type: "open_session", sessionDir: path.dirname(sessionFile) });
+			expect(resumed.success).toBe(true);
+			expect(dataOf<{ resumed: boolean }>(resumed).resumed).toBe(true);
+			expect(real(await run("a2", "pwd"))).toBe(real(moved));
+			expect(await run("a2", "cat in-moved.txt")).toBe("moved-file");
+		} finally {
+			await client.stop();
+			model.stop();
+			home.cleanup();
+		}
+	}, 180_000);
+});

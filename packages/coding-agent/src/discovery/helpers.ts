@@ -9,6 +9,7 @@ import {
 	getConfigDirName,
 	getPluginsDir,
 	getProjectDir,
+	isShardProcess,
 	isEnoent,
 	logger,
 	normalizePathForComparison,
@@ -1367,7 +1368,8 @@ export function clearClaudePluginRootsCache(): void {
 	for (const invalidate of pluginCacheInvalidators) invalidate();
 	preloadedPluginRoots = [...injectedPluginDirRoots];
 	// Re-warm preloaded roots asynchronously so sync LSP config reads stay valid
-	if (lastPreloadHome) {
+	// Not in a shard: the preloaded slot is process-wide, and one session's move must not repoint it for the rest.
+	if (lastPreloadHome && !isShardProcess()) {
 		void preloadPluginRoots(lastPreloadHome, getProjectDir());
 	}
 }

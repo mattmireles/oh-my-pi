@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { sanitizeDisplayLines, sanitizeDisplayWarnings, shortenPath } from "../utils/render-utils";
-import { $which, logger } from "@oh-my-pi/pi-utils";
+import { $which, getSafeProjectCwd, logger, setProjectDir } from "@oh-my-pi/pi-utils";
 import type { SettingValueOf } from "../config/registry";
 import type { Settings } from "../config/settings";
 import { cfgWorktreeCleanSource, type cfgWorktreeOnExit } from "../task/settings";
@@ -304,9 +304,9 @@ export async function removeExitWorktrees(plan: readonly WorktreeExitPlan[]): Pr
 				continue;
 			}
 			// Git cannot open the source repo while our cwd is the deleted worktree.
-			const rel = path.relative(worktree.path, process.cwd());
+			const rel = path.relative(worktree.path, getSafeProjectCwd());
 			const holdsCwd = !rel.startsWith("..") && !path.isAbsolute(rel);
-			if (holdsCwd) process.chdir(worktree.sourceCwd);
+			if (holdsCwd) setProjectDir(worktree.sourceCwd);
 			await removeSessionWorktree(worktree, state.moved);
 			if (holdsCwd) {
 				const commits = state.moved ? `; its commits are on branch ${worktree.branch}` : "";
