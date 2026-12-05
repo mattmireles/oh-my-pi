@@ -13,7 +13,13 @@ const extension: ExtensionFactory = pi => {
 			try {
 				process.exit(3);
 			} catch (error) {
-				return text(`exit refused: ${error instanceof Error ? error.name : String(error)}`);
+				let really = "returned";
+				try {
+					process.reallyExit(4);
+				} catch (reallyError) {
+					really = reallyError instanceof Error ? reallyError.name : String(reallyError);
+				}
+				return text(`exit refused: ${error instanceof Error ? error.name : String(error)}; reallyExit refused: ${really}`);
 			}
 			return text("process.exit returned");
 		},
@@ -67,6 +73,18 @@ const extension: ExtensionFactory = pi => {
 		async execute() {
 			void Promise.reject(new Error("shard-reject"));
 			return text("rejected");
+		},
+	});
+	pi.registerTool({
+		name: "shard_interval",
+		label: "shard_interval",
+		description: "Starts an interval that throws every 40 ms and is never cleared.",
+		parameters: type({}),
+		async execute() {
+			setInterval(() => {
+				throw new Error("shard-tick");
+			}, 40);
+			return text("interval started");
 		},
 	});
 	pi.registerTool({

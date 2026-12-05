@@ -343,6 +343,15 @@ describe("rpc-shard: two sessions in one engine", () => {
 		expect(toolResults(framesA).find(result => result.toolName === "shard_reject")?.text).toBe("rejected");
 		const warning = await client.waitFor(frame => frame.type === "shard_warning" && frame.code === "unhandled_rejection", 15_000, "shard_warning");
 		expect(String(warning.error)).toContain("shard-reject");
+		// The supervisor keeps session frames only: every open session is told through the documented notice.
+		for (const session of ["a", "b"]) {
+			const notice = await client.waitFor(
+				frame => frame.session === session && frame.type === "notice" && frame.source === "shard" && String(frame.message).includes("shard-reject"),
+				15_000,
+				`shard notice for ${session}`,
+			);
+			expect(notice.level).toBe("warning");
+		}
 		const status = dataOf<{ unhandledRejections: number; sessions: { session: string; state: string }[] }>(await client.request({ type: "shard_status" }));
 		expect(status.unhandledRejections).toBeGreaterThan(0);
 		expect(status.sessions.every(entry => entry.state === "open")).toBe(true);
@@ -355,6 +364,7 @@ describe("rpc-shard: two sessions in one engine", () => {
 		expect(thrown.find(result => result.toolName === "shard_throw")?.isError).toBe(true);
 		const exited = toolResults(await client.prompt("a", "CALL shard_exit {}"));
 		expect(exited.find(result => result.toolName === "shard_exit")?.text).toContain("ShardProcessExitError");
+		expect(exited.find(result => result.toolName === "shard_exit")?.text).toContain("reallyExit refused: ShardProcessExitError");
 		expect((await state(client, "b")).model.id).toBe("mock-2");
 		// An uncaught exception from a timer A's tool started ends A and leaves B and the engine running.
 		const boom = client.command("a", { type: "prompt", message: "CALL shard_boom {}" });
@@ -584,4 +594,144 @@ describe("rpc-shard: MCP servers are per session", () => {
 			home.cleanup();
 		}
 	}, 120_000);
+});
+
+describe("rpc-shard: lifecycle edge cases", () => {
+	let model: MockModel;
+	let home: ShardHome;
+
+	beforeAll(() => {
+		model = startMockModel();
+		home = createShardHome(model.url);
+	});
+
+	afterAll(() => {
+		model.stop();
+		home.cleanup();
+	});
+
+	async function status(client: ShardClient) {
+		return dataOf<{ strayFaults: number; draining: boolean; sessions: { session: string; state: string }[] }>(
+			await client.request({ type: "shard_status" }),
+		);
+	}
+
+	test("an interval a dead session left behind never ends the shard or the chat that reuses its id", async () => {
+		const client = new ShardClient(home, { extraArgs: ["-e", EXTENSION] });
+		try {
+			await client.ready();
+			expect((await client.open("a", { cwd: mkdir(home.root, "iv-a") })).success).toBe(true);
+			expect((await client.open("b", { cwd: mkdir(home.root, "iv-b") })).success).toBe(true);
+			await client.command("a", { type: "prompt", message: "CALL shard_interval {}" });
+			const ended = await client.waitFor(frame => frame.type === "shard_session_ended" && frame.session === "a", 30_000, "a ended");
+			expect(ended.reason).toBe("fault");
+			// The same chat id opens again while the old incarnation's interval keeps throwing.
+			const reopened = await client.open("a", { cwd: mkdir(home.root, "iv-a2") });
+			expect(reopened.success).toBe(true);
+			const endedFrames = client.frames.filter(frame => frame.type === "shard_session_ended" && frame.session === "a");
+			let current = await status(client);
+			for (let attempt = 0; attempt < 100 && current.strayFaults < 2; attempt++) {
+				await Bun.sleep(50);
+				current = await status(client);
+			}
+			// The leftover interval kept throwing: contained, counted, never fatal and never the new chat's fault.
+			expect(current.strayFaults).toBeGreaterThanOrEqual(2);
+			expect(current.sessions.map(entry => `${entry.session}:${entry.state}`).sort()).toEqual(["a:open", "b:open"]);
+			expect(client.frames.filter(frame => frame.type === "shard_session_ended" && frame.session === "a")).toHaveLength(endedFrames.length);
+			expect((await state(client, "a")).model.id).toBe("mock-1");
+			expect((await state(client, "b")).model.id).toBe("mock-1");
+			expect(client.proc.killed).toBe(false);
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("a session closed while it opens is disposed, its held commands are answered, and a bad session id is never echoed", async () => {
+		const client = new ShardClient(home);
+		try {
+			await client.ready();
+			const cwd = mkdir(home.root, "cwo");
+			client.send({ type: "shard_open", session: "w", id: "o", cwd });
+			client.send({ type: "get_state", session: "w", id: "held" });
+			client.send({ type: "shard_close", session: "w", id: "x" });
+			const open = await client.waitFor(frame => frame.type === "response" && frame.id === "o", 60_000, "open answer");
+			expect(open.success).toBe(false);
+			expect(open.code).toBe("closed_while_opening");
+			const held = await client.waitFor(frame => frame.type === "response" && frame.id === "held", 30_000, "held answer");
+			expect(held.code === "closed_while_opening" || held.code === "session_closing").toBe(true);
+			const closed = await client.waitFor(frame => frame.type === "response" && frame.id === "x", 60_000, "close answer");
+			expect(closed.success).toBe(true);
+			// The slot is free and the id usable again.
+			expect((await client.open("w", { cwd })).success).toBe(true);
+			for (const bad of ["", "x".repeat(300), "bad id", 'q"uote']) {
+				const answer = await client.request({ type: "get_state", session: bad });
+				expect(answer.code).toBe("unknown_session");
+				expect("session" in answer).toBe(false);
+			}
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("commands run with their own session's settings answering global lookups", async () => {
+		const client = new ShardClient(home);
+		try {
+			await client.ready();
+			const limited = mkdir(home.root, "cols-a");
+			fs.mkdirSync(path.join(limited, ".omp"), { recursive: true });
+			fs.writeFileSync(path.join(limited, ".omp", "config.yml"), "tools:\n  outputMaxColumns: 40\n");
+			expect((await client.open("narrow", { cwd: limited })).success).toBe(true);
+			expect((await client.open("wide", { cwd: mkdir(home.root, "cols-b") })).success).toBe(true);
+			const command = "printf 'x%.0s' $(seq 1 300); echo";
+			const narrow = dataOf<{ output: string }>(await client.command("narrow", { type: "bash", command })).output;
+			const wide = dataOf<{ output: string }>(await client.command("wide", { type: "bash", command })).output;
+			expect(wide.replaceAll(/[^x]/g, "").length).toBe(300);
+			expect(narrow.replaceAll(/[^x]/g, "").length).toBeLessThan(300);
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("a session whose extension sources differ from the shard's is refused naming the source", async () => {
+		const client = new ShardClient(home);
+		try {
+			await client.ready();
+			expect((await client.open("plain", { cwd: mkdir(home.root, "ext-a") })).success).toBe(true);
+			const withExtension = mkdir(home.root, "ext-b");
+			fs.mkdirSync(path.join(withExtension, ".omp", "extensions"), { recursive: true });
+			fs.writeFileSync(path.join(withExtension, ".omp", "extensions", "probe-ext.ts"), "export default () => {};\n");
+			const refused = await client.request({ type: "shard_open", session: "ext", cwd: withExtension });
+			expect(refused.success).toBe(false);
+			expect(refused.code).toBe("open_failed");
+			expect(String(refused.error)).toContain("extension sources differ");
+			expect(String(refused.error)).toContain("probe-ext.ts");
+			expect((await state(client, "plain")).model.id).toBe("mock-1");
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("a close that does not finish in time drains the shard: new opens are refused and it retires when its live sessions end", async () => {
+		const client = new ShardClient(home);
+		try {
+			await client.ready();
+			for (const id of ["d1", "d2"]) expect((await client.open(id, { cwd: mkdir(home.root, `dr-${id}`) })).success).toBe(true);
+			await client.prompt("d1", 'CALL bash {"command":"sleep 30","async":true}');
+			const closed = await client.request({ type: "shard_close", session: "d1", timeoutMs: 1 });
+			expect(closed.success).toBe(false);
+			expect(closed.code).toBe("close_timeout");
+			const draining = await client.waitFor(frame => frame.type === "shard_draining", 15_000, "shard_draining");
+			expect(typeof draining.reason).toBe("string");
+			const refused = await client.request({ type: "shard_open", session: "d3", cwd: mkdir(home.root, "dr-d3") });
+			expect(refused.code).toBe("shard_draining");
+			expect((await status(client)).draining).toBe(true);
+			// Its live session still works; when the last live session ends the shard retires by itself.
+			expect((await state(client, "d2")).model.id).toBe("mock-1");
+			expect((await client.request({ type: "shard_close", session: "d2" })).success).toBe(true);
+			await client.waitFor(frame => frame.type === "shard_retired", 30_000, "shard_retired");
+			expect(await client.exited).toBe(0);
+		} finally {
+			await client.stop().catch(() => {});
+		}
+	});
 });
