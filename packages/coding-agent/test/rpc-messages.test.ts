@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { encodeRpcFrame, MAX_RPC_FRAME_BYTES } from "../src/modes/rpc/rpc-frame";
-import { pageRpcMessages, type RpcMessageSnapshot } from "../src/modes/rpc/rpc-messages";
+import { pageRpcMessages, pageRpcMessagesYielding, type RpcMessageSnapshot } from "../src/modes/rpc/rpc-messages";
 
 function message(index: number, bytes = 32 * 1024): AgentMessage {
 	return { role: "user", content: `${index}:${"x".repeat(bytes)}`, timestamp: index };
@@ -60,5 +60,16 @@ describe("RPC message pagination", () => {
 
 		expect(first.messages).toEqual([messages[0]]);
 		expect(first.nextCursor).toBeDefined();
+	});
+
+	it("the yielding pager returns exactly what the synchronous pager returns", async () => {
+		const messages = Array.from({ length: snapshot.messageCount }, (_, index) => message(index));
+		let cursor: string | undefined;
+		do {
+			const expected = pageRpcMessages(messages, snapshot, { cursor, limit: 256 });
+			const actual = await pageRpcMessagesYielding(messages, snapshot, { cursor, limit: 256 });
+			expect(actual).toEqual(expected);
+			cursor = actual.nextCursor;
+		} while (cursor);
 	});
 });

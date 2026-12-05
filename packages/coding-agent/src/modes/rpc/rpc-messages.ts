@@ -93,6 +93,56 @@ function sameSnapshot(cursor: RpcMessageCursorPayload, snapshot: RpcMessageSnaps
 	);
 }
 
+/** Longest the async pager computes before it lets the event loop run (milliseconds). */
+const PAGE_SLICE_MS = 2;
+
+/**
+ * {@link pageRpcMessages} that yields to the event loop whenever it has computed for {@link PAGE_SLICE_MS}:
+ * sizing a 200-message page serializes every message, and in a process that hosts several sessions that
+ * block delays every sibling. The result is identical to the synchronous pager's for the same snapshot.
+ */
+export async function pageRpcMessagesYielding(
+	messages: readonly AgentMessage[],
+	snapshot: RpcMessageSnapshot,
+	options: RpcMessagesPageOptions = {},
+): Promise<RpcMessagesPage> {
+	if (snapshot.messageCount !== messages.length)
+		throw new Error("RPC message snapshot does not match current messages");
+	const limit = options.limit ?? DEFAULT_RPC_MESSAGE_PAGE_LIMIT;
+	if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_RPC_MESSAGE_PAGE_LIMIT)
+		throw new Error(`RPC message page limit must be between 1 and ${MAX_RPC_MESSAGE_PAGE_LIMIT}`);
+	let offset = 0;
+	if (options.cursor !== undefined) {
+		const cursor = decodeCursor(options.cursor);
+		if (!sameSnapshot(cursor, snapshot))
+			throw new RpcMessagesPageError(RPC_MESSAGES_PAGE_STALE_ERROR, "stale_cursor");
+		offset = cursor.offset;
+	}
+	const total = snapshot.messageCount;
+	const page: AgentMessage[] = [];
+	let pageBytes = 2;
+	let sliceStart = performance.now();
+	while (offset + page.length < total && page.length < limit) {
+		const source = messages[offset + page.length];
+		if (source === undefined) throw new RpcMessagesPageError(RPC_MESSAGES_PAGE_STALE_ERROR, "stale_cursor");
+		const message = rpcSessionMessage(source);
+		const messageBytes = Buffer.byteLength(JSON.stringify(message), "utf8") + (page.length === 0 ? 0 : 1);
+		if (page.length > 0 && pageBytes + messageBytes > MAX_RPC_MESSAGE_PAGE_BYTES) break;
+		page.push(message);
+		pageBytes += messageBytes;
+		if (performance.now() - sliceStart >= PAGE_SLICE_MS) {
+			await Bun.sleep(0);
+			sliceStart = performance.now();
+		}
+	}
+	const nextOffset = offset + page.length;
+	return {
+		messages: page,
+		...(nextOffset < total ? { nextCursor: encodeCursor(snapshot, nextOffset) } : {}),
+		totalMessages: total,
+	};
+}
+
 /** Page one stable in-memory message snapshot without crossing the v1 frame budget. */
 export function pageRpcMessages(
 	messages: readonly AgentMessage[],
