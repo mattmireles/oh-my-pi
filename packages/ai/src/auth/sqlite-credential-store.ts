@@ -14,6 +14,7 @@ import { parseOtariCredential } from "@oh-my-pi/pi-catalog/wire/otari";
 import {
 	getAgentDbPath,
 	getDbBusyTimeoutMs,
+	initializeSqliteSchema,
 	isSqliteBusyError,
 	isSqliteCorruptionError,
 	logger,
@@ -170,6 +171,23 @@ export function serializeCredential(provider: string, credential: AuthCredential
 		};
 	}
 	return null;
+}
+
+/**
+ * Whether `credential` serializes to the same stored `data` as `expectedData`, the
+ * compare-and-set guard of `tryDisableAuthCredentialIfMatches`/`tryUpdateAuthCredentialIfMatches`.
+ * Re-serializing drops fields kept in columns (`type`) and fixes spacing; the parsed
+ * comparison then ignores key order.
+ */
+export function credentialDataMatches(provider: string, credential: AuthCredential, expectedData: string): boolean {
+	const canonical = serializeCredential(provider, credential)?.data;
+	if (!canonical) return false;
+	if (canonical === expectedData) return true;
+	try {
+		return Bun.deepEquals(JSON.parse(canonical), JSON.parse(expectedData));
+	} catch {
+		return false;
+	}
 }
 
 function deserializeCredential(row: AuthRow): AuthCredential | null {
@@ -730,8 +748,31 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 					}
 					this.#db.run("UPDATE auth_credentials SET data = ?, salt = NULL WHERE id = ?", [data, row.id]);
 				}
+				if (this.#hasUserSecretsTable()) {
+					const secretRows = this.#db
+						.query<{ id: string; data: string; salt: string }, []>(
+							"SELECT id, data, salt FROM user_secrets WHERE salt IS NOT NULL",
+						)
+						.all();
+					for (const row of secretRows) {
+						let data: string;
+						try {
+							data = cipher.open(row);
+						} catch {
+							continue;
+						}
+						this.#db.run("UPDATE user_secrets SET data = ?, salt = NULL WHERE id = ?", [data, row.id]);
+					}
+				}
 			})
 			.immediate();
+	}
+
+	#hasUserSecretsTable(): boolean {
+		return (
+			this.#db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_secrets' LIMIT 1").get() !==
+			null
+		);
 	}
 
 	/**
@@ -771,6 +812,34 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 					row.id,
 				]);
 				resealed++;
+			}
+			if (this.#hasUserSecretsTable()) {
+				const secretRows = this.#db
+					.query<{ id: string; data: string; salt: string }, []>(
+						"SELECT id, data, salt FROM user_secrets WHERE salt IS NOT NULL",
+					)
+					.all();
+				for (const row of secretRows) {
+					let plaintext: string | undefined;
+					for (const cipher of [this.#cipher, next]) {
+						if (!cipher || plaintext !== undefined) continue;
+						try {
+							plaintext = cipher.open(row);
+						} catch {}
+					}
+					if (plaintext === undefined) {
+						throw new Error(
+							`Named secret ${row.id} is sealed under a key that is neither the current nor the new one`,
+						);
+					}
+					const sealed = next.seal(plaintext);
+					this.#db.run("UPDATE user_secrets SET data = ?, salt = ? WHERE id = ?", [
+						sealed.data,
+						sealed.salt,
+						row.id,
+					]);
+					resealed++;
+				}
 			}
 			this.#cipher = await storeCredentialMasterKey(masterKey);
 			this.#db.run("COMMIT");
@@ -978,9 +1047,14 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		// `SQLITE_BUSY` / `SQLITE_BUSY_RECOVERY`. Re-setting when opened via
 		// `open()` (which already installed it) is idempotent. See issue #2421.
 		SqliteAuthCredentialStore.#installBusyTimeout(this.#db);
+		this.#db.run("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+		// A current schema is only read, so a peer's open write transaction cannot fail this start.
+		initializeSqliteSchema(this.#db, () => this.#applySchema());
+		this.#createLocalChangeTrackingObjects();
+	}
+
+	#applySchema(): void {
 		this.#db.run(`
-			PRAGMA journal_mode=WAL;
-			PRAGMA synchronous=NORMAL;
 			CREATE TABLE IF NOT EXISTS auth_schema_version (
 				id INTEGER PRIMARY KEY CHECK (id = 1),
 				version INTEGER NOT NULL
@@ -1014,6 +1088,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			CREATE TABLE IF NOT EXISTS clients (
 				install_id TEXT PRIMARY KEY,
 				hostname TEXT,
+				version TEXT,
 				first_seen INTEGER NOT NULL,
 				last_seen INTEGER NOT NULL
 			);
@@ -1034,7 +1109,8 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			CREATE INDEX IF NOT EXISTS idx_client_usage_series ON client_usage(install_id, provider, model, recorded_at);
 			CREATE INDEX IF NOT EXISTS idx_client_usage_recorded ON client_usage(recorded_at);
 		`);
-		this.#ensureClientUsageAppColumn();
+		this.#ensureColumn("client_usage", "app", "TEXT NOT NULL DEFAULT ''");
+		this.#ensureColumn("clients", "version", "TEXT");
 
 		if (!this.#authCredentialsTableExists()) {
 			this.#createAuthCredentialsTable();
@@ -1169,13 +1245,11 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 				id INTEGER PRIMARY KEY CHECK (id = 1),
 				revision INTEGER NOT NULL
 			);
-			INSERT OR IGNORE INTO auth_change_revision (id, revision) VALUES (1, 0);
-			CREATE TEMP TABLE IF NOT EXISTS auth_local_change_revision (
-				id INTEGER PRIMARY KEY CHECK (id = 1),
-				revision INTEGER NOT NULL
-			);
-			INSERT OR IGNORE INTO auth_local_change_revision (id, revision) VALUES (1, 0);
 		`);
+		// `INSERT OR IGNORE` takes the write lock even when the row exists; read first.
+		if (this.#db.query("SELECT 1 FROM auth_change_revision WHERE id = 1").get() === null) {
+			this.#db.run("INSERT INTO auth_change_revision (id, revision) VALUES (1, 0)");
+		}
 		for (const table of ["auth_credentials", "auth_credential_blocks"] as const) {
 			for (const event of ["INSERT", "UPDATE", "DELETE"] as const) {
 				this.#db.run(`
@@ -1185,6 +1259,21 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 						UPDATE auth_change_revision SET revision = revision + 1 WHERE id = 1;
 					END;
 				`);
+			}
+		}
+	}
+
+	/** This connection's own change counter: TEMP objects, which never lock the shared database. */
+	#createLocalChangeTrackingObjects(): void {
+		this.#db.run(`
+			CREATE TEMP TABLE IF NOT EXISTS auth_local_change_revision (
+				id INTEGER PRIMARY KEY CHECK (id = 1),
+				revision INTEGER NOT NULL
+			);
+			INSERT OR IGNORE INTO auth_local_change_revision (id, revision) VALUES (1, 0);
+		`);
+		for (const table of ["auth_credentials", "auth_credential_blocks"] as const) {
+			for (const event of ["INSERT", "UPDATE", "DELETE"] as const) {
 				this.#db.run(`
 					CREATE TEMP TRIGGER IF NOT EXISTS auth_local_change_revision_${table}_${event.toLowerCase()}
 					AFTER ${event} ON main.${table}
@@ -1871,6 +1960,17 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		}
 	}
 
+	/**
+	 * Whether `row`'s opened `data` is the credential `expectedData` serializes. An external writer
+	 * can store the same credential with other formatting (Python `json.dumps()` spacing,
+	 * pretty-printing, key order); comparing bytes alone would refuse every CAS against such a row.
+	 */
+	#rowDataMatches(id: number, row: CredentialStateRow, expectedData: string): boolean {
+		if (row.data === expectedData) return true;
+		const credential = deserializeCredential({ id, ...row });
+		return credential !== null && credentialDataMatches(row.provider, credential, expectedData);
+	}
+
 	tryUpdateAuthCredentialIfMatches(
 		id: number,
 		expectedData: string,
@@ -1883,7 +1983,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		const matched = this.#db
 			.transaction((): boolean => {
 				const row = this.#credentialState(id);
-				if (!row || row.disabled_cause !== null || row.data !== expectedData) return false;
+				if (!row || row.disabled_cause !== null || !this.#rowDataMatches(id, row, expectedData)) return false;
 				if (lease && !this.#holdsCredentialRefreshLeaseStmt.get(id, lease.owner, lease.nowMs)) return false;
 				const serialized = serializeCredential(row.provider, credential);
 				if (!serialized) return false;
@@ -1925,7 +2025,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		return this.#db
 			.transaction((): boolean => {
 				const row = this.#credentialState(id);
-				if (!row || row.disabled_cause !== null || row.data !== expectedData) return false;
+				if (!row || row.disabled_cause !== null || !this.#rowDataMatches(id, row, expectedData)) return false;
 				if (lease && !this.#holdsCredentialRefreshLeaseStmt.get(id, lease.owner, lease.nowMs)) return false;
 				return this.#deleteStmt.run(normalizeDisabledCause(disabledCause), id).changes > 0;
 			})
@@ -2234,14 +2334,14 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	}
 
 	/**
-	 * Add the `app` attribution column to `client_usage` tables created before
-	 * it existed. `CREATE TABLE IF NOT EXISTS` skips established broker DBs, so
-	 * the column arrives via ALTER; legacy rows keep the `''` (unlabeled) app.
+	 * Add a column to a table created before it existed. `CREATE TABLE IF NOT
+	 * EXISTS` skips established broker DBs, so the column arrives via ALTER and
+	 * legacy rows take its default (`client_usage.app` `''` reads as unlabeled).
 	 */
-	#ensureClientUsageAppColumn(): void {
-		const columns = this.#db.query("PRAGMA table_info(client_usage)").all() as Array<{ name: string }>;
-		if (!columns.some(column => column.name === "app")) {
-			this.#db.run("ALTER TABLE client_usage ADD COLUMN app TEXT NOT NULL DEFAULT ''");
+	#ensureColumn(table: "client_usage" | "clients", column: string, definition: string): void {
+		const columns = this.#db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+		if (!columns.some(existing => existing.name === column)) {
+			this.#db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 		}
 	}
 
@@ -2249,10 +2349,11 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		const now = Date.now();
 		this.#db
 			.query(
-				`INSERT INTO clients (install_id, hostname, first_seen, last_seen) VALUES (?, ?, ?, ?)
-				 ON CONFLICT(install_id) DO UPDATE SET hostname = COALESCE(excluded.hostname, hostname), last_seen = excluded.last_seen`,
+				`INSERT INTO clients (install_id, hostname, version, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
+				 ON CONFLICT(install_id) DO UPDATE SET hostname = COALESCE(excluded.hostname, hostname),
+				 version = COALESCE(excluded.version, version), last_seen = excluded.last_seen`,
 			)
-			.run(report.installId, report.hostname ?? null, now, now);
+			.run(report.installId, report.hostname ?? null, report.version ?? null, now, now);
 		const app = report.app?.trim() ?? "";
 		const findBucket = this.#db.query(
 			`SELECT id FROM client_usage

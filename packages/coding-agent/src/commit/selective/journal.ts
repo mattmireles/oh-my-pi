@@ -3,9 +3,8 @@
  *
  * The journal lives beside the session artifacts (`<artifacts>/changes.jsonl`, large payloads under
  * `<artifacts>/blobs/`). Subagents adopt the root's artifact manager, so one journal covers the
- * whole agent tree. Edit tools append a {@link ChangeRecord} per write; the selective commit flow
- * appends a {@link CommitRecord} per commit it creates. Nothing else is recorded: what scripts,
- * formatters, and other processes change shows up only as the difference between recorded writes.
+ * whole agent tree. Edit tools append a {@link ChangeRecord} per write. Nothing else is recorded: what
+ * other programs, formatters, and processes change shows up only as the difference between recorded writes.
  *
  * One exception, kept apart from the chain: the bash tool reads the files its command names before and
  * after it ran (`observed-paths.ts`), and a difference becomes an {@link ObservedRecord}. It is
@@ -13,7 +12,8 @@
  * reaches `draft.ts`, so a commit and a replay see exactly what they saw before.
  *
  * The embedded shell reports what its own builtins and redirections wrote ({@link shellChangeSnapshots}),
- * so `sed -i`, `mv`, `rm` and `cat > file` are recorded like an edit tool's write.
+ * so `sed -i`, `mv`, `rm` and `cat > file` are recorded like an edit tool's write, and so is what
+ * the Python, Node and Bun it launches wrote; the eval kernels report each cell's writes (`eval/touch-log.ts`).
  *
  * A file is stored whole once, as it was before its first recorded write. Every later record holds
  * line changes against the content the previous record left ({@link ChangeRecord.gap},
@@ -25,12 +25,9 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { ShellFileChange } from "@oh-my-pi/pi-natives";
 import { isEnoent, logger } from "@oh-my-pi/pi-utils";
+import { CHANGE_BLOBS_DIR, CHANGE_JOURNAL_FILE } from "../../session/artifacts-dir-entries";
 import { changedRegionsWithin, fromLines, toLines } from "./attribution";
 
-/** Journal file name inside the artifacts directory. */
-const JOURNAL_FILE = "changes.jsonl";
-/** Blob directory name inside the artifacts directory. */
-const BLOB_DIR = "blobs";
 /** Larger snapshots are not stored; their record leaves the path without replayable history. */
 const MAX_SNAPSHOT_CHARS = 8 * 1024 * 1024;
 /** Deltas whose JSON is longer go to the blob store instead of the journal line. */
@@ -118,7 +115,6 @@ export interface ObservedRecord extends JournalAgent {
 }
 
 export type JournalRecord = ChangeRecord | CommitRecord | ObservedRecord;
-
 /** Content snapshot passed to {@link ChangeJournal.recordChange}; `null` = file absent. */
 export interface ChangeInput extends JournalAgent {
 	tool: string;
@@ -331,7 +327,6 @@ export class ChangeJournal {
 		this.#enqueue(() => this.#append({ type: "commit", at: Date.now(), ...record }));
 		return this.flush();
 	}
-
 	/** Resolve once every queued record is on disk. */
 	flush(): Promise<void> {
 		return this.#queue;
@@ -342,7 +337,7 @@ export class ChangeJournal {
 		await this.flush();
 		let text: string;
 		try {
-			text = await Bun.file(path.join(this.dir, JOURNAL_FILE)).text();
+			text = await Bun.file(path.join(this.dir, CHANGE_JOURNAL_FILE)).text();
 		} catch (error) {
 			if (isEnoent(error)) return [];
 			throw error;
@@ -351,7 +346,10 @@ export class ChangeJournal {
 		for (const line of text.split("\n")) {
 			if (!line) continue;
 			try {
-				records.push(JSON.parse(line) as JournalRecord);
+				const record = JSON.parse(line) as JournalRecord;
+				if (record.type === "change" || record.type === "observed" || record.type === "commit") {
+					records.push(record);
+				}
 			} catch {
 				// A torn final line from a crash mid-append; earlier records stay valid.
 			}
@@ -425,14 +423,14 @@ export class ChangeJournal {
 		});
 	}
 
-	async #append(record: JournalRecord): Promise<void> {
+	async #append(record: ChangeRecord): Promise<void> {
 		await this.#ensureDir();
-		await fs.appendFile(path.join(this.dir, JOURNAL_FILE), `${JSON.stringify(record)}\n`);
+		await fs.appendFile(path.join(this.dir, CHANGE_JOURNAL_FILE), `${JSON.stringify(record)}\n`);
 	}
 
 	async #ensureDir(): Promise<void> {
 		if (this.#dirReady) return;
-		await fs.mkdir(path.join(this.dir, BLOB_DIR), { recursive: true });
+		await fs.mkdir(path.join(this.dir, CHANGE_BLOBS_DIR), { recursive: true });
 		this.#dirReady = true;
 	}
 
@@ -476,7 +474,7 @@ export class ChangeJournal {
 		const key = `${bytes.byteLength.toString(36)}-${Bun.hash(bytes).toString(36)}`;
 		if (this.#storedBlobs.has(key)) return key;
 		await this.#ensureDir();
-		await Bun.write(path.join(this.dir, BLOB_DIR, key), Bun.gzipSync(bytes));
+		await Bun.write(path.join(this.dir, CHANGE_BLOBS_DIR, key), Bun.gzipSync(bytes));
 		this.#storedBlobs.add(key);
 		return key;
 	}
@@ -484,7 +482,7 @@ export class ChangeJournal {
 	/** Content of a blob; `undefined` when it is missing. */
 	async #loadBlob(key: string): Promise<string | undefined> {
 		try {
-			const bytes = await fs.readFile(path.join(this.dir, BLOB_DIR, key));
+			const bytes = await fs.readFile(path.join(this.dir, CHANGE_BLOBS_DIR, key));
 			return UTF8.decode(Bun.gunzipSync(bytes));
 		} catch (error) {
 			if (isEnoent(error)) return undefined;

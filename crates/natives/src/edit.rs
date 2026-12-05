@@ -42,7 +42,7 @@ use napi::{
 use napi_derive::napi;
 use omp_edit::{
 	EditError, EditMode, EditResult, Location, PathPolicy, Resolved, Session, UrlAnswer,
-	diff_string::{BlockContextSource, generate_diff_string},
+	diff_string::{BlockContextSource, LineDiff, generate_diff_string},
 	modes::{hashline, sloppy},
 	path_policy::{RecoveryGlob, canonical_key},
 	session::{ApplyRequest, EditWriter, PreviewBatch, SessionConfig, WriteRequest, WriteResponse},
@@ -285,8 +285,8 @@ impl EditStore {
 	}
 
 	/// Read `absolutePath` from disk and record it; null when the file is
-	/// unreadable or larger than 64 MiB. Past 4 MiB only the tag is returned:
-	/// no snapshot is retained.
+	/// unreadable or larger than 64 MiB, or the store is closed. Past 4 MiB
+	/// only the tag is returned: no snapshot is retained.
 	#[napi]
 	pub fn record_snapshot_file(
 		&self,
@@ -365,6 +365,12 @@ impl EditStore {
 	#[napi]
 	pub fn clear(&self) {
 		self.inner.clear();
+	}
+
+	/// Empty the store and drop every later write: its owner released it.
+	#[napi]
+	pub fn close(&self) {
+		self.inner.close();
 	}
 }
 
@@ -954,6 +960,29 @@ pub fn edit_diff_string(
 		streaming: false,
 	});
 	EditDiffResult { diff: output.diff, first_changed_line: output.first_changed_line }
+}
+
+/// Render a numbered diff on the blocking pool, or `null` if it exceeds the
+/// line edit budget.
+#[napi]
+pub async fn edit_diff_preview(
+	old_text: String,
+	new_text: String,
+	path: String,
+	max_edits: u32,
+) -> Result<Option<EditDiffResult>> {
+	napi::bindgen_prelude::spawn_blocking(move || {
+		let _work = native_work();
+		let diff = LineDiff::within(&old_text, &new_text, max_edits as usize)?;
+		let output =
+			diff.numbered(None, &BlockContextSource { path: Some(&path), ..Default::default() });
+		Some(EditDiffResult {
+			diff:               output.diff,
+			first_changed_line: output.first_changed_line,
+		})
+	})
+	.await
+	.map_err(reason)
 }
 
 /// Tool description markdown for `mode`.

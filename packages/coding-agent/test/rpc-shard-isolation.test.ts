@@ -321,7 +321,7 @@ describe("rpc-shard: two sessions in one engine", () => {
 
 	test("a setting that drives process-wide state differently from the shard's is refused at open", async () => {
 		const attempts = await Promise.all(
-			[true, false].map(value => client.request({ type: "shard_open", session: `fx${value}`, cwd: mkdir(home.root, `fx-${value}`), settings: { "secrets.enabled": value } })),
+			["auto", "on"].map(value => client.request({ type: "shard_open", session: `fx${value}`, cwd: mkdir(home.root, `fx-${value}`), settings: { "secrets.enabled": value } })),
 		);
 		const refused = attempts.filter(response => response.success === false);
 		expect(refused).toHaveLength(1);

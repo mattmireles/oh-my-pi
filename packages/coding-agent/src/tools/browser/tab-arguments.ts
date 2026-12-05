@@ -1,4 +1,5 @@
 import { ToolError } from "../tool-errors";
+import type { ReadableExtractOptions, ReadableFormat } from "./readable";
 
 /** `tab.press(key, {selector})`; a `press(selector, key)` call (a string second argument) means the same. */
 export function pressArgs<S>(
@@ -58,6 +59,32 @@ export function optionalSelectorArgs<O extends object>(
 	return { selector: selector ?? undefined, opts };
 }
 
+/** `tab.extract` options; `format` names the format when no positional one is given. */
+export interface ExtractOptions extends ReadableExtractOptions {
+	format?: ReadableFormat;
+}
+
+/**
+ * Split the arguments of `tab.extract(format?, opts?)` the way {@link optionalSelectorArgs} splits a selector: a plain
+ * object alone is the options, as Python keyword arguments pass it. A positional format wins over the options'
+ * `format`; a format other than `"markdown"` (the default) or `"text"` is refused.
+ */
+export function extractArgs(
+	formatArg: unknown,
+	optsArg: ExtractOptions | undefined,
+): { format: ReadableFormat; opts: ReadableExtractOptions } {
+	const { selector, opts } = optionalSelectorArgs(formatArg, optsArg);
+	const { format: optionsFormat, ...readable } = opts ?? {};
+	const format = selector ?? optionsFormat ?? "markdown";
+	if (format !== "markdown" && format !== "text") {
+		const got = typeof format === "string" ? JSON.stringify(format) : typeof format;
+		throw new ToolError(
+			`tab.extract() format must be "markdown" or "text", got ${got}; selector, outline and filter are options: extract(format?, {selector?, outline?, filter?})`,
+		);
+	}
+	return { format, opts: readable };
+}
+
 /** The delta keys `scroll({…})`/`wheel({…})` reads; an object with none of them names no scroll. */
 const SCROLL_DELTA_KEYS = ["deltaX", "deltaY", "x", "y"] as const;
 
@@ -106,4 +133,16 @@ export function scrollDeltas(label: string, deltaX: unknown, deltaY: unknown): {
 		);
 	}
 	return { deltaX: x, deltaY: y };
+}
+
+/** `tab.scroll(dx, dy, opts?)` and `tab.scroll({x, y}, opts?)` as deltas and options; the object form takes its options second. */
+export function scrollArgs(
+	dxArg: unknown,
+	dyArg: unknown,
+	scrollOpts: { selector?: string } | undefined,
+): { dx: number; dy: number; opts: { selector?: string } | undefined } {
+	const objectForm = typeof dxArg === "object" && dxArg !== null;
+	const { deltaX: dx, deltaY: dy } = scrollDeltas("tab.scroll()", dxArg, objectForm ? undefined : dyArg);
+	const opts = objectForm ? (dyArg as { selector?: string } | undefined) : scrollOpts;
+	return { dx, dy, opts };
 }
