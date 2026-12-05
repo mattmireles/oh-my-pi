@@ -819,3 +819,49 @@ describe("rpc-shard: a session's cwd moves without moving the process or its sib
 		}
 	}, 180_000);
 });
+
+describe("rpc-shard: two sessions in one folder read it as separate processes would", () => {
+	test("a project rule edited after A opened is what B sees at open; a project config edit reaches the running session live", async () => {
+		const model = startMockModel();
+		const home = createShardHome(model.url);
+		const client = new ShardClient(home);
+		try {
+			await client.ready();
+			const folder = mkdir(home.root, "same-folder");
+			fs.mkdirSync(path.join(folder, ".omp", "rules"), { recursive: true });
+			const rule = path.join(folder, ".omp", "rules", "tag-rule.md");
+			const writeRule = (text: string) => fs.writeFileSync(rule, `---\ndescription: tag\nalwaysApply: true\n---\n${text}\n`);
+			writeRule("RULE-VERSION-ONE");
+			expect((await client.open("a", { cwd: folder })).success).toBe(true);
+			expect((await state(client, "a")).systemPrompt.join("\n")).toContain("RULE-VERSION-ONE");
+			writeRule("RULE-VERSION-TWO");
+			expect((await client.open("b", { cwd: folder })).success).toBe(true);
+			const promptB = (await state(client, "b")).systemPrompt.join("\n");
+			expect(promptB).toContain("RULE-VERSION-TWO");
+			expect(promptB).not.toContain("RULE-VERSION-ONE");
+			// A keeps what it loaded, as a running process would.
+			expect((await state(client, "a")).systemPrompt.join("\n")).toContain("RULE-VERSION-ONE");
+
+			// Live project config: A narrows its bash output by editing the folder's config; the other folder is untouched.
+			const other = mkdir(home.root, "other-folder");
+			expect((await client.open("c", { cwd: other })).success).toBe(true);
+			const command = "printf 'x%.0s' $(seq 1 300); echo";
+			const width = async (session: string) =>
+				dataOf<{ output: string }>(await client.command(session, { type: "bash", command })).output.replaceAll(/[^x]/g, "").length;
+			expect(await width("a")).toBe(300);
+			fs.mkdirSync(path.join(folder, ".omp"), { recursive: true });
+			fs.writeFileSync(path.join(folder, ".omp", "config.yml"), "tools:\n  outputMaxColumns: 40\n");
+			let narrowed = 300;
+			for (let attempt = 0; attempt < 60 && narrowed >= 300; attempt++) {
+				await Bun.sleep(250);
+				narrowed = await width("a");
+			}
+			expect(narrowed).toBeLessThan(300);
+			expect(await width("c")).toBe(300);
+		} finally {
+			await client.stop();
+			model.stop();
+			home.cleanup();
+		}
+	}, 120_000);
+});

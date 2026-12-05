@@ -814,7 +814,10 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 	return async (spec, shardSessionId) => {
 		const cwd = spec.cwd;
 		if (await directoryIsMissing(cwd, { strict: true })) throw new Error(`Working directory does not exist: ${cwd}`);
-		let nextSettings = await args.settings.cloneForCwd(cwd);
+		const sessionBase = await args.settings.cloneForCwd(cwd);
+		// A per-process chat applies on-disk edits of its project config live; the session's own settings do the same.
+		sessionBase.startWatching({ shardSession: true });
+		let nextSettings = sessionBase;
 		// The host's per-session choices, applied as settings the session cannot persist. Subagents stay on
 		// the main thread: the worker pool is one process-wide object bound to the newest session.
 		nextSettings = nextSettings.overlay({
@@ -905,6 +908,28 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 				deferRetryFallbackValidation: true,
 			});
 			const { session } = created;
+			session.addDisposer(() => sessionBase.stopWatching());
+			// Parked subagents revive from their transcript for this session (its own lifecycle manager, inside its scope).
+			const reviveContext = {
+				session,
+				authStorage: args.authStorage,
+				modelRegistry: args.modelRegistry,
+				settings: nextSettings,
+				enableLsp: nextOptions.enableLsp ?? true,
+				eventBus,
+				subagentEventBus,
+			};
+			let revive: PersistedSubagentReviverFactory | undefined;
+			AgentLifecycleManager.global().setPersistedSubagentReviverFactory(
+				async ref => {
+					if (!revive) {
+						const { createPersistedSubagentReviverFactory } = await import("./task/persisted-revive");
+						revive ??= createPersistedSubagentReviverFactory(reviveContext);
+					}
+					return revive(ref);
+				},
+				() => Math.trunc(Number(cfgTaskAgentIdleTtlMs.get(nextSettings)) || 0),
+			);
 			try {
 				const requestedTools = reparsedArgs?.tools ?? args.parsedArgs.tools;
 				if (requestedTools) validateToolNames(requestedTools, session.getAllToolNames());
@@ -938,6 +963,9 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 				mcpManager: created.mcpManager,
 				modelFallbackMessage: created.modelFallbackMessage,
 			};
+		}).catch(error => {
+			sessionBase.stopWatching();
+			throw error;
 		});
 	};
 }

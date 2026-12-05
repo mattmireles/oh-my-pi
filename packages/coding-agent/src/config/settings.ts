@@ -1502,8 +1502,15 @@ export class Settings {
 	 * persisting process-global instance watches; other instances ignore the
 	 * call. Stopped by {@link stopWatching} / {@link cancelPendingSaves}.
 	 */
-	startWatching(): void {
-		if (this.#watchingFiles || !this.#persist || this.#savesCancelled || globalInstance !== this) return;
+	startWatching(options: { shardSession?: boolean } = {}): void {
+		// A shard session's own persisting instance watches too: it plays the role the process-global one plays in a worker.
+		if (
+			this.#watchingFiles ||
+			!this.#persist ||
+			this.#savesCancelled ||
+			(globalInstance !== this && options.shardSession !== true)
+		)
+			return;
 		this.#watchingFiles = true;
 		this.#syncConfigPolls();
 	}
