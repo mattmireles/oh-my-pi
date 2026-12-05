@@ -8,6 +8,7 @@
  * opt-in continuation driver keyed to agent lifecycle events instead of an
  * editor idle window.
  */
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { Goal } from "../../tools/details/goal";
 import { logger } from "@oh-my-pi/pi-utils";
 import { cfgGoalContinuationModes, cfgGoalEnabled } from "../../goals/settings";
@@ -382,8 +383,9 @@ export class RpcGoalController {
 	 * event so a continuation is admitted before settlement is evaluated.
 	 */
 	observe(event: AgentSessionEvent): void {
-		if (event.type === "message_start" && event.message.role === "user" && !event.message.synthetic) {
-			// A host prompt re-arms continuation after a no-progress stop.
+		if (event.type === "message_start" && isHostUserMessage(event.message)) {
+			// A host prompt (including `/skill:...` custom prompts attributed to the user)
+			// re-arms continuation after a no-progress stop or host abort.
 			this.#resetContinuation();
 			return;
 		}
@@ -490,6 +492,13 @@ export class RpcGoalController {
 			reportControllerError(error);
 		});
 	}
+}
+
+function isHostUserMessage(message: AgentMessage): boolean {
+	if (message.role === "user") {
+		return !message.synthetic && message.attribution !== "agent";
+	}
+	return message.role === "custom" && message.attribution === "user";
 }
 
 function reportControllerError(error: unknown): void {

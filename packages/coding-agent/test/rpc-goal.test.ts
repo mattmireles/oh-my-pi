@@ -775,4 +775,69 @@ describe("RpcGoalController continuation gate", () => {
 		await yields(agentEnd);
 		expect(admitted).toEqual([C, C, C]);
 	});
+
+	test("a user-attributed skill prompt re-arms continuation after a host abort and clears a steered continuation turn", async () => {
+		const admitted: string[] = [];
+		const { controller } = fakeSession(async customType => {
+			admitted.push(customType);
+			return true;
+		});
+		const skillPrompt = {
+			type: "message_start",
+			message: { role: "custom", customType: "skill-prompt", content: "write notes", attribution: "user" },
+		} as unknown as AgentSessionEvent;
+
+		// A host abort stops continuation until the user acts again.
+		controller.stopForHostAbort();
+		controller.observe(agentEnd);
+		await nextMacrotask();
+		expect(admitted).toEqual([]);
+
+		// Invoking a /skill:... command is a user action and must re-arm continuation.
+		controller.observe(skillPrompt);
+		controller.observe(agentEnd);
+		await nextMacrotask();
+		expect(admitted).toEqual(["goal-continuation"]);
+
+		// If a /skill:... prompt steers a running continuation turn, the resulting turn must not
+		// be miscounted as a no-progress continuation turn.
+		controller.observe(skillPrompt);
+		controller.observe(agentEnd);
+		await nextMacrotask();
+		expect(admitted).toEqual(["goal-continuation", "goal-continuation"]);
+	});
+
+	test("agent-attributed and synthetic messages never re-arm continuation after a host abort", async () => {
+		const admitted: string[] = [];
+		const { controller } = fakeSession(async customType => {
+			admitted.push(customType);
+			return true;
+		});
+		const agentUserMsg = {
+			type: "message_start",
+			message: { role: "user", content: [], attribution: "agent" },
+		} as unknown as AgentSessionEvent;
+		const syntheticUserMsg = {
+			type: "message_start",
+			message: { role: "user", content: [], synthetic: true },
+		} as unknown as AgentSessionEvent;
+		const asyncResultMsg = {
+			type: "message_start",
+			message: { role: "custom", customType: "async-result", content: "done", attribution: "agent" },
+		} as unknown as AgentSessionEvent;
+
+		controller.stopForHostAbort();
+		for (const msg of [agentUserMsg, syntheticUserMsg, asyncResultMsg]) {
+			controller.observe(msg);
+			controller.observe(agentEnd);
+			await nextMacrotask();
+			expect(admitted).toEqual([]);
+		}
+
+		// A real host user prompt still re-arms it.
+		controller.observe(hostInput);
+		controller.observe(agentEnd);
+		await nextMacrotask();
+		expect(admitted).toEqual(["goal-continuation"]);
+	});
 });
