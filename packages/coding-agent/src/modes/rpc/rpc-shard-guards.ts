@@ -55,6 +55,15 @@ export function installShardGuards(options: ShardGuardOptions): void {
 	}) as typeof process.exit;
 	Reflect.set(exitGuard, postmortem.NATIVE_PROCESS_EXIT, nativeExit);
 	process.exit = exitGuard;
+	// Bun's `process.exit` falls through to `reallyExit`: guard it the same way.
+	if (typeof process.reallyExit === "function") {
+		const nativeReally = process.reallyExit;
+		const reallyGuard = ((code?: number) => {
+			throw new ShardProcessExitError(code);
+		}) as typeof process.reallyExit;
+		Reflect.set(reallyGuard, postmortem.NATIVE_PROCESS_EXIT, nativeReally);
+		process.reallyExit = reallyGuard;
+	}
 
 	process.chdir = ((directory: string) => {
 		throw new Error(`process.chdir(${directory}) called inside a sharded engine: sessions carry their own cwd`);
