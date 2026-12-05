@@ -5,6 +5,7 @@ import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { getActiveSkills, setActiveSkills } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import { getActiveRules, setActiveRules } from "@oh-my-pi/pi-coding-agent/capability/rule";
+import { getTab, getTabsMapForTest, listTabs } from "@oh-my-pi/pi-coding-agent/tools/browser/tab-supervisor";
 import { ScopedGlobal, type ShardSessionScope, withShardSession } from "@oh-my-pi/pi-utils";
 
 const scopeA: ShardSessionScope = { sessionId: "a", cwd: "/tmp/a" };
@@ -55,6 +56,23 @@ describe("process globals inside a shard session scope", () => {
 		withShardSession(scopeA, () => setActiveRules([]));
 		expect(withShardSession(scopeB, () => getActiveSkills())).toEqual([]);
 		expect(withShardSession(scopeB, () => getActiveRules())).toEqual([]);
+	});
+});
+
+describe("browser tabs inside a shard session scope", () => {
+	test("a tab named main is each session's own, and one session's tab map never lists or finds the other's", () => {
+		const tab = (name: string) => ({ name, state: "alive", backend: "worker", info: {}, pending: new Map() }) as never;
+		withShardSession(scopeA, () => getTabsMapForTest().set("main", tab("main")));
+		expect(withShardSession(scopeA, () => getTab("main")?.name)).toBe("main");
+		expect(withShardSession(scopeB, () => getTab("main"))).toBeUndefined();
+		expect(withShardSession(scopeB, () => listTabs())).toEqual([]);
+		// B opens its own "main": A's tab is untouched, and removing B's leaves A's.
+		withShardSession(scopeB, () => getTabsMapForTest().set("main", tab("main")));
+		expect(withShardSession(scopeA, () => getTabsMapForTest().size)).toBe(1);
+		withShardSession(scopeB, () => getTabsMapForTest().delete("main"));
+		expect(withShardSession(scopeA, () => getTab("main")?.name)).toBe("main");
+		expect(getTab("main")).toBeUndefined();
+		withShardSession(scopeA, () => getTabsMapForTest().delete("main"));
 	});
 });
 

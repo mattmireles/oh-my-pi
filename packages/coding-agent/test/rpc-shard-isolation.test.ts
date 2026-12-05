@@ -906,3 +906,52 @@ describe("rpc-shard: language servers are per session", () => {
 		}
 	}, 180_000);
 });
+
+describe("rpc-shard: debug sessions are per session", () => {
+	test("each session debugs through its own adapter; ending one terminates only its own", async () => {
+		const model = startMockModel();
+		const home = createShardHome(model.url);
+		const client = new ShardClient(home);
+		const adapter = path.resolve(import.meta.dir, "fixtures", "stub-dap-adapter.ts");
+		const count = (): number => {
+			const out = Bun.spawnSync(["pgrep", "-f", adapter]).stdout.toString().trim();
+			return out ? out.split("\n").length : 0;
+		};
+		try {
+			await client.ready();
+			const folder = mkdir(home.root, "dap-folder");
+			fs.mkdirSync(path.join(folder, ".omp"), { recursive: true });
+			fs.writeFileSync(
+				path.join(folder, ".omp", "dap.json"),
+				JSON.stringify({ adapters: { stub: { command: process.execPath, args: ["--no-env-file", adapter], fileTypes: [".stub"], languages: ["stub"] } } }),
+			);
+			fs.writeFileSync(path.join(folder, "prog.stub"), "x\n");
+			expect((await client.open("a", { cwd: folder, settings: { "debug.enabled": true } })).success).toBe(true);
+			expect((await client.open("b", { cwd: folder, settings: { "debug.enabled": true } })).success).toBe(true);
+			const launch = `CALL debug ${JSON.stringify({ action: "launch", program: path.join(folder, "prog.stub"), adapter: "stub" })}`;
+			const launched = toolResults(await client.prompt("a", launch, 90_000)).find(result => result.toolName === "debug");
+			expect(launched?.isError, launched?.text).toBe(false);
+			expect(count()).toBe(1);
+			// B has no debug session of its own yet: A's is not "the active session" for B.
+			const before = toolResults(await client.prompt("b", `CALL debug ${JSON.stringify({ action: "sessions" })}`)).find(result => result.toolName === "debug");
+			expect(before?.text).not.toContain("stub");
+			const launchedB = toolResults(await client.prompt("b", launch, 90_000)).find(result => result.toolName === "debug");
+			expect(launchedB?.isError, launchedB?.text).toBe(false);
+			expect(count()).toBe(2);
+			expect((await client.request({ type: "shard_close", session: "a" })).success).toBe(true);
+			let remaining = count();
+			for (let attempt = 0; attempt < 60 && remaining !== 1; attempt++) {
+				await Bun.sleep(250);
+				remaining = count();
+			}
+			expect(remaining).toBe(1);
+			const threads = toolResults(await client.prompt("b", `CALL debug ${JSON.stringify({ action: "threads" })}`)).find(result => result.toolName === "debug");
+			expect(threads?.isError, threads?.text).toBe(false);
+			expect(threads?.text).toContain("stub-thread");
+		} finally {
+			await client.stop();
+			model.stop();
+			home.cleanup();
+		}
+	}, 180_000);
+});
