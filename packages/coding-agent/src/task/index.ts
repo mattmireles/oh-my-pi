@@ -23,7 +23,7 @@ import type {
 	ToolSpeculationPolicy,
 } from "@oh-my-pi/pi-agent-core";
 import type { Usage } from "@oh-my-pi/pi-ai";
-import { $env, isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
+import { $env, isRecord, logger, prompt, scopedMap } from "@oh-my-pi/pi-utils";
 import type { ToolSession } from "..";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type { Settings } from "../config/settings";
@@ -609,8 +609,8 @@ class TaskJobError extends AsyncJobError {}
  * The memo tracks the live `discoverAgents` binding, so a test spy invalidates
  * both caches automatically.
  */
-const discoveryMemo = new Map<string, Promise<DiscoveryResult>>();
-const discoverySnapshots = new Map<string, AgentDefinition[]>();
+const discoveryMemo = scopedMap<string, Promise<DiscoveryResult>>();
+const discoverySnapshots = scopedMap<string, AgentDefinition[]>();
 let discoveryMemoFn: typeof discoverAgents | undefined;
 
 function discoveryCacheKey(

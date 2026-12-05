@@ -1,11 +1,12 @@
 import { executeShell } from "@oh-my-pi/pi-natives";
-import { $envExact, directoryIsEnterable, getProjectDir, logger, ptree, untilAborted } from "@oh-my-pi/pi-utils";
+import { $envExact, directoryIsEnterable, getProjectDir, getSafeProjectCwd, isShardProcess, logger, ptree, scopedMap, untilAborted } from "@oh-my-pi/pi-utils";
 
 const COMMAND_FAILURE_RETRY_MS = 30_000;
-const commandResultCache = new Map<string, string>();
-const commandFailureRetryAt = new Map<string, number>();
-const commandInFlight = new Map<string, Promise<string | undefined>>();
-const commandGeneration = new Map<string, number>();
+// Per shard session inside a shard: a `!cmd` value that depends on the cwd or its project config must not be served from a sibling.
+const commandResultCache = scopedMap<string, string>();
+const commandFailureRetryAt = scopedMap<string, number>();
+const commandInFlight = scopedMap<string, Promise<string | undefined>>();
+const commandGeneration = scopedMap<string, number>();
 
 /** Materialize request headers for models and discovery without property-access side effects. */
 export type ConfigHeaderResolver = (signal?: AbortSignal) => Promise<Record<string, string> | undefined>;
@@ -64,7 +65,7 @@ async function executeCommand(valueConfig: string): Promise<string | undefined> 
 
 	const generation = commandGeneration.get(command) ?? 0;
 	const promise: Promise<string | undefined> = (async () => {
-		const cwd = getProjectDir();
+		const cwd = isShardProcess() ? getSafeProjectCwd() : getProjectDir();
 		if (!(await directoryIsEnterable(cwd))) return undefined;
 		return await runShellCommand(command, 10_000, cwd);
 	})()

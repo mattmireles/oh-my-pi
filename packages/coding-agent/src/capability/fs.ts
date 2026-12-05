@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { scopedMap } from "@oh-my-pi/pi-utils";
 
-const contentCache = new Map<string, string | null>();
-const dirCache = new Map<string, fs.Dirent[]>();
+// Per shard session inside a shard, so a session reads its folder as a fresh process would, not what a sibling cached.
+const contentCache = scopedMap<string, string | null>();
+const dirCache = scopedMap<string, fs.Dirent[]>();
 
 function resolvePath(filePath: string): string {
 	return path.resolve(filePath);

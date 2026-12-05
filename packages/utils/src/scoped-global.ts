@@ -34,3 +34,20 @@ export class ScopedGlobal<T> {
 		return created;
 	}
 }
+
+/**
+ * A `Map` that is one map per process outside a shard session and one per session inside one. It is a
+ * drop-in for a module-level `new Map()` cache whose entries depend on the caller's cwd or settings: each
+ * session fills its own, so two sessions in the same folder never serve each other's stale reads.
+ */
+export function scopedMap<K, V>(): Map<K, V> {
+	const slot = new ScopedGlobal<Map<K, V>>();
+	const current = (): Map<K, V> => slot.getOrCreate(() => new Map<K, V>());
+	return new Proxy({} as Map<K, V>, {
+		get(_target, key) {
+			const map = current();
+			const value = Reflect.get(map, key, map);
+			return typeof value === "function" ? value.bind(map) : value;
+		},
+	});
+}
