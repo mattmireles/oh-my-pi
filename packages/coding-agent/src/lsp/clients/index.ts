@@ -1,3 +1,4 @@
+import { scopedMap } from "@oh-my-pi/pi-utils";
 import type { LinterClient, ServerConfig } from "../../lsp/types";
 import { LspLinterClient } from "./lsp-linter-client";
 
@@ -13,7 +14,7 @@ export { LspLinterClient } from "./lsp-linter-client";
 export { SwiftLintClient } from "./swiftlint-client";
 
 // Cache of linter clients by server name + cwd
-const clientCache = new Map<string, LinterClient>();
+const clientCache = scopedMap<string, LinterClient>();
 
 /**
  * Get or create a linter client for a server configuration.

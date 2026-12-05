@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import * as timers from "node:timers/promises";
-import { logger, ptree, untilAborted } from "@oh-my-pi/pi-utils";
+import { logger, ptree, ScopedGlobal, untilAborted } from "@oh-my-pi/pi-utils";
 import { NON_INTERACTIVE_ENV } from "../exec/non-interactive-env";
 import { DapClient } from "./client";
 import type {
@@ -1888,4 +1888,12 @@ export class DapSessionManager {
 	}
 }
 
-export const dapSessionManager = new DapSessionManager();
+/** One debug-session manager per process; one per shard session inside a shard (so "the active session" is the caller's own). */
+const dapSessionManagers = new ScopedGlobal<DapSessionManager>();
+export const dapSessionManager: DapSessionManager = new Proxy({} as DapSessionManager, {
+	get(_target, key) {
+		const manager = dapSessionManagers.getOrCreate(() => new DapSessionManager());
+		const value = Reflect.get(manager, key, manager);
+		return typeof value === "function" ? value.bind(manager) : value;
+	},
+});

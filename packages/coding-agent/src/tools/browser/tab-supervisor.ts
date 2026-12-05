@@ -8,6 +8,7 @@ import {
 	untilAborted,
 	withTimeout,
 	workerHostEntry,
+	scopedMap,
 } from "@oh-my-pi/pi-utils";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { resolveImageMaxEdge, resolveImageTokenization } from "@oh-my-pi/pi-catalog/compat/image-tokenization";
@@ -278,7 +279,8 @@ export interface ReleaseTabOptions {
 	timeoutMs?: number;
 }
 
-const tabs = new Map<string, TabSession>();
+// Browser tabs are per shard session inside a shard (a tab named "main" is one session's own); a session's end reaps only its tabs.
+const tabs = scopedMap<string, TabSession>();
 // Headless targets a worker created before dying during init (page-created).
 // A killed worker can't close its own page; the supervisor closes the
 // recorded target instead. A shared browser's other targets must never be
@@ -291,7 +293,7 @@ type ExitTrackedWorker = WorkerHandle & { [kWorkerExited]?: true };
 // Per-name acquisition chain: serializes concurrent `acquireTab` calls for the
 // same tab name so the existence check and `tabs.set` (separated by several
 // awaits) cannot interleave and leak a worker + browser refCount.
-const acquireChains = new Map<string, Promise<void>>();
+const acquireChains = scopedMap<string, Promise<void>>();
 const GRACE_MS = 750;
 const WORKER_RECOVERY_TIMEOUT_MS = 5_000;
 // Staging folders of closed tabs are swept at most this often (see `sweepUploadStaging`).
@@ -315,7 +317,7 @@ const OPEN_NAVIGATION_REPORT_MS = 500;
 // Names of tabs the supervisor force-killed (timeout past grace, failed recycle),
 // mapped to the kill reason. Lets the next `run` on that name explain WHY the tab
 // vanished instead of a bare "not alive". Cleared when the name is opened again.
-const killedTabs = new Map<string, string>();
+const killedTabs = scopedMap<string, string>();
 const DEFAULT_TAB_CLOSE_TIMEOUT_MS = 5_000;
 // What every worker replacement resets, for results that report one.
 const WORKER_RESETS =

@@ -10,6 +10,9 @@ import {
 	ptree,
 	stableStringifyJson,
 	untilAborted,
+	ScopedGlobal,
+	scopedMap,
+	scopedSet,
 } from "@oh-my-pi/pi-utils";
 import { encodeMessageFrame, MessageFramer } from "../jsonrpc/message-framing";
 import { ToolAbortError, ToolError, throwIfAborted } from "../tools/tool-errors";
@@ -83,17 +86,19 @@ export class LspRequestTimeoutError extends Error {
 // Client State
 // =============================================================================
 
-const clients = new Map<string, LspClient>();
+// Language-server state is per shard session inside a shard: one server per (session, server, root), so two
+// sessions in one folder never share diagnostics state, and one session ending stops only its own servers.
+const clients = scopedMap<string, LspClient>();
 interface PendingClient {
 	promise: Promise<LspClient>;
 	cwd: string;
 	config: ServerConfig;
 	token: symbol;
 }
-const clientLocks = new Map<string, PendingClient>();
-const invalidatedClientKeys = new Set<string>();
-const clientReloadBarriers = new Map<string, Promise<unknown>>();
-const fileOperationLocks = new Map<string, Promise<void>>();
+const clientLocks = scopedMap<string, PendingClient>();
+const invalidatedClientKeys = scopedSet<string>();
+const clientReloadBarriers = scopedMap<string, Promise<unknown>>();
+const fileOperationLocks = scopedMap<string, Promise<void>>();
 /**
  * URIs whose server overlay OMP has intentionally advanced ahead of the on-disk
  * file for an in-flight write/edit: the writethrough syncs the new (and possibly
@@ -102,16 +107,16 @@ const fileOperationLocks = new Map<string, Promise<void>>();
  * {@link beginPendingDiskWrite}/{@link endPendingDiskWrite} so overlapping writes
  * to the same file stay marked until the last one commits.
  */
-const pendingDiskWrites = new Map<string, number>();
+const pendingDiskWrites = scopedMap<string, number>();
 
 /** Negative cache of recent init failures so a broken server fails fast instead of re-spawning per call. */
 const INIT_FAILURE_BACKOFF_MS = 3 * 60 * 1000;
-const initFailures = new Map<string, { at: number; message: string }>();
+const initFailures = scopedMap<string, { at: number; message: string }>();
 const READER_EXIT_GRACE_MS = 100;
 
 // Idle timeout configuration (disabled by default)
 let idleTimeoutMs: number | null = null;
-let idleCheckInterval: NodeJS.Timeout | null = null;
+const idleCheck = new ScopedGlobal<NodeJS.Timeout>();
 const IDLE_CHECK_INTERVAL_MS = 60 * 1000;
 
 // Shared server mode: language servers hosted by the omp daemon's `lsp` module, one
@@ -365,7 +370,7 @@ function maybeStartIdleChecker(client?: LspClient): void {
  * Exported for tests.
  */
 export function isIdleCheckerRunning(): boolean {
-	return idleCheckInterval !== null;
+	return idleCheck.get() !== undefined;
 }
 
 /**
@@ -402,18 +407,21 @@ export async function checkIdleClients(): Promise<void> {
 }
 
 function startIdleChecker(): void {
-	if (idleCheckInterval) return;
-	idleCheckInterval = logger.withoutContext(() =>
-		setInterval(() => {
-			void checkIdleClients();
-		}, IDLE_CHECK_INTERVAL_MS),
+	if (idleCheck.get()) return;
+	idleCheck.set(
+		logger.withoutContext(() =>
+			setInterval(() => {
+				void checkIdleClients();
+			}, IDLE_CHECK_INTERVAL_MS),
+		),
 	);
 }
 
 function stopIdleChecker(): void {
-	if (idleCheckInterval) {
-		clearInterval(idleCheckInterval);
-		idleCheckInterval = null;
+	const timer = idleCheck.get();
+	if (timer) {
+		clearInterval(timer);
+		idleCheck.set(undefined);
 	}
 }
 

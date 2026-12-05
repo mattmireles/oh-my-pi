@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { $which, isRecord, logger, pathIsWithin, type WhichOptions } from "@oh-my-pi/pi-utils";
+import { $which, isRecord, logger, pathIsWithin, scopedMap, type WhichOptions } from "@oh-my-pi/pi-utils";
 import { YAML } from "bun";
 import type { ClaudePluginRoot } from "../discovery/helpers";
 import {
@@ -567,7 +567,7 @@ function serverHandlesFile(serverConfig: ServerConfig, filePath: string): boolea
 }
 
 // Cache config per cwd to avoid repeated file I/O
-export const configCache = new Map<string, LspConfig>();
+export const configCache = scopedMap<string, LspConfig>();
 
 export function getConfig(cwd: string): LspConfig {
 	let config = configCache.get(cwd);

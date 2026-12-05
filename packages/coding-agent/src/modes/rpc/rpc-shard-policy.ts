@@ -21,13 +21,10 @@ export const SHARD_REFUSED_COMMANDS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Features a shard session runs without, as `settings` it cannot override. Each keeps process-wide state
- * a sibling would see (browser tabs by name, one debug-session map, language servers and file caches per
- * cwd, one audio device); a model asking for the tool gets the engine's ordinary "no such tool" error.
+ * Features a shard session runs without, as `settings` it cannot override. Only speech remains: the process
+ * has one audio device. Language servers, browsers and debug sessions are per shard session (their registries
+ * are scoped), so they are on.
  */
 export const SHARD_DISABLED_FEATURES: Readonly<Record<string, boolean>> = {
-	"browser.enabled": false,
-	"debug.enabled": false,
-	"lsp.enabled": false,
 	"stt.enabled": false,
 };

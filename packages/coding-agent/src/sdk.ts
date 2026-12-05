@@ -167,7 +167,8 @@ import { type FileSlashCommand, loadSlashCommands as loadSlashCommandsInternal }
 import type { HindsightSessionStateApi } from "./hindsight/state";
 import { LocalProtocolHandler, type LocalProtocolOptions, outRepliesActive } from "./internal-urls";
 import { onJudgeRejection } from "./judgment";
-import { holdSharedLsp } from "./lsp/client";
+import { holdSharedLsp, shutdownAll as shutdownLspClients } from "./lsp/client";
+import { dapSessionManager } from "./dap/session";
 import { holdSharedMcp } from "./mcp/host/access";
 import { LSP_STARTUP_EVENT_CHANNEL, type LspStartupEvent } from "./lsp/startup-events";
 import {
@@ -6253,6 +6254,13 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			if (enableLsp) {
 				cfgLspShared.listen(session, shared => sharedLsp.set(shared));
 			}
+		} else if (options.shardSession) {
+			// A shard session owns its language servers and debug sessions (their registries are per session):
+			// its end stops them, never a sibling's.
+			if (enableLsp) disposeCallbacks.add(() => shutdownLspClients());
+			disposeCallbacks.add(async () => {
+				await dapSessionManager.terminate(undefined, 3_000).catch(() => undefined);
+			});
 		}
 		// Re-applied live on `mcp.shared` changes; attached servers stay where they
 		// are until they are reconnected.

@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { isCompiledBinary, logger, untilAborted, workerHostEntry } from "@oh-my-pi/pi-utils";
+import { isCompiledBinary, logger, scopedMap, untilAborted, workerHostEntry } from "@oh-my-pi/pi-utils";
 import type { Subprocess } from "bun";
 import type { Browser } from "puppeteer-core";
 import { ToolAbortError } from "../tool-errors";
@@ -113,12 +113,13 @@ export interface ReleaseBrowserOptions {
 	resource?: string;
 }
 
-const browsers = new Map<string, BrowserHandle>();
+// One browser instance per shard session inside a shard: sessions never share a Chromium, its cookies or its profile.
+const browsers = scopedMap<string, BrowserHandle>();
 /**
  * In-flight opens by browser key, so concurrent acquisitions share one launch instead of storming Chromium.
  * `settled` resolves once the open settles or its caller aborts, whichever comes first.
  */
-const pendingOpens = new Map<string, { settled: Promise<void> }>();
+const pendingOpens = scopedMap<string, { settled: Promise<void> }>();
 
 export function browserKey(kind: BrowserKind): string {
 	switch (kind.kind) {

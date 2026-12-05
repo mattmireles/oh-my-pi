@@ -51,3 +51,16 @@ export function scopedMap<K, V>(): Map<K, V> {
 		},
 	});
 }
+
+/** A `Set` that is one per process outside a shard session and one per session inside one (see {@link scopedMap}). */
+export function scopedSet<T>(): Set<T> {
+	const slot = new ScopedGlobal<Set<T>>();
+	const current = (): Set<T> => slot.getOrCreate(() => new Set<T>());
+	return new Proxy({} as Set<T>, {
+		get(_target, key) {
+			const set = current();
+			const value = Reflect.get(set, key, set);
+			return typeof value === "function" ? value.bind(set) : value;
+		},
+	});
+}

@@ -112,7 +112,7 @@ describe("rpc-shard: two sessions in one engine", () => {
 		expect(ready.shardProtocol).toBe(3);
 		expect(ready.generation).toBeNull();
 		expect(ready.refusedCommands).toEqual(expect.arrayContaining(["login", "logout", "live_start", "dictation_start"]));
-		expect(ready.disabledFeatures).toEqual(["browser.enabled", "debug.enabled", "lsp.enabled", "stt.enabled"]);
+		expect(ready.disabledFeatures).toEqual(["stt.enabled"]);
 		const opened = await Promise.all([
 			client.open("a", {
 				cwd: cwdA,
@@ -309,18 +309,13 @@ describe("rpc-shard: two sessions in one engine", () => {
 		expect(dataOf<{ output: string }>(bashB).output.trim()).toBe("[]");
 	});
 
-	test("login, logout and voice are refused per session; browser, debug, lsp and stt are off", async () => {
+	test("login, logout and voice are refused per session", async () => {
 		for (const type of ["login", "logout", "live_start", "dictation_start"]) {
 			const refused = await client.command("a", { type, providerId: "x", credentialId: 1, captureId: "c" });
 			expect(refused.success).toBe(false);
 			expect(refused.code).toBe("unsupported_in_shard");
 			expect(String(refused.error)).toMatch(/shard/);
 		}
-		const names = (await state(client, "a")).dumpTools.map(tool => tool.name);
-		for (const off of ["browser", "debug", "lsp"]) expect(names).not.toContain(off);
-		// A model that asks for one gets an error result in its own session; nothing is shared.
-		const asked = toolResults(await client.prompt("a", "CALL browser {}"));
-		expect(asked.find(result => result.toolName === "browser")?.isError).toBe(true);
 		expect((await state(client, "b")).model.id).toBe("mock-2");
 	});
 
@@ -864,4 +859,50 @@ describe("rpc-shard: two sessions in one folder read it as separate processes wo
 			home.cleanup();
 		}
 	}, 120_000);
+});
+
+describe("rpc-shard: language servers are per session", () => {
+	test("two sessions in one folder get one server each; closing one stops only its own", async () => {
+		const model = startMockModel();
+		const home = createShardHome(model.url);
+		const client = new ShardClient(home);
+		const server = path.resolve(import.meta.dir, "fixtures", "fake-lsp-server.ts");
+		const count = (): number => {
+			const out = Bun.spawnSync(["pgrep", "-f", server]).stdout.toString().trim();
+			return out ? out.split("\n").length : 0;
+		};
+		try {
+			await client.ready();
+			const folder = mkdir(home.root, "lsp-folder");
+			fs.mkdirSync(path.join(folder, ".omp"), { recursive: true });
+			fs.writeFileSync(
+				path.join(folder, ".omp", "lsp.json"),
+				JSON.stringify({ servers: { "fake-ls": { command: process.execPath, args: ["--no-env-file", server], fileTypes: [".xyz"], rootMarkers: ["xyz.project"] } } }),
+			);
+			fs.writeFileSync(path.join(folder, "xyz.project"), "");
+			fs.writeFileSync(path.join(folder, "main.xyz"), "content\n");
+			expect((await client.open("a", { cwd: folder })).success).toBe(true);
+			expect((await client.open("b", { cwd: folder })).success).toBe(true);
+			const diagnostics = `CALL lsp ${JSON.stringify({ action: "diagnostics", file: path.join(folder, "main.xyz") })}`;
+			await client.prompt("a", diagnostics, 90_000);
+			expect(count()).toBe(1);
+			await client.prompt("b", diagnostics, 90_000);
+			// One server per session: the second session did not attach to the first one's process.
+			expect(count()).toBe(2);
+			expect((await client.request({ type: "shard_close", session: "a" })).success).toBe(true);
+			let remaining = count();
+			for (let attempt = 0; attempt < 60 && remaining !== 1; attempt++) {
+				await Bun.sleep(250);
+				remaining = count();
+			}
+			expect(remaining).toBe(1);
+			const again = toolResults(await client.prompt("b", diagnostics, 90_000));
+			expect(again.find(result => result.toolName === "lsp")?.isError).toBe(false);
+			expect(count()).toBe(1);
+		} finally {
+			await client.stop();
+			model.stop();
+			home.cleanup();
+		}
+	}, 180_000);
 });
