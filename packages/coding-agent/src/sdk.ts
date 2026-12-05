@@ -624,8 +624,9 @@ function logMCPLoadErrors(errors: MCPLoadResult["errors"]): void {
 	}
 }
 
-function applyMCPEnvironment(result: { exaApiKeys: string[] }): void {
-	if (result.exaApiKeys.length > 0 && !$env.EXA_API_KEY) {
+function applyMCPEnvironment(result: { exaApiKeys: string[] }, shardSession: boolean | undefined): void {
+	// A shard's sessions share one process environment: one session's MCP config must not set it for the rest.
+	if (!shardSession && result.exaApiKeys.length > 0 && !$env.EXA_API_KEY) {
 		Bun.env.EXA_API_KEY = result.exaApiKeys[0];
 	}
 }
@@ -963,6 +964,13 @@ export interface CreateAgentSessionOptions {
 	 * `false`. Subagents (`parentTaskPrefix`/`taskDepth`) never bind. Default: true.
 	 */
 	bindProcessState?: boolean;
+	/**
+	 * The session is one of several a sharded engine hosts (`--mode rpc-shard`). It installs no process-wide
+	 * pointer a sibling could read: no effect or discovery-toggle hold, no active skills or rules, no global
+	 * job manager, MCP manager or `local://` override, and no `EXA_API_KEY` written to the environment.
+	 * Everything it needs reaches it through its own options and context.
+	 */
+	shardSession?: boolean;
 	/** Task recursion depth (for subagent sessions). Default: 0 */
 	taskDepth?: number;
 	/**
@@ -1888,7 +1896,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	// follow the newest holder: each top-level session holds both on its settings until disposed,
 	// then hands them back to the previous holder. Subagents and helper sessions never take them,
 	// so a parent's live edits keep reaching discovery and effects.
-	const bindsProcessState = options.bindProcessState !== false && !options.parentTaskPrefix && !options.taskDepth;
+	const bindsProcessState =
+		options.bindProcessState !== false && !options.shardSession && !options.parentTaskPrefix && !options.taskDepth;
 	const restoreProviderToggles = bindsProcessState
 		? logger.time("initializeWithSettings", initializeWithSettings, settings)
 		: undefined;
@@ -2931,7 +2940,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// which collapses to the parent's dir for subagents (they adopt the
 		// parent's ArtifactManager) so one lookup hits everything.
 		const getArtifactsDir = () => sessionManager.getArtifactsDir();
-		if (!options.parentTaskPrefix) {
+		if (!options.parentTaskPrefix && !options.shardSession) {
 			setActiveSkills(skills);
 			// Include TTSR rules so `rule://<name>` can resolve them too. They are
 			// registered with the manager and bucketed out before rulebook/always,
@@ -2944,7 +2953,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			getArtifactsDir,
 			getSessionId: () => sessionManager.getSessionId?.() ?? null,
 		};
-		if (options.localProtocolOptions && !options.parentTaskPrefix) {
+		if (options.localProtocolOptions && !options.parentTaskPrefix && !options.shardSession) {
 			LocalProtocolHandler.setOverride(options.localProtocolOptions);
 		}
 		toolSession.getArtifactsDir = getArtifactsDir;
@@ -3061,7 +3070,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 								await deferredMCPManager.disconnectAll();
 								return;
 							}
-							applyMCPEnvironment(mcpResult);
+							applyMCPEnvironment(mcpResult, options.shardSession);
 							logMCPLoadErrors(mcpResult.errors);
 							// Connected MCP tools are
 							// enabled and mounted as tool commands right away, so a turn whose
@@ -3102,7 +3111,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				if (cfgMcpNotifications.get(settings)) {
 					discoveredMCPManager.setNotificationsEnabled(true);
 				}
-				applyMCPEnvironment(mcpResult);
+				applyMCPEnvironment(mcpResult, options.shardSession);
 
 				// Log MCP errors
 				for (const { path, error } of mcpResult.errors) {
@@ -3119,7 +3128,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// receive the parent's manager via `options.mcpManager`, and reassigning
 		// the singleton to the same value is a no-op — keep the gate explicit
 		// to mirror the AsyncJobManager ownership rule.
-		if (mcpManager instanceof MCPManager && !options.parentTaskPrefix) MCPManager.setInstance(mcpManager);
+		if (mcpManager instanceof MCPManager && !options.parentTaskPrefix && !options.shardSession) {
+			MCPManager.setInstance(mcpManager);
+		}
 
 		const builtInToolNames = [...toolRegistry.keys()];
 		let customToolPaths: ToolPathWithSource[] = [];
@@ -4488,7 +4499,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				// the read tool rejects and hand children the stale set.
 				toolSession.rules = ruleItems;
 				toolSession.activeRules = nextActiveRules;
-				if (!options.parentTaskPrefix) {
+				if (!options.parentTaskPrefix && !options.shardSession) {
 					setActiveRules(nextActiveRules);
 				}
 			}
@@ -5495,7 +5506,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 							await owningMcpManager.disconnectAll();
 							return undefined;
 						}
-						applyMCPEnvironment(result);
+						applyMCPEnvironment(result, options.shardSession);
 						logMCPLoadErrors(result.errors);
 						return result;
 					};

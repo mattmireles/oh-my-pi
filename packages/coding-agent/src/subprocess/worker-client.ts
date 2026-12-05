@@ -14,6 +14,7 @@ import {
 	WhichCachePolicy,
 	workerHostEntry,
 } from "@oh-my-pi/pi-utils";
+import { currentShardSession } from "@oh-my-pi/pi-utils";
 import { stripGitRepoLocationEnv } from "@oh-my-pi/pi-utils/env";
 import type { Subprocess } from "bun";
 
@@ -254,6 +255,8 @@ export function workerEnvFromParent(overlay?: Record<string, string>): Record<st
 	// Inherited repo-location overrides must not reach a worker or the PTY
 	// daemons it hosts (issue #11082); an explicit overlay still wins below.
 	stripGitRepoLocationEnv(merged);
+	// A worker a shard session starts inherits that session's environment, not a sibling's.
+	Object.assign(merged, currentShardSession()?.env);
 	if (overlay) {
 		for (const key in overlay) merged[key] = overlay[key];
 	}

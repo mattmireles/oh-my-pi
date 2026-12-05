@@ -922,6 +922,9 @@ export class Settings {
 	 * override or configuration.
 	 */
 	static init(options: SettingsOptions = {}): Promise<Settings> {
+		// Inside a shard session scope the session's own settings answer the global lookup.
+		const scoped = globalInstance ? shardSettingsScope.getStore() : undefined;
+		if (scoped) return Promise.resolve(scoped);
 		if (globalInstancePromise) return globalInstancePromise;
 
 		const promise = Promise.try(() => new Settings(options).#load());
@@ -1086,7 +1089,7 @@ export class Settings {
 		if (!globalInstance) {
 			throw new Error("Settings not initialized. Call Settings.init() first.");
 		}
-		return globalInstance;
+		return shardSettingsScope.getStore() ?? globalInstance;
 	}
 
 	/** Return the initialized or in-flight global settings without starting a writable load. */
@@ -4590,6 +4593,19 @@ export function withActiveSettings<T>(instance: Settings | undefined, fn: () => 
 	return instance ? activeSettingsScope.run(instance, fn) : fn();
 }
 
+/**
+ * The settings of the sharded-engine session the current async context runs for. While set, the global
+ * lookups ({@link settings}, {@link Settings.instance}, {@link Settings.init}) answer with it instead of the
+ * process-wide instance, so code that reads the global (118 call sites) sees its own session's project
+ * layer and overrides. Entered only by `--mode rpc-shard`; every other mode leaves it unset.
+ */
+const shardSettingsScope = new AsyncLocalStorage<Settings>();
+
+/** Runs `fn` with {@link settings} and {@link Settings.instance} answering `instance` (a shard session's settings). */
+export function withShardSettings<T>(instance: Settings, fn: () => T): T {
+	return shardSettingsScope.run(instance, fn);
+}
+
 let globalInstance: Settings | null = null;
 let globalInstancePromise: Promise<Settings> | null = null;
 let boundSettingsInstance: Settings | null = null;
@@ -4675,6 +4691,9 @@ export const settings = new Proxy({} as Settings, {
 		if (!globalInstance) {
 			throw new Error("Settings not initialized. Call Settings.init() first.");
 		}
+		// A shard session's work reads its own settings, not the engine's process-wide instance.
+		const scoped = shardSettingsScope.getStore();
+		if (scoped && scoped !== globalInstance) return scopedSettingsMember(scoped, prop);
 		if (boundSettingsInstance !== globalInstance) {
 			clearBoundSettingsMethods();
 			boundSettingsInstance = globalInstance;
@@ -4690,6 +4709,19 @@ export const settings = new Proxy({} as Settings, {
 		return value;
 	},
 });
+
+/** Method bindings per scoped instance, so the scoped read path allocates no closure per access. */
+const scopedSettingsMethods = new WeakMap<Settings, Map<PropertyKey, unknown>>();
+
+function scopedSettingsMember(instance: Settings, prop: PropertyKey): unknown {
+	const value = (instance as unknown as Record<PropertyKey, unknown>)[prop];
+	if (typeof value !== "function") return value;
+	let methods = scopedSettingsMethods.get(instance);
+	if (!methods) scopedSettingsMethods.set(instance, (methods = new Map()));
+	let bound = methods.get(prop);
+	if (!bound) methods.set(prop, (bound = value.bind(instance)));
+	return bound;
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Helpers

@@ -72,7 +72,7 @@ import {
 import { ModelsConfigFile } from "./config/models-config";
 import { serviceTierSettingToTier } from "./config/service-tier";
 import { all, combine, type ProtocolHost } from "./config/registry";
-import { Settings, settings } from "./config/settings";
+import { Settings, settings, withShardSettings } from "./config/settings";
 import { initializeWithSettings } from "./discovery";
 import {
 	clearPluginRootsAndCaches,
@@ -99,6 +99,7 @@ import { offerForeignConfigMigration, pendingForeignConfigMigration } from "./mo
 import { formatSessionContinuationNotice } from "./modes/persistence-failure";
 import type { PrintModeOptions } from "./modes/print-mode";
 import type { RpcModeOptions } from "./modes/rpc/rpc-mode";
+import type { ShardSessionFactory } from "./modes/rpc/rpc-shard";
 import { claimRpcInput } from "./modes/rpc/rpc-input";
 import type { NoticeEvent } from "./modes/rpc/wire/rpc-wire.generated";
 import { CURRENT_SETUP_VERSION } from "./config/setup-version";
@@ -751,6 +752,138 @@ export function createAcpSessionFactory(args: AcpSessionFactoryOptions): AcpSess
 			);
 		}
 		return { session: nextSession, setToolUIContext };
+	};
+}
+
+/** What {@link createShardSessionFactory} needs from the shard's startup: everything but a session. */
+export interface ShardSessionFactoryOptions {
+	baseOptions: CreateAgentSessionOptions;
+	/** The shard's own settings; every session clones it for its cwd. */
+	settings: Settings;
+	authStorage: AuthStorage;
+	modelRegistry: ModelRegistry;
+	parsedArgs: Pick<Args, "trustedExtensions" | "tools" | "invalidFlagValues" | "model" | "models" | "thinking">;
+	rawArgs: string[];
+	createSession: (options: CreateAgentSessionOptions) => Promise<CreateAgentSessionResult>;
+}
+
+/**
+ * Build the per-`shard_open` session factory of `--mode rpc-shard`: the session `rpc-ui` would start for
+ * the same flags, but scoped to the client's cwd, settings and model with no process-wide state shared
+ * with its siblings (`shardSession`), on the session model {@link createAcpSessionFactory} established.
+ * Differences from ACP: `rpc-ui`'s tool UI (`hasUI`) and MCP discovery stay on, and the client brings no
+ * MCP servers of its own.
+ */
+export function createShardSessionFactory(args: ShardSessionFactoryOptions): ShardSessionFactory {
+	return async (spec, shardSessionId) => {
+		const cwd = spec.cwd;
+		if (await directoryIsMissing(cwd, { strict: true })) throw new Error(`Working directory does not exist: ${cwd}`);
+		let nextSettings = await args.settings.cloneForCwd(cwd);
+		// The host's per-session choices, applied as settings the session cannot persist. Subagents stay on
+		// the main thread: the worker pool is one process-wide object bound to the newest session.
+		nextSettings = nextSettings.overlay({
+			...spec.settings,
+			...(spec.approvalMode ? { "tools.approvalMode": spec.approvalMode } : {}),
+			"task.workerThreads": 0,
+		});
+		return withShardSettings(nextSettings, async () => {
+			const hydrateStartupModelCaches = args.modelRegistry.createStartupModelCacheHydrator();
+			const nextOptions: CreateAgentSessionOptions = { ...args.baseOptions, hydrateStartupModelCaches };
+			if (args.parsedArgs.models === undefined) {
+				const scope = await resolveScopedModels(
+					args.parsedArgs,
+					args.modelRegistry,
+					nextSettings,
+					hydrateStartupModelCaches,
+				);
+				applyStartupScopedModels(nextOptions, args.parsedArgs, scope, nextSettings, false);
+			}
+			if (spec.model) {
+				const model = args.modelRegistry.find(spec.model.provider, spec.model.modelId);
+				if (!model) throw new Error(`Model not found: ${spec.model.provider}/${spec.model.modelId}`);
+				nextOptions.model = model;
+				nextOptions.modelPattern = undefined;
+			}
+			const sessionManager = SessionManager.create(
+				cwd,
+				spec.sessionDir ?? (await SessionManager.getDefaultSessionDirAsync(cwd)),
+			);
+			const titleSystemPrompt = await resolvePromptInput(discoverTitleSystemPromptFile(cwd), "title system prompt");
+			const eventBus = new EventBus();
+			const subagentEventBus = new EventBus();
+			const extensionsResult =
+				args.parsedArgs.trustedExtensions && args.parsedArgs.trustedExtensions.length > 0
+					? { ...(await loadTrustedSessionExtensions(nextOptions, cwd, eventBus)), deferredPaths: [] }
+					: await loadSessionExtensions(nextOptions, cwd, nextSettings, eventBus, { deferStartupSafe: false });
+			if (extensionsResult.errors.length > 0 && (args.parsedArgs.trustedExtensions?.length ?? 0) > 0) {
+				throw new Error(
+					`Trusted extension failed to load: ${extensionsResult.errors.map(item => item.error).join("; ")}`,
+				);
+			}
+			const reparsedArgs = applyExtensionFlags(
+				{
+					getFlags: () => aggregateExtensionFlags(extensionsResult.extensions),
+					setFlagValue: (name, value) => {
+						extensionsResult.runtime.flagValues.set(name, value);
+					},
+				},
+				args.rawArgs,
+			);
+			const effectiveArgs = reparsedArgs ?? args.parsedArgs;
+			if (effectiveArgs.invalidFlagValues.length > 0) {
+				throw new CliUsageError(effectiveArgs.invalidFlagValues.join("\n"));
+			}
+			const created = await args.createSession({
+				...nextOptions,
+				cwd,
+				sessionManager,
+				settings: nextSettings,
+				authStorage: args.authStorage,
+				modelRegistry: args.modelRegistry,
+				agentId: `shard:${shardSessionId}`,
+				shardSession: true,
+				titleSystemPrompt,
+				eventBus,
+				subagentEventBus,
+				preloadedExtensions: extensionsResult,
+				deferredExtensionPaths: extensionsResult.deferredPaths,
+				deferRetryFallbackValidation: true,
+			});
+			const { session } = created;
+			try {
+				const requestedTools = reparsedArgs?.tools ?? args.parsedArgs.tools;
+				if (requestedTools) validateToolNames(requestedTools, session.getAllToolNames());
+				if (!session.model) {
+					throw new Error(
+						created.modelFallbackMessage ??
+							args.modelRegistry.getError()?.message ??
+							"No models available. Sign in to a provider or configure a model.",
+					);
+				}
+				session.validateRetryFallbackChains();
+				session.setScopedModelsRefresher(async () => {
+					await rebuildScopedModels(session, args.parsedArgs, args.modelRegistry, nextSettings);
+				});
+				watchScopedModelSettings(session, args.parsedArgs, args.modelRegistry, nextSettings);
+				const configuredScope = args.parsedArgs.models ?? cfgEnabledModels.get(nextSettings);
+				if (configuredScope.length > 0) {
+					await rebuildScopedModels(session, args.parsedArgs, args.modelRegistry, nextSettings);
+					void rebuildScopedModelsAfterDiscovery(session, args.parsedArgs, args.modelRegistry, nextSettings).catch(
+						error => logger.warn("Scoped model rebuild after discovery failed", { error: String(error) }),
+					);
+				}
+			} catch (error) {
+				await session.dispose();
+				throw error;
+			}
+			return {
+				session,
+				setToolUIContext: created.setToolUIContext,
+				subagentEventBus,
+				mcpManager: created.mcpManager,
+				modelFallbackMessage: created.modelFallbackMessage,
+			};
+		});
 	};
 }
 
@@ -2064,7 +2197,28 @@ export async function runRootCommand(
 			process.exit(0);
 		}
 
-		if ((parsedArgs.mode === "rpc" || parsedArgs.mode === "rpc-ui") && parsedArgs.fileArgs.length > 0) {
+		if (parsedArgs.mode === "rpc-shard") {
+			// A shard serves sessions its clients open; none of these name a session or a directory of the shard.
+			const sessionFlag = parsedArgs.continue
+				? "--continue"
+				: parsedArgs.resume
+					? "--resume"
+					: parsedArgs.fork
+						? "--fork"
+						: parsedArgs.restore
+							? "--restore"
+							: parsedArgs.sessionDir !== undefined
+								? "--session-dir"
+								: undefined;
+			if (sessionFlag) {
+				process.stderr.write(`${chalk.red(`Error: ${sessionFlag} is not supported in rpc-shard mode`)}\n`);
+				process.exit(1);
+			}
+		}
+		if (
+			(parsedArgs.mode === "rpc" || parsedArgs.mode === "rpc-ui" || parsedArgs.mode === "rpc-shard") &&
+			parsedArgs.fileArgs.length > 0
+		) {
 			process.stderr.write(`${chalk.red("Error: @file arguments are not supported in RPC mode")}\n`);
 			process.exit(1);
 		}
@@ -2076,7 +2230,7 @@ export async function runRootCommand(
 		if (!parsedArgs.help && !isBunTestRuntime()) syncRelayInstallsOnStartup();
 		const mode = parsedArgs.mode || "text";
 		// RPC owns stdin. Claim its singleton stream before plugin/extension discovery can load an in-process consumer.
-		const rpcInput = mode === "rpc" || mode === "rpc-ui" ? claimRpcInput() : undefined;
+		const rpcInput = mode === "rpc" || mode === "rpc-ui" || mode === "rpc-shard" ? claimRpcInput() : undefined;
 
 		// Kick off plugin-root preload in parallel with the remaining startup work.
 		// Awaited later (before extension/skill discovery in createAgentSession needs it).
@@ -2108,7 +2262,7 @@ export async function runRootCommand(
 		// Classify the host before opening auth or settings storage so every
 		// session-critical database connection picks the right busy timeout.
 		// See getDbBusyTimeoutMs().
-		const isProtocolMode = mode === "rpc" || mode === "rpc-ui" || mode === "acp";
+		const isProtocolMode = mode === "rpc" || mode === "rpc-ui" || mode === "rpc-shard" || mode === "acp";
 		// Protocol modes own stdin; treating it as prompt text would consume JSON-RPC frames before their transports start.
 		const pipedInput = isProtocolMode ? undefined : await logger.time("readPipedInput", readPipedInput);
 		// Without a terminal on stdin the TUI cannot run, so such a launch is always
@@ -2188,7 +2342,7 @@ export async function runRootCommand(
 		if (parsedArgs.noJudge) cfgNoJudge.override(settingsInstance, true);
 		if (parsedArgs.noSpotlight) cfgNoSpotlight.override(settingsInstance, true);
 		if (parsedArgs.offline) cfgOffline.override(settingsInstance, true);
-		if (parsedArgs.mode === "rpc" || parsedArgs.mode === "rpc-ui") {
+		if (parsedArgs.mode === "rpc" || parsedArgs.mode === "rpc-ui" || parsedArgs.mode === "rpc-shard") {
 			applyProtocolDefaults("rpc", settingsInstance);
 			// RPC hosts own their processes: no leftover reminder, no session-end reaping.
 			cfgBashReapBackground.override(settingsInstance, false);
@@ -2204,13 +2358,14 @@ export async function runRootCommand(
 		);
 		// Process-lifetime: broker/account-policy/paused-provider edits reconfigure the shared credential store.
 		createAuthStorageSettingsSync(settingsInstance, authStorage, modelRegistry);
-		if (parsedArgs.noPty || parsedArgs.mode === "rpc-ui") {
+		if (parsedArgs.noPty || parsedArgs.mode === "rpc-ui" || parsedArgs.mode === "rpc-shard") {
 			Bun.env.PI_NO_PTY = "1";
 		}
 		if (
 			parsedArgs.noTitle ||
 			parsedArgs.mode === "rpc" ||
 			parsedArgs.mode === "rpc-ui" ||
+			parsedArgs.mode === "rpc-shard" ||
 			parsedArgs.mode === "acp"
 		) {
 			Bun.env.PI_NO_TITLE = "1";
@@ -2605,7 +2760,7 @@ export async function runRootCommand(
 			);
 			options.authStorage = authStorage;
 			options.modelRegistry = modelRegistry;
-			options.hasUI = isInteractive || mode === "rpc-ui";
+			options.hasUI = isInteractive || mode === "rpc-ui" || mode === "rpc-shard";
 			options.allowSessionModelFallback = isInteractive;
 			options.settingsApproval = isInteractive;
 			options.tuiTranscript = isInteractive;
@@ -2687,7 +2842,36 @@ export async function runRootCommand(
 			return result;
 		};
 
-		if (mode === "acp") {
+		if (mode === "rpc-shard") {
+			// One process, several sessions: nothing a session does may reach the process (exit, chdir, the
+			// project directory) or its siblings. Sessions are built per `shard_open`, never at startup.
+			const { installShardGuards } = await import("./modes/rpc/rpc-shard-guards");
+			const { runRpcShard } = await import("./modes/rpc/rpc-shard");
+			const { isolateProtocolStdout } = await import("./modes/acp/acp-mode");
+			installShardGuards({
+				strict: $env.PI_SHARD_STRICT === "1",
+				trapCwd: $env.PI_SHARD_STRICT === "1",
+				traceProjectDir: $env.PI_SHARD_TRACE_DIRS === "1",
+			});
+			const createShardSession = createShardSessionFactory({
+				baseOptions: sessionOptions,
+				settings: settingsInstance,
+				authStorage,
+				modelRegistry,
+				parsedArgs,
+				rawArgs,
+				createSession,
+			});
+			scheduleMarketplaceAutoUpdate(marketplaceAutoUpdateOptions);
+			stopStartupWatchdog();
+			logger.endTiming();
+			await runRpcShard({
+				factory: createShardSession,
+				input: rpcInput,
+				isolateStdout: isolateProtocolStdout,
+				engineVersion: VERSION,
+			});
+		} else if (mode === "acp") {
 			// ACP binds extensions per `session/new`, and any of them may own a flag
 			// the bootstrap parse rejected, so pending invalid enum values are
 			// normally settled by the per-session factory. With discovery off and no

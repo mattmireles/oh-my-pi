@@ -569,6 +569,32 @@ function interceptRejection(reason: unknown): boolean {
 	return false;
 }
 
+/** Interceptors consulted by the global `uncaughtException` handler before the fatal path. */
+const uncaughtExceptionInterceptors = new Set<(error: Error) => boolean>();
+
+/**
+ * Register an interceptor consulted before an uncaught exception tears the process down. It runs in the
+ * async context the exception escaped from, so a host that scopes work per session (the sharded engine)
+ * can attribute the failure to one session. A consuming interceptor owns reporting and keeps the process alive.
+ */
+export function interceptUncaughtExceptions(interceptor: (error: Error) => boolean): () => void {
+	uncaughtExceptionInterceptors.add(interceptor);
+	return () => {
+		uncaughtExceptionInterceptors.delete(interceptor);
+	};
+}
+
+function interceptUncaughtException(error: Error): boolean {
+	for (const interceptor of uncaughtExceptionInterceptors) {
+		try {
+			if (interceptor(error)) return true;
+		} catch (interceptorErr) {
+			logger.warn("Uncaught-exception interceptor threw; continuing with fatal path", { err: interceptorErr });
+		}
+	}
+	return false;
+}
+
 /**
  * Without the CLI's handlers (SDK embedding), interceptors still need a listener. It exists only while
  * interceptors do, and rethrows what none consumes unless the host listens too, keeping Bun's default.
@@ -855,6 +881,7 @@ export function installProcessHandlers(): void {
 				});
 				return;
 			}
+			if (interceptUncaughtException(err)) return;
 			await exitAfterFatal("Uncaught Exception", "Uncaught exception", err, Reason.UNCAUGHT_EXCEPTION);
 		})
 		.on("unhandledRejection", async reason => {

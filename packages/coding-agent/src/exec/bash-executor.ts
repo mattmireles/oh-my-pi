@@ -18,7 +18,7 @@ import {
 	type ShellSpeech,
 } from "@oh-my-pi/pi-natives";
 import { isShellTrace, type ShellTrace } from "@oh-my-pi/pi-wire";
-import { logger } from "@oh-my-pi/pi-utils";
+import { currentShardSession, logger } from "@oh-my-pi/pi-utils";
 import { formatTimeoutNotice } from "../tools/details/bash";
 import { formatRawOutputNotice } from "../tools/output-meta-format";
 import { $env } from "@oh-my-pi/pi-utils/env";
@@ -64,6 +64,8 @@ export function sessionShellEnv(session: {
 	parentId?: string | null;
 }): Record<string, string> {
 	return {
+		// A shard session's own environment first: the session identity below always wins over it.
+		...currentShardSession()?.env,
 		PI_SESSION_ID: session.id ?? "",
 		PI_SESSION_FILE: session.file ?? "",
 		PI_PARENT_SESSION_ID: session.parentId ?? "",

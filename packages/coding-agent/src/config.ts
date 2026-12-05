@@ -104,7 +104,7 @@ export interface GetConfigDirsOptions {
  * getConfigDirs("skills", { user: false, existingOnly: true })
  */
 export function getConfigDirs(subpath: string, options: GetConfigDirsOptions = {}): ConfigDirEntry[] {
-	const { user = true, project = true, cwd = getProjectDir(), existingOnly = false } = options;
+	const { user = true, project = true, cwd, existingOnly = false } = options;
 	const results: ConfigDirEntry[] = [];
 
 	// User-level directory (highest priority)
@@ -117,7 +117,7 @@ export function getConfigDirs(subpath: string, options: GetConfigDirsOptions = {
 
 	// Project-level directory
 	if (project) {
-		const resolvedPath = path.resolve(cwd, CONFIG_DIR_NAME, subpath);
+		const resolvedPath = path.resolve(cwd ?? getProjectDir(), CONFIG_DIR_NAME, subpath);
 		if (!existingOnly || fs.existsSync(resolvedPath)) {
 			results.push({ path: resolvedPath, level: "project" });
 		}

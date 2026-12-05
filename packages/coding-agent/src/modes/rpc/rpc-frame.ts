@@ -299,24 +299,31 @@ function overflowFrame(frame: object): object {
 	};
 }
 
+/** `json` plus trailing JSON whitespace so a chunked frame meets the decoder's {@link MAX_RPC_FRAME_BYTES} minimum. */
+function padToChunkMinimum(json: string): string {
+	const bytes = Buffer.byteLength(json, "utf8");
+	return bytes >= MAX_RPC_FRAME_BYTES ? json : json + " ".repeat(MAX_RPC_FRAME_BYTES - bytes);
+}
+
 function encodeRpcFrameFromJson(
 	frame: object,
 	json: string,
 	streamedMessageCount: number,
 	streamedMessages?: readonly unknown[],
+	limit = MAX_RPC_FRAME_BYTES,
 ): string {
-	if (serializedFrameBytes(json) <= MAX_RPC_FRAME_BYTES) return `${json}\n`;
+	if (serializedFrameBytes(json) <= limit) return `${json}\n`;
 	if (isRecord(frame) && frame.type === "response") {
 		return `${JSON.stringify(overflowFrame(frame))}\n`;
 	}
 
 	const compacted = compactTerminalFrame(frame, streamedMessageCount, streamedMessages);
 	json = JSON.stringify(compacted);
-	if (serializedFrameBytes(json) <= MAX_RPC_FRAME_BYTES) return `${json}\n`;
+	if (serializedFrameBytes(json) <= limit) return `${json}\n`;
 
 	for (const pass of SHRINK_PASSES) {
 		json = JSON.stringify(shrinkValue(compacted, pass));
-		if (serializedFrameBytes(json) <= MAX_RPC_FRAME_BYTES) return `${json}\n`;
+		if (serializedFrameBytes(json) <= limit) return `${json}\n`;
 	}
 
 	return `${JSON.stringify(overflowFrame(compacted))}\n`;
@@ -332,6 +339,16 @@ export class RpcFrameEncoder {
 	#streamedMessages: unknown[] = [];
 	#protocolVersion: RpcProtocolVersion = 1;
 	#chunkCounter = 0;
+	/** Largest physical line (UTF-8 bytes including the newline) this encoder emits. */
+	readonly #limit: number;
+
+	/**
+	 * @param reserveBytes bytes a host adds to every physical line after encoding (the shard's `session`
+	 * envelope). Lines stay within {@link MAX_RPC_FRAME_BYTES} once the host has added them.
+	 */
+	constructor(reserveBytes = 0) {
+		this.#limit = MAX_RPC_FRAME_BYTES - reserveBytes;
+	}
 
 	setProtocolVersion(version: number): void {
 		if (version !== 1 && version !== 2) throw new Error(`Unsupported RPC protocol version: ${version}`);
@@ -343,7 +360,7 @@ export class RpcFrameEncoder {
 	 * protocol. A larger response is replaced by a transport-limit error; other frames are shrunk.
 	 */
 	get maxIntactFrameBytes(): number {
-		return this.#protocolVersion === 2 ? MAX_RPC_REASSEMBLED_BYTES : MAX_RPC_FRAME_BYTES - 1;
+		return this.#protocolVersion === 2 ? MAX_RPC_REASSEMBLED_BYTES : this.#limit - 1;
 	}
 
 	/**
@@ -357,18 +374,27 @@ export class RpcFrameEncoder {
 		const json = serializeFrame(frame);
 		let frames: Iterable<string>;
 		let singleFrame: string | undefined;
-		if (this.#protocolVersion === 2 && serializedFrameBytes(json) > MAX_RPC_FRAME_BYTES) {
+		if (this.#protocolVersion === 2 && serializedFrameBytes(json) > this.#limit) {
 			const compacted = compactTerminalFrame(frame, this.#streamedMessages.length, this.#streamedMessages);
 			// Reuse the original serialization when compaction was a no-op.
 			const compactedJson = compacted === frame ? json : JSON.stringify(compacted);
-			if (serializedFrameBytes(compactedJson) > MAX_RPC_FRAME_BYTES) {
-				frames = encodeChunkedRpcFrames(compacted, compactedJson, `rpc-${++this.#chunkCounter}`);
+			if (serializedFrameBytes(compactedJson) > this.#limit) {
+				// A chunked frame is at least MAX_RPC_FRAME_BYTES long (decoders reject less): pad the
+				// few bytes between a reserved limit and it with JSON whitespace.
+				const padded = padToChunkMinimum(compactedJson);
+				frames = encodeChunkedRpcFrames(compacted, padded, `rpc-${++this.#chunkCounter}`);
 			} else {
 				singleFrame = `${compactedJson}\n`;
 				frames = [singleFrame];
 			}
 		} else {
-			singleFrame = encodeRpcFrameFromJson(frame, json, this.#streamedMessages.length, this.#streamedMessages);
+			singleFrame = encodeRpcFrameFromJson(
+				frame,
+				json,
+				this.#streamedMessages.length,
+				this.#streamedMessages,
+				this.#limit,
+			);
 			frames = [singleFrame];
 		}
 		if (!isRecord(frame)) return frames;

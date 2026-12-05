@@ -11,6 +11,7 @@
  * — if the env var is set, omp trusts that the migration has been done.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -245,8 +246,101 @@ export function relativePathWithinRoot(root: string, candidate: string): string 
 
 let projectDir: string | undefined;
 
+/**
+ * The session a unit of work runs for inside a sharded engine (`--mode rpc-shard`), which hosts several
+ * sessions in one process. Their working directories differ, so no code running for a session may read the
+ * process-wide project directory: {@link getProjectDir} answers from this scope instead.
+ */
+export interface ShardSessionScope {
+	readonly sessionId: string;
+	/** The session's working directory, absolute. */
+	readonly cwd: string;
+	/** Environment the session layers over the process's for the commands it runs. */
+	readonly env?: Readonly<Record<string, string>>;
+}
+
+const shardSessionScope = new AsyncLocalStorage<ShardSessionScope>();
+let shardLaunchProjectDir: string | undefined;
+let shardProjectDirPolicy: { strict: boolean; trace: boolean } | undefined;
+let shardProjectDirFallbacks = 0;
+const shardProjectDirFallbackCallers = new Map<string, number>();
+
+/**
+ * Marks this process a shard host. From here {@link getProjectDir} never answers from the process-wide
+ * directory: outside a {@link withShardSession} scope it throws, and inside one it answers the session's
+ * cwd, or throws too when `strict`. {@link setProjectDir} always throws. `strict` is how the engine's tests
+ * find the call sites that still default to the project directory instead of taking the session's cwd.
+ */
+export function enterShardProcess(options: { strict: boolean; trace?: boolean }): void {
+	shardLaunchProjectDir = getProjectDir();
+	shardProjectDirPolicy = { strict: options.strict, trace: options.trace === true };
+}
+
+/**
+ * The directory this process was launched in: what Bun's `.env` autoload and the launch-project filters
+ * mean by "the project". In a shard it stays the launch directory, never a session's.
+ */
+export function getLaunchProjectDir(): string {
+	return shardLaunchProjectDir ?? getProjectDir();
+}
+
+/** With `trace`, the call sites that fell back to a session scope, by caller frame, with counts. */
+export function shardProjectDirFallbackSites(): Record<string, number> {
+	return Object.fromEntries(shardProjectDirFallbackCallers);
+}
+
+/** Whether {@link enterShardProcess} ran. */
+export function isShardProcess(): boolean {
+	return shardProjectDirPolicy !== undefined;
+}
+
+/** Runs `fn` (and every async continuation it starts) for one shard session. */
+export function withShardSession<T>(scope: ShardSessionScope, fn: () => T): T {
+	return shardSessionScope.run(scope, fn);
+}
+
+/** The shard session the current async context runs for, if any. */
+export function currentShardSession(): ShardSessionScope | undefined {
+	return shardSessionScope.getStore();
+}
+
+/** How many times a default `getProjectDir()` was answered from a session scope (non-strict shard). */
+export function shardProjectDirFallbackCount(): number {
+	return shardProjectDirFallbacks;
+}
+
+/** Thrown by {@link getProjectDir} and {@link setProjectDir} when a shard session would use the process-wide directory. */
+export class ShardProjectDirError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ShardProjectDirError";
+	}
+}
+
+function shardProjectDir(policy: { strict: boolean; trace: boolean }): string {
+	const scope = shardSessionScope.getStore();
+	if (!scope) {
+		throw new ShardProjectDirError(
+			"getProjectDir() was called in a sharded engine outside any session: pass the session's cwd explicitly",
+		);
+	}
+	if (policy.strict) {
+		const caller = (new Error().stack ?? "").split("\n").slice(3, 6).join(" <- ").replaceAll(/\s+/g, " ");
+		throw new ShardProjectDirError(
+			`getProjectDir() defaulted to the project directory for shard session ${scope.sessionId}: pass the session's cwd explicitly (${caller})`,
+		);
+	}
+	shardProjectDirFallbacks++;
+	if (policy.trace) {
+		const caller = (new Error().stack ?? "").split("\n").slice(3, 5).join(" <- ").replaceAll(/\s+/g, " ");
+		shardProjectDirFallbackCallers.set(caller, (shardProjectDirFallbackCallers.get(caller) ?? 0) + 1);
+	}
+	return scope.cwd;
+}
+
 /** Get the project directory. */
 export function getProjectDir(): string {
+	if (shardProjectDirPolicy) return shardProjectDir(shardProjectDirPolicy);
 	if (projectDir === undefined) {
 		let cwd: string | undefined;
 		try {
@@ -274,6 +368,9 @@ export function getProjectDir(): string {
 
 /** Set the project directory. */
 export function setProjectDir(dir: string): void {
+	if (shardProjectDirPolicy) {
+		throw new ShardProjectDirError("setProjectDir() would move every session of a sharded engine");
+	}
 	const resolved = standardizeProjectPath(path.resolve(dir));
 	process.chdir(resolved);
 	projectDir = resolved;

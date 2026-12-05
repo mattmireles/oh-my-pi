@@ -40,7 +40,7 @@ export function createAcpConnection(
 /**
  * Redirects stray stdout traffic to stderr so it can never corrupt the JSON-RPC channel.
  */
-function isolateProtocolStdout(): NodeJS.WriteStream {
+export function isolateProtocolStdout(): NodeJS.WriteStream {
 	// fd 1 is the JSON-RPC transport — the same invariant rpc-mode guards by
 	// suppressing notifications. Extensions, dependencies, and console.log all
 	// target process.stdout; a single OSC title or BEL spliced into the stream

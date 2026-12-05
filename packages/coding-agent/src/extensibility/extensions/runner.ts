@@ -29,7 +29,7 @@ import { canonicalKeyId, type KeyId } from "../../config/keybindings/key-id";
 import { KeybindingsManager } from "../../config/keybindings/keybindings";
 import { KEYBINDINGS, type Keybinding } from "../../config/keybindings/app-keybindings";
 import { appApproveKeys, appFollowUpKeys } from "../../config/keybindings/matchers";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
+import { isRecord, isShardProcess, logger } from "@oh-my-pi/pi-utils";
 import { refreshShellConfigCache } from "@oh-my-pi/pi-utils/procmgr";
 import { MAIN_AGENT_RULE_NAME } from "../../capability/rule";
 import type { ModelRegistry } from "../../config/model-registry";
@@ -2476,7 +2476,13 @@ export class ExtensionRunner {
 		// start must not hand its values to the parent's commands. A process that
 		// hosts several top-level sessions (ACP) still has one spawn environment,
 		// which follows the latest of their events.
-		if (ctx !== undefined && this.agent.kind === "main" && SESSION_IDENTITY_EVENTS[event.type] === true) {
+		// A shard's sessions would capture one another's exports into that one environment: it never does.
+		if (
+			ctx !== undefined &&
+			this.agent.kind === "main" &&
+			SESSION_IDENTITY_EVENTS[event.type] === true &&
+			!isShardProcess()
+		) {
 			refreshShellConfigCache();
 		}
 
