@@ -9,7 +9,7 @@
  * revival) and are only removed on explicit release/teardown.
  */
 
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger, ScopedGlobal } from "@oh-my-pi/pi-utils";
 import type { AgentSessionHandle } from "../session/agent-session-handle";
 import type { AiuTotals } from "../session/aiu-billing";
 import { AgentAwaits, type AgentAwaitsApi } from "./agent-awaits";
@@ -185,24 +185,22 @@ export interface AgentRegistryApi {
 }
 
 export class AgentRegistry implements AgentRegistryApi {
-	static #global: AgentRegistryApi | undefined;
+	/** One registry per process; one per session inside a sharded engine, whose agents' ids are only unique within it. */
+	static readonly #global = new ScopedGlobal<AgentRegistryApi>();
 
 	/** The installed registry; lazily a local {@link AgentRegistry} unless a worker installed a proxy. */
 	static global(): AgentRegistryApi {
-		if (!AgentRegistry.#global) {
-			AgentRegistry.#global = new AgentRegistry();
-		}
-		return AgentRegistry.#global;
+		return AgentRegistry.#global.getOrCreate(() => new AgentRegistry());
 	}
 
 	/** Install the process-global registry. Worker bootstrap only. */
 	static installGlobal(registry: AgentRegistryApi): void {
-		AgentRegistry.#global = registry;
+		AgentRegistry.#global.set(registry);
 	}
 
 	/** Reset the global registry. Test-only. */
 	static resetGlobalForTests(): void {
-		AgentRegistry.#global = new AgentRegistry();
+		AgentRegistry.#global.set(new AgentRegistry());
 	}
 
 	readonly #refs = new Map<string, AgentRef>();

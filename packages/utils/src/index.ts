@@ -5,6 +5,7 @@ export * from "./bounded-json";
 export * from "./bytes";
 export * from "./color";
 export * from "./dirs";
+export * from "./scoped-global";
 export * from "./env";
 export * from "./executable";
 export * from "./fetch-retry";

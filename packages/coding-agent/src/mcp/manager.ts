@@ -5,7 +5,7 @@
  * Handles tool loading and lifecycle.
  */
 import type { TSchema } from "@oh-my-pi/pi-ai";
-import { logger, untilAborted } from "@oh-my-pi/pi-utils";
+import { logger, ScopedGlobal, untilAborted } from "@oh-my-pi/pi-utils";
 import type { EffectiveExtensionRoots, SourceMeta } from "../capability/types";
 import { invalidateCommandConfig, isCommandConfigValue, resolveConfigValue } from "../config/resolve-config-value";
 import type { CustomTool } from "../extensibility/custom-tools/types";
@@ -298,7 +298,8 @@ export interface MCPManagerGlobal {
  * Manages connections to MCP servers and provides tools to the agent.
  */
 export class MCPManager implements MCPManagerApi {
-	static #instance: MCPManager | undefined;
+	/** Per process; per session inside a sharded engine. */
+	static readonly #instance = new ScopedGlobal<MCPManager>();
 	static #deferred: (() => Promise<MCPManager>) | undefined;
 	static #deferredLoad: Promise<MCPManager> | undefined;
 	static #global: MCPManagerGlobal | undefined;
@@ -314,12 +315,12 @@ export class MCPManager implements MCPManagerApi {
 	/** Process-global instance shared by internal URL protocol handlers and tools. */
 	static instance(): MCPManagerApi | undefined {
 		if (MCPManager.#global) return MCPManager.#global.instance();
-		return MCPManager.#instance;
+		return MCPManager.#instance.get();
 	}
 
 	/** Install or clear the process-global instance. */
 	static setInstance(value: MCPManager | undefined): void {
-		MCPManager.#instance = value;
+		MCPManager.#instance.set(value);
 	}
 
 	/**
@@ -334,18 +335,19 @@ export class MCPManager implements MCPManagerApi {
 	/** Whether {@link load} can yield an instance: one is installed or a deferred loader is set. */
 	static available(): boolean {
 		if (MCPManager.#global) return MCPManager.#global.available();
-		return MCPManager.#instance !== undefined || MCPManager.#deferred !== undefined;
+		return MCPManager.#instance.get() !== undefined || MCPManager.#deferred !== undefined;
 	}
 
 	/** The process-global instance, running the deferred loader once if none is installed yet. */
 	static async load(): Promise<MCPManagerApi | undefined> {
 		if (MCPManager.#global) return MCPManager.#global.load();
-		if (MCPManager.#instance) return MCPManager.#instance;
+		const installed = MCPManager.#instance.get();
+		if (installed) return installed;
 		if (!MCPManager.#deferred) return undefined;
 		if (!MCPManager.#deferredLoad) {
 			const pending = MCPManager.#deferred().then(manager => {
 				// A loader cleared or replaced mid-load must not install its manager.
-				if (MCPManager.#deferredLoad === pending) MCPManager.#instance = manager;
+				if (MCPManager.#deferredLoad === pending) MCPManager.#instance.set(manager);
 				return manager;
 			});
 			MCPManager.#deferredLoad = pending;
@@ -355,7 +357,7 @@ export class MCPManager implements MCPManagerApi {
 
 	/** Reset the process-global instance and any deferred loader. Test-only. */
 	static resetForTests(): void {
-		MCPManager.#instance = undefined;
+		MCPManager.#instance.set(undefined);
 		MCPManager.setDeferredInstance(undefined);
 	}
 

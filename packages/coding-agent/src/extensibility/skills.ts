@@ -7,6 +7,7 @@ import {
 	parseFrontmatter,
 	prompt,
 	relativePathWithinNormalizedRoot,
+	ScopedGlobal,
 } from "@oh-my-pi/pi-utils";
 import {
 	isValidManagedSkillName,
@@ -215,24 +216,24 @@ function resolveCollision(
 	};
 }
 
-let activeSkills: readonly Skill[] = [];
+const activeSkills = new ScopedGlobal<readonly Skill[]>();
 
 /**
  * Process-global snapshot of skills the active session loaded.
  * Read by internal URL protocol handlers (skill://).
  */
 export function getActiveSkills(): readonly Skill[] {
-	return activeSkills;
+	return activeSkills.get() ?? [];
 }
 
 /** Replace the active skill snapshot. Called once per top-level session. */
 export function setActiveSkills(value: readonly Skill[]): void {
-	activeSkills = value;
+	activeSkills.set(value);
 }
 
 /** Reset the active skill snapshot. Test-only. */
 export function resetActiveSkillsForTests(): void {
-	activeSkills = [];
+	activeSkills.set([]);
 }
 
 /**

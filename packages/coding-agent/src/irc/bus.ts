@@ -10,7 +10,7 @@
  */
 
 import { type IrcDeliveryReceipt, type IrcMessage } from "./irc-types";
-import { logger, Snowflake } from "@oh-my-pi/pi-utils";
+import { logger, ScopedGlobal, Snowflake } from "@oh-my-pi/pi-utils";
 import { type AgentLifecycleApi, AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { AgentRegistry, type AgentRegistryApi, MAIN_AGENT_ID } from "../registry/agent-registry";
 import type { CustomMessage } from "../session/messages";
@@ -112,29 +112,27 @@ export interface IrcBusApi {
 }
 
 export class IrcBus implements IrcBusApi {
-	static #global: IrcBusApi | undefined;
+	/** One bus per process; one per session inside a sharded engine, matching its agent registry. */
+	static readonly #global = new ScopedGlobal<IrcBusApi>();
 
 	/** The installed bus; lazily a local {@link IrcBus} unless a worker installed a proxy. */
 	static global(): IrcBusApi {
-		if (!IrcBus.#global) {
-			IrcBus.#global = new IrcBus();
-		}
-		return IrcBus.#global;
+		return IrcBus.#global.getOrCreate(() => new IrcBus());
 	}
 
 	/** The process-global bus if one exists; never creates it (no bus means no message was ever held). */
 	static existing(): IrcBusApi | undefined {
-		return IrcBus.#global;
+		return IrcBus.#global.get();
 	}
 
 	/** Install the process-global bus. Worker bootstrap only. */
 	static installGlobal(api: IrcBusApi): void {
-		IrcBus.#global = api;
+		IrcBus.#global.set(api);
 	}
 
 	/** Reset the global bus. Test-only. */
 	static resetGlobalForTests(): void {
-		IrcBus.#global = undefined;
+		IrcBus.#global.set(undefined);
 	}
 
 	/**
@@ -144,7 +142,7 @@ export class IrcBus implements IrcBusApi {
 	 * message was ever sent, so there is nothing to answer.
 	 */
 	static recordReply(from: string, to: string): void {
-		IrcBus.#global?.recordReply(from, to);
+		IrcBus.#global.get()?.recordReply(from, to);
 	}
 
 	readonly #registry: AgentRegistryApi;

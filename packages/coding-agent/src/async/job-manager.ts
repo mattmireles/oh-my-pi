@@ -1,6 +1,6 @@
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import type { PipeStreams } from "@oh-my-pi/pi-natives";
-import { isRecord, logger, truncate } from "@oh-my-pi/pi-utils";
+import { isRecord, logger, ScopedGlobal, truncate } from "@oh-my-pi/pi-utils";
 import { collapseCommand } from "../cli/ps-model";
 import type { StructuredSubagentOutput } from "../task/task-details";
 import type { OutputMeta } from "../tools/output-meta-format";
@@ -460,21 +460,22 @@ export interface AsyncJobManagerApi {
 }
 
 export class AsyncJobManager implements AsyncJobManagerApi {
-	static #instance: AsyncJobManager | undefined;
+	/** Per process; per session inside a sharded engine. */
+	static readonly #instance = new ScopedGlobal<AsyncJobManager>();
 
 	/** Legacy pointer to the first live root; child routing uses the parent's scoped manager instead. */
 	static instance(): AsyncJobManager | undefined {
-		return AsyncJobManager.#instance;
+		return AsyncJobManager.#instance.get();
 	}
 
 	/** Install or clear the process-global instance. */
 	static setInstance(value: AsyncJobManager | undefined): void {
-		AsyncJobManager.#instance = value;
+		AsyncJobManager.#instance.set(value);
 	}
 
 	/** Reset the process-global instance. Test-only. */
 	static resetForTests(): void {
-		AsyncJobManager.#instance = undefined;
+		AsyncJobManager.#instance.set(undefined);
 	}
 
 	readonly #jobs = new Map<string, AsyncJob>();

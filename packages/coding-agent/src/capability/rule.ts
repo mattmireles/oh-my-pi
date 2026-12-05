@@ -4,7 +4,7 @@
  * Rules from `.omp/rules`, `.agent(s)/rules`, and plugin rule directories
  * (Markdown with optional frontmatter), translated to a canonical shape.
  */
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger, ScopedGlobal } from "@oh-my-pi/pi-utils";
 import { LinearRegExp } from "@oh-my-pi/pi-utils/regex";
 import { defineCapability } from ".";
 import type { SourceMeta } from "./types";
@@ -376,7 +376,7 @@ export function compileRuleCondition(pattern: string): LinearRegExp {
 	return optimizeRuleCondition(new LinearRegExp(pattern));
 }
 
-let activeRules: readonly Rule[] = [];
+const activeRules = new ScopedGlobal<readonly Rule[]>();
 
 /** Observers of {@link setActiveRules} ({@link onActiveRulesChange}). */
 const activeRulesListeners = new Set<() => void>();
@@ -404,18 +404,18 @@ function notifyActiveRulesListeners(): void {
  * Read by internal URL protocol handlers (rule://).
  */
 export function getActiveRules(): readonly Rule[] {
-	return activeRules;
+	return activeRules.get() ?? [];
 }
 
 /** Replace the active rule snapshot. Called once per top-level session. */
 export function setActiveRules(value: readonly Rule[]): void {
-	activeRules = value;
+	activeRules.set(value);
 	notifyActiveRulesListeners();
 }
 
 /** Reset the active rule snapshot. Test-only. */
 export function resetActiveRulesForTests(): void {
-	activeRules = [];
+	activeRules.set([]);
 	notifyActiveRulesListeners();
 }
 

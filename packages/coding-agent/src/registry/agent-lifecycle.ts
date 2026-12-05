@@ -23,7 +23,7 @@
  */
 
 import * as fs from "node:fs/promises";
-import { logger, postmortem, untilAborted } from "@oh-my-pi/pi-utils";
+import { logger, postmortem, ScopedGlobal, untilAborted } from "@oh-my-pi/pi-utils";
 import type { AgentSessionHandle } from "../session/agent-session-handle";
 import type { AgentSessionDisposeOptions } from "../session/agent-session-types";
 import { trackLateCleanup } from "../utils/late-cleanup";
@@ -180,14 +180,14 @@ export interface AgentLifecycleApi {
 }
 
 export class AgentLifecycleManager implements AgentLifecycleApi {
-	static #global: AgentLifecycleManager | undefined;
+	static readonly #global = new ScopedGlobal<AgentLifecycleManager>();
 	/** Lifecycle installed by a worker bootstrap; takes precedence over the local manager. */
 	static #installed: AgentLifecycleApi | undefined;
 
 	/** The installed lifecycle; lazily a local manager bound to {@link AgentRegistry.global}. */
 	static global(): AgentLifecycleApi {
 		if (AgentLifecycleManager.#installed) return AgentLifecycleManager.#installed;
-		const current = AgentLifecycleManager.#global;
+		const current = AgentLifecycleManager.#global.get();
 		if (current) {
 			// The manager captures its registry at construction and subscribes to
 			// it for the manager's lifetime. A test that swaps the global registry
@@ -201,8 +201,9 @@ export class AgentLifecycleManager implements AgentLifecycleApi {
 			if (current.#registry === AgentRegistry.global()) return current;
 			current.#retire();
 		}
-		AgentLifecycleManager.#global = new AgentLifecycleManager();
-		return AgentLifecycleManager.#global;
+		const created = new AgentLifecycleManager();
+		AgentLifecycleManager.#global.set(created);
+		return created;
 	}
 
 	/** Install the process-global lifecycle. Worker bootstrap only. */
@@ -212,9 +213,9 @@ export class AgentLifecycleManager implements AgentLifecycleApi {
 
 	/** Reset the global manager. Test-only. */
 	static resetGlobalForTests(): void {
-		const current = AgentLifecycleManager.#global;
+		const current = AgentLifecycleManager.#global.get();
 		if (current) current.#retire();
-		AgentLifecycleManager.#global = undefined;
+		AgentLifecycleManager.#global.set(undefined);
 		AgentLifecycleManager.#installed = undefined;
 	}
 
@@ -809,7 +810,7 @@ export class AgentLifecycleManager implements AgentLifecycleApi {
 		this.#revivals.clear();
 		this.#parks.clear();
 		this.#persistedReviverFactory = undefined;
-		if (AgentLifecycleManager.#global === this) AgentLifecycleManager.#global = undefined;
+		if (AgentLifecycleManager.#global.get() === this) AgentLifecycleManager.#global.set(undefined);
 	}
 
 	async #revive(id: string, revive: AgentReviver, ref: AgentRef, adopted: AdoptedAgent): Promise<AgentSessionHandle> {

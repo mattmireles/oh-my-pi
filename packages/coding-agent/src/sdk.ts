@@ -965,10 +965,10 @@ export interface CreateAgentSessionOptions {
 	 */
 	bindProcessState?: boolean;
 	/**
-	 * The session is one of several a sharded engine hosts (`--mode rpc-shard`). It installs no process-wide
-	 * pointer a sibling could read: no effect or discovery-toggle hold, no active skills or rules, no global
-	 * job manager, MCP manager or `local://` override, and no `EXA_API_KEY` written to the environment.
-	 * Everything it needs reaches it through its own options and context.
+	 * The session is one of several a sharded engine hosts (`--mode rpc-shard`). It takes no process-wide
+	 * hold a sibling would inherit: no setting-effect or discovery-toggle hold, no shared-LSP mode, and no
+	 * `EXA_API_KEY` written to the environment. The registries and pointers it does publish to (active
+	 * skills and rules, agent registry, job and MCP managers, `local://`) are per session inside a shard.
 	 */
 	shardSession?: boolean;
 	/** Task recursion depth (for subagent sessions). Default: 0 */
@@ -2940,7 +2940,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// which collapses to the parent's dir for subagents (they adopt the
 		// parent's ArtifactManager) so one lookup hits everything.
 		const getArtifactsDir = () => sessionManager.getArtifactsDir();
-		if (!options.parentTaskPrefix && !options.shardSession) {
+		if (!options.parentTaskPrefix) {
 			setActiveSkills(skills);
 			// Include TTSR rules so `rule://<name>` can resolve them too. They are
 			// registered with the manager and bucketed out before rulebook/always,
@@ -2953,7 +2953,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			getArtifactsDir,
 			getSessionId: () => sessionManager.getSessionId?.() ?? null,
 		};
-		if (options.localProtocolOptions && !options.parentTaskPrefix && !options.shardSession) {
+		if (options.localProtocolOptions && !options.parentTaskPrefix) {
 			LocalProtocolHandler.setOverride(options.localProtocolOptions);
 		}
 		toolSession.getArtifactsDir = getArtifactsDir;
@@ -3128,9 +3128,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// receive the parent's manager via `options.mcpManager`, and reassigning
 		// the singleton to the same value is a no-op — keep the gate explicit
 		// to mirror the AsyncJobManager ownership rule.
-		if (mcpManager instanceof MCPManager && !options.parentTaskPrefix && !options.shardSession) {
-			MCPManager.setInstance(mcpManager);
-		}
+		if (mcpManager instanceof MCPManager && !options.parentTaskPrefix) MCPManager.setInstance(mcpManager);
 
 		const builtInToolNames = [...toolRegistry.keys()];
 		let customToolPaths: ToolPathWithSource[] = [];
@@ -4499,7 +4497,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				// the read tool rejects and hand children the stale set.
 				toolSession.rules = ruleItems;
 				toolSession.activeRules = nextActiveRules;
-				if (!options.parentTaskPrefix && !options.shardSession) {
+				if (!options.parentTaskPrefix) {
 					setActiveRules(nextActiveRules);
 				}
 			}

@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { isEnoent } from "@oh-my-pi/pi-utils";
+import { isEnoent, ScopedGlobal } from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import localDoc from "../prompts/internal-urls/local.md" with { type: "text" };
 import { AgentRegistry } from "../registry/agent-registry";
@@ -442,7 +442,7 @@ export class LocalProtocolHandler implements ProtocolHandler {
 		write: { via: "file", payload: "text", scope: "sandbox", tier: () => "read" },
 	};
 
-	static #override: LocalProtocolOptions | undefined;
+	static readonly #override = new ScopedGlobal<LocalProtocolOptions>();
 
 	/**
 	 * Install a process-global override that wins over the AgentRegistry-based
@@ -451,12 +451,12 @@ export class LocalProtocolHandler implements ProtocolHandler {
 	 * inherited mapping session-bound.
 	 */
 	static setOverride(value: LocalProtocolOptions | undefined): void {
-		LocalProtocolHandler.#override = value;
+		LocalProtocolHandler.#override.set(value);
 	}
 
 	/** Reset the process-global override. Test-only. */
 	static resetOverrideForTests(): void {
-		LocalProtocolHandler.#override = undefined;
+		LocalProtocolHandler.#override.set(undefined);
 	}
 
 	/**
@@ -482,7 +482,7 @@ export class LocalProtocolHandler implements ProtocolHandler {
 	static resolveOptions(context?: ResolveContext): LocalProtocolOptions | undefined {
 		const fromContext = context?.localProtocolOptions;
 		if (fromContext) return fromContext;
-		const override = LocalProtocolHandler.#override;
+		const override = LocalProtocolHandler.#override.get();
 		if (override) return override;
 		const main = AgentRegistry.global()
 			.list()

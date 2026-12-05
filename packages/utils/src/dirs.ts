@@ -272,7 +272,8 @@ const shardProjectDirFallbackCallers = new Map<string, number>();
  * find the call sites that still default to the project directory instead of taking the session's cwd.
  */
 export function enterShardProcess(options: { strict: boolean; trace?: boolean }): void {
-	shardLaunchProjectDir = getProjectDir();
+	// The launch directory is captured once, before the policy turns `getProjectDir()` away.
+	shardLaunchProjectDir ??= getProjectDir();
 	shardProjectDirPolicy = { strict: options.strict, trace: options.trace === true };
 }
 

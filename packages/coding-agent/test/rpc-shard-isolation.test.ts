@@ -275,6 +275,16 @@ describe("rpc-shard: two sessions in one engine", () => {
 		expect((await client.request({ type: "shard_close", session: "c" })).success).toBe(true);
 	}, 120_000);
 
+	test("two sessions spawn a subagent with the same name without colliding in a registry", async () => {
+		const task = 'CALL task {"agent":"task","task":"do a thing","solutionSpace":"one fix","name":"Twin"}';
+		const [framesA, framesB] = await Promise.all([client.prompt("a", task), client.prompt("b", task)]);
+		for (const frames of [framesA, framesB]) {
+			const result = toolResults(frames).find(item => item.toolName === "task");
+			expect(result?.isError).toBe(false);
+			expect(result?.text).toContain("Spawned agent `Twin`");
+		}
+	});
+
 	test("a tool that throws, calls process.exit or raises an uncaught exception costs only its own session", async () => {
 		const thrown = toolResults(await client.prompt("a", "CALL shard_throw {}"));
 		expect(thrown.find(result => result.toolName === "shard_throw")?.isError).toBe(true);

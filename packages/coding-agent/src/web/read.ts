@@ -1,4 +1,5 @@
 import type { FetchImpl } from "@oh-my-pi/pi-ai";
+import { currentShardSession, type ShardSessionScope } from "@oh-my-pi/pi-utils";
 import {
 	Reader,
 	type ReaderHeader,
@@ -11,7 +12,20 @@ import { browse } from "./browse";
 import { HttpSession } from "./http-session";
 
 /** Default cookie jar for reads without an explicit session or transport. */
-export const sharedHttpSession = new HttpSession((input, init) => fetch(input, init));
+const processHttpSession = new HttpSession((input, init) => fetch(input, init));
+const shardHttpSessions = new WeakMap<ShardSessionScope, HttpSession>();
+
+/**
+ * The default cookie jar of the work running now: the process's own, except in a sharded engine, where
+ * each session keeps its own so cookies one chat collects are never sent for another.
+ */
+export function defaultHttpSession(): HttpSession {
+	const scope = currentShardSession();
+	if (!scope) return processHttpSession;
+	let jar = shardHttpSessions.get(scope);
+	if (!jar) shardHttpSessions.set(scope, (jar = new HttpSession((input, init) => fetch(input, init))));
+	return jar;
+}
 
 interface ReadOptions extends ReaderOptions {
 	session?: HttpSession;
@@ -47,7 +61,7 @@ export async function readUrl(url: string, options: ReadOptions): Promise<ReadOu
 		skipBody,
 		...readerOptions
 	} = options;
-	const http = session ?? (fetchOverride ? new HttpSession(fetchOverride) : sharedHttpSession);
+	const http = session ?? (fetchOverride ? new HttpSession(fetchOverride) : defaultHttpSession());
 	const callerHeaders = new Headers(headers?.map(({ name, value }) => [name, value]));
 	const userAgent = callerHeaders.get("user-agent");
 	callerHeaders.delete("user-agent");

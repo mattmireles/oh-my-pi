@@ -1,7 +1,7 @@
 import { ptree } from "@oh-my-pi/pi-utils";
 import { ToolAbortError } from "../../tools/tool-errors";
 import { convertBufferWithMarkit } from "../../utils/markit";
-import { sharedHttpSession } from "../read";
+import { defaultHttpSession } from "../read";
 import { MAX_BYTES } from "./types";
 
 export interface BinaryFetchSuccess {
@@ -16,7 +16,7 @@ export type BinaryFetchResult = BinaryFetchSuccess | { ok: false; error?: string
 
 /** Fetch binary content without decoding or formatting it. */
 export async function fetchBinary(url: string, timeout = 20, signal?: AbortSignal): Promise<BinaryFetchResult> {
-	const response = await sharedHttpSession.request({ url, timeoutMs: timeout * 1000, maxBytes: MAX_BYTES, signal });
+	const response = await defaultHttpSession().request({ url, timeoutMs: timeout * 1000, maxBytes: MAX_BYTES, signal });
 	if (signal?.aborted) throw new ToolAbortError();
 	if (response.status < 200 || response.status >= 300) {
 		return { ok: false, error: response.error ?? `HTTP ${response.status}` };
