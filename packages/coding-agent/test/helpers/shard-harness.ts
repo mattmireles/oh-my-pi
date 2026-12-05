@@ -211,7 +211,9 @@ export class ShardClient {
 		home: ShardHome,
 		options: { command?: string[]; env?: Record<string, string>; extraArgs?: string[]; useOverlay?: boolean } = {},
 	) {
-		const command = options.command ?? [process.execPath, "--no-env-file", CLI];
+		// SHARD_ENGINE_BIN runs the suite against a compiled engine binary instead of the sources.
+		const compiled = process.env.SHARD_ENGINE_BIN;
+		const command = options.command ?? (compiled ? [compiled] : [process.execPath, "--no-env-file", CLI]);
 		this.proc = Bun.spawn(
 			[
 				...command,

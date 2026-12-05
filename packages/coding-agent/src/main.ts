@@ -2863,6 +2863,10 @@ export async function runRootCommand(
 				createSession,
 			});
 			scheduleMarketplaceAutoUpdate(marketplaceAutoUpdateOptions);
+			// New sessions clone the shard's settings at open, so on-disk config edits reach the sessions
+			// opened after them (never one already open).
+			settingsInstance.startWatching();
+			postmortem.register("settings-file-watcher", () => settingsInstance.stopWatching(), { exitOnly: true });
 			stopStartupWatchdog();
 			logger.endTiming();
 			await runRpcShard({
@@ -2870,6 +2874,8 @@ export async function runRootCommand(
 				input: rpcInput,
 				isolateStdout: isolateProtocolStdout,
 				engineVersion: VERSION,
+				// The supervisor's own label for the generation this shard serves, echoed in `shard_ready`/`shard_status`.
+				generation: $env.PI_SHARD_GENERATION ? { id: $env.PI_SHARD_GENERATION } : undefined,
 			});
 		} else if (mode === "acp") {
 			// ACP binds extensions per `session/new`, and any of them may own a flag

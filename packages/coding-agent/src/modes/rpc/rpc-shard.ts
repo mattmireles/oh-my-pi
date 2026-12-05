@@ -109,6 +109,8 @@ interface ShardEntry {
 	ended: Promise<void>;
 	markEnded: () => void;
 	closeRequested: boolean;
+	/** Set when an uncaught exception escaped from work this session started: how it ends. */
+	fault?: Error;
 	/** Why the session ended, once it did. */
 	endReason?: ShardEndReason;
 }
@@ -290,11 +292,19 @@ export class RpcShardServer {
 			return;
 		}
 		const entry = this.#sessions.get(sessionId);
-		if (!entry || entry.state === "ended" || (entry.state === "closing" && entry.closeRequested && !entry.handle)) {
+		if (!entry || entry.state === "ended") {
 			this.#respond(type, id, sessionId, {
 				success: false,
 				error: `No open session ${sessionId}`,
 				code: "unknown_session",
+			});
+			return;
+		}
+		if (entry.state === "closing") {
+			this.#respond(type, id, sessionId, {
+				success: false,
+				error: `Session ${sessionId} is closing`,
+				code: "session_closing",
 			});
 			return;
 		}
@@ -328,6 +338,7 @@ export class RpcShardServer {
 		return {
 			pid: process.pid,
 			maxSessions: this.#max,
+			...(this.#generation ? { generation: this.#generation } : {}),
 			uptimeMs: Date.now() - this.#startedAt,
 			projectDirFallbacks: shardProjectDirFallbackCount(),
 			projectDirFallbackSites: shardProjectDirFallbackSites(),
@@ -503,15 +514,21 @@ export class RpcShardServer {
 	/** The session's slot is free once its teardown finished. */
 	#sessionEnded(entry: ShardEntry, exitCode: number, reason: ShardEndReason, error?: unknown): void {
 		if (entry.state === "ended") return;
+		// A fault the session was attributed outranks the clean end its teardown then reports.
+		const fault = entry.fault;
+		const finalReason = fault ? "fault" : reason;
+		const finalError = fault ?? error;
 		entry.state = "ended";
-		entry.endReason = reason;
+		entry.endReason = finalReason;
 		entry.feed.end();
 		this.#emit(
 			{
 				type: "shard_session_ended",
-				reason,
-				exitCode,
-				...(error === undefined ? {} : { error: error instanceof Error ? error.message : String(error) }),
+				reason: finalReason,
+				exitCode: fault ? 1 : exitCode,
+				...(finalError === undefined
+					? {}
+					: { error: finalError instanceof Error ? finalError.message : String(finalError) }),
 			},
 			entry.id,
 		);
@@ -605,7 +622,7 @@ export class RpcShardServer {
 		if (!entry || entry.state === "ended") return false;
 		logger.error("Uncaught exception in a shard session; ending it", { session: entry.id, err: error });
 		this.#emit({ type: "notice", level: "error", message: `Session crashed: ${error.message}`, source: "shard" }, entry.id);
-		entry.endReason = "fault";
+		entry.fault ??= error;
 		void this.#stopEntry(entry).finally(() => this.#sessionEnded(entry, 1, "fault", error));
 		return true;
 	}
