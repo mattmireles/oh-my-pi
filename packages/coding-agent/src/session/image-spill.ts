@@ -164,7 +164,7 @@ export class ImageSpillStore {
 		if (Bun.hash(bytes) !== ref.digest) {
 			throw new ImageSpillError(`image spill digest mismatch at ${ref.offset}+${ref.length}`);
 		}
-		return bytes.latin1Slice(0, ref.length);
+		return bytes.toString("latin1");
 	}
 
 	/**
