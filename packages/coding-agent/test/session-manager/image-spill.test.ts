@@ -241,9 +241,9 @@ describe("session image spill", () => {
 		const resumedBlocks = resumed
 			.getEntries()
 			.flatMap(entry => (entry.type === "message" ? imageBlocks(entry.message as AgentMessage) : []));
-		expect(resumedBlocks.filter(block => !isLazy(block)).map(block => block.data.length)).toEqual([400, 500_000]);
-		expect(resumedBlocks.filter(isLazy).length).toBe(4);
-		// The oversized shot comes back as persisted (truncated, so no longer base64) and stays on the heap, as on a heap resume.
+		expect(resumedBlocks.filter(block => !isLazy(block)).map(block => block.data.length)).toEqual([400]);
+		expect(resumedBlocks.filter(isLazy).length).toBe(5);
+		// The oversized shot comes back as persisted (truncated, with the persistence notice); it spills like the others.
 		process.env.PI_IMAGE_SPILL = "0";
 		const heapResumed = await SessionManager.open(file);
 		expect(pageText(resumed)).toBe(pageText(heapResumed));
@@ -418,13 +418,13 @@ describe("ImageSpillStore", () => {
 		expect(() => strict.spillImagePayloads(details, () => false)).toThrow();
 	});
 
-	it("leaves strings that are not base64, that are small, or that sit where persistence uses the blob store", () => {
+	it("leaves strings that are not ASCII, that are small, or that sit where persistence uses the blob store", () => {
 		const store = new ImageSpillStore({ strict: true });
-		const notBase64 = { type: "image", data: `é${"A".repeat(SHOT_CHARS)}`, mimeType: "image/png" };
+		const notAscii = { type: "image", data: `é${"A".repeat(SHOT_CHARS)}`, mimeType: "image/png" };
 		const small = { type: "image", data: "A".repeat(1000), mimeType: "image/png" };
 		const content = { type: "image", data: shot(1), mimeType: "image/png" };
 		const images = [{ data: shot(2), mimeType: "image/png" }];
-		const root = { notBase64, small, content: [content], images };
+		const root = { notAscii, small, content: [content], images };
 		const externalizable = (value: object, key: string | undefined) =>
 			key === "content" || key === "images" || value === images[0];
 		expect(store.spillImagePayloads(root, externalizable)).toBe(0);

@@ -35,8 +35,6 @@ export const IMAGE_SPILL_MIN_CHARS = 64 * 1024;
 /** Deepest `details` nesting searched for image payloads (tool commands nest `details.toolCommands[].inner.rawContent[]`). */
 const MAX_SEARCH_DEPTH = 16;
 
-const BASE64_ONLY = /^[A-Za-z0-9+/]+={0,2}$/;
-
 export class ImageSpillError extends Error {
 	constructor(message: string, options?: ErrorOptions) {
 		super(message, options);
@@ -170,13 +168,15 @@ export class ImageSpillStore {
 	}
 
 	/**
-	 * Move `holder[key]` (a base64 string) into the spill file and leave a getter that reads it back. Returns whether the
+	 * Move `holder[key]` (an ASCII string, in practice base64) into the spill file and leave a getter that reads it back. Returns whether the
 	 * string left the heap; `false` leaves `holder` exactly as it was. Assigning to the property afterwards turns it back
 	 * into a plain data property.
 	 */
 	spill(holder: object, key: string, data: string): boolean {
 		if (this.#failed || data.length < this.#minChars) return false;
-		if (!BASE64_ONLY.test(data)) return false;
+		// ASCII only: written as Latin-1 it reads back as the same string. Base64 always is, and so is the persisted tail of a
+		// truncated one ("...[Session persistence truncated large content]"). Anything else stays on the heap.
+		if (Buffer.byteLength(data, "utf8") !== data.length) return false;
 		let ref: SpillRef;
 		try {
 			ref = this.#write(data);
@@ -208,7 +208,7 @@ export class ImageSpillStore {
 	}
 
 	/**
-	 * Spill every image payload under `root` that persistence writes inline: objects with a string `data` and
+	 * Spill every image payload under `root` that persistence writes inline: objects with an ASCII string `data` and
 	 * `type: "image"` or an `image/*` `mimeType`, outside the positions persistence moves to the blob store (see
 	 * {@link isExternalizableImagePosition}). Walks plain objects and arrays only, and skips what it cannot read.
 	 * Returns how many payloads left the heap.

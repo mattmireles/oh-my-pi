@@ -1480,6 +1480,7 @@ export class SessionManager {
 			if (this.#index.has(entry.id)) continue;
 			this.#entries.push(entry);
 			this.#index.insert(entry);
+			this.#spillImages(entry);
 			adopted++;
 		}
 		this.#index.setLeaf(leaf);
