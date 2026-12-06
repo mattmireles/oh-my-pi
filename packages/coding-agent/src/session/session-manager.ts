@@ -144,7 +144,8 @@ import {
 	worktreeSessionDirs,
 	writeTerminalBreadcrumb,
 } from "./session-paths";
-import { forgetExternalizedBlobs, prepareEntryForPersistence } from "./session-persistence";
+import { forgetExternalizedBlobs, prepareEntryForPersistence, spillEntryImages } from "./session-persistence";
+import { ImageSpillStore, imageSpillEnabled } from "./image-spill";
 import { loadPinnedSessionIds, sortPinnedFirst } from "./session-pins";
 import {
 	FileSessionStorage,
@@ -1149,6 +1150,11 @@ export class SessionManager {
 	readonly #persist: boolean;
 	readonly #storage: SessionStorage;
 	readonly #blobs: BlobStore;
+	/**
+	 * Spill file for the image payloads of this session's recorded tool results (see image-spill.ts); `undefined` when
+	 * spilling is disabled. It opens its file on the first spill, so a session without screenshots never creates one.
+	 */
+	#imageSpill: ImageSpillStore | undefined = imageSpillEnabled() ? new ImageSpillStore() : undefined;
 
 	#sessionId = "";
 	/**
@@ -2524,8 +2530,22 @@ export class SessionManager {
 			batch.externalLeafId = sessionEntryLeafId(entry);
 		}
 		this.#appendToSessionFile(entry);
+		this.#spillImages(entry);
 		if (batch) batch.deferredNotifications.push(entry);
 		else this.#notifyEntryAppended(entry);
+	}
+
+	/**
+	 * Release the screenshots of a recorded tool result from the JS heap. Runs after the append, so the line written to
+	 * the journal came from the live strings; every later reader (page, export, rewrite) reads them back identically.
+	 */
+	#spillImages(entry: SessionEntry): void {
+		if (this.#imageSpill) spillEntryImages(entry, this.#imageSpill);
+	}
+
+	/** The spill file holding this session's released screenshots; `undefined` when spilling is off. Diagnostics and tests. */
+	get imageSpill(): ImageSpillStore | undefined {
+		return this.#imageSpill;
 	}
 
 	#rollbackAtomicEntryBatch(batch: AtomicEntryBatch): void {
@@ -2777,7 +2797,8 @@ export class SessionManager {
 		this.#sessionClaim = undefined;
 
 		const resolvedSessionFile = path.resolve(sessionFile);
-		const loaded = loadedSession ?? (await loadSessionFile(resolvedSessionFile, this.#storage));
+		const loaded =
+			loadedSession ?? (await loadSessionFile(resolvedSessionFile, this.#storage, { spill: this.#imageSpill }));
 		const sourceSize =
 			loaded.sourceSize !== undefined
 				? loaded.sourceSize
@@ -3252,6 +3273,7 @@ export class SessionManager {
 			manager.#additionalDirectories.length > 0 ? [...manager.#additionalDirectories] : undefined;
 		manager.#header.inheritedThroughEntryId = inheritedPrefixEnd(this.#header.inheritedThroughEntryId, this.#entries);
 		manager.#entries = structuredClone(this.#entries);
+		for (const entry of manager.#entries) manager.#spillImages(entry);
 		manager.#index.rebuild(manager.#entries);
 		manager.#forceFileCreation = true;
 		await manager.#rewriteAtomically();
@@ -4903,7 +4925,10 @@ export class SessionManager {
 		// the loader swallows ENOENT by default for fresh-session opens, so fork opts out.
 		let sourceEntries: FileEntry[];
 		try {
-			sourceEntries = await loadEntriesFromFile(sourcePath, storage, { throwIfMissing: true });
+			sourceEntries = await loadEntriesFromFile(sourcePath, storage, {
+				throwIfMissing: true,
+				spill: manager.#imageSpill,
+			});
 		} catch (err) {
 			if (isEnoent(err) || isEnotdir(err)) throw new ForkSourceNotFoundError(sourcePath);
 			throw err;
@@ -5030,7 +5055,13 @@ export class SessionManager {
 			throwIfMissing?: boolean;
 		},
 	): Promise<SessionManager> {
-		const probed = await loadSessionFile(filePath, storage, { throwIfMissing: options?.throwIfMissing });
+		// The entries the manager keeps spill into the store it will own. With `throwIfMissing` the probe below is
+		// discarded for a fresh read, so only that read spills.
+		const spill = imageSpillEnabled() ? new ImageSpillStore() : undefined;
+		const probed = await loadSessionFile(filePath, storage, {
+			throwIfMissing: options?.throwIfMissing,
+			spill: options?.throwIfMissing ? undefined : spill,
+		});
 		const header = probed.entries.find(entry => entry.type === "session") as SessionHeader | undefined;
 		// Resume into the session's recorded cwd only when it is verifiably
 		// accessible. A deleted or permission-blocked (macOS TCC denial) project
@@ -5054,8 +5085,9 @@ export class SessionManager {
 		// closed here (ENOENT / holds-no-entries, without minting) instead of
 		// reviving stale history. Other callers keep the single probe read.
 		const loaded = options?.throwIfMissing
-			? await loadSessionFile(filePath, storage, { throwIfMissing: true })
+			? await loadSessionFile(filePath, storage, { throwIfMissing: true, spill })
 			: probed;
+		manager.#imageSpill = spill;
 		await manager.#setSessionFile(filePath, loaded, {
 			throwIfMissing: options?.throwIfMissing,
 			newSession: { parentSession: options?.parentSession, forkTrigger: options?.forkTrigger },

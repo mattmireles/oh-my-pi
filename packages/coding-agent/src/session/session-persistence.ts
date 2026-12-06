@@ -9,6 +9,7 @@ import {
 	isBlobRef,
 	isImageDataUrl,
 } from "./blob-store";
+import { type ImageSpillStore, spilledImageLength } from "./image-spill";
 import type { FileEntry } from "./session-entries";
 
 const MAX_PERSIST_CHARS = 500_000;
@@ -40,14 +41,24 @@ export function isPersistenceTruncatedString(value: unknown): value is string {
 	return typeof value === "string" && value.endsWith(TRUNCATION_NOTICE);
 }
 
+/**
+ * Whether `value` carries a string `data`. A spilled payload (see image-spill.ts) answers from its record: reading
+ * `data` would pull the whole image back from the spill file just to learn its type.
+ */
+function hasStringData(value: object): value is { data: string } {
+	return (
+		spilledImageLength(value) !== undefined ||
+		("data" in value && typeof (value as { data?: unknown }).data === "string")
+	);
+}
+
 export function isImageBlock(value: unknown): value is { type: "image"; data: string; mimeType?: string } {
 	return (
 		typeof value === "object" &&
 		value !== null &&
 		"type" in value &&
 		(value as { type?: string }).type === "image" &&
-		"data" in value &&
-		typeof (value as { data?: string }).data === "string"
+		hasStringData(value)
 	);
 }
 
@@ -59,8 +70,7 @@ export function isImageDataPayload(value: unknown): value is { data: string; mim
 	return (
 		typeof value === "object" &&
 		value !== null &&
-		"data" in value &&
-		typeof (value as { data?: string }).data === "string" &&
+		hasStringData(value) &&
 		(isImageBlock(value) || ("mimeType" in value && isImageMimeType((value as { mimeType?: unknown }).mimeType)))
 	);
 }
@@ -87,6 +97,24 @@ function shouldExternalizeImagePayload(
 	if (!isExternalizableImagePosition(value, key)) return false;
 	if (isBlobRef(value.data) || value.data.length < BLOB_EXTERNALIZE_THRESHOLD) return false;
 	return true;
+}
+
+/** True for a spilled payload whose `data` persists verbatim: it fits under the persistence cap, so reading it back is not needed. */
+function isCleanSpilledData(payload: object): boolean {
+	const length = spilledImageLength(payload);
+	return length !== undefined && length <= MAX_PERSIST_CHARS;
+}
+
+/**
+ * Move the inline image payloads of a tool result's `details` out of the heap, once the entry is recorded. Only payloads in
+ * positions persistence writes inline qualify; `content` images, `images[]` and snapcompact frames already live in the blob
+ * store. The entry reads back and serializes exactly as before (see image-spill.ts).
+ */
+export function spillEntryImages(entry: FileEntry, store: ImageSpillStore): void {
+	if (entry.type !== "message" || entry.message.role !== "toolResult") return;
+	const details = entry.message.details;
+	if (typeof details !== "object" || details === null) return;
+	store.spillImagePayloads(details, isExternalizableImagePosition);
 }
 
 /** True for a non-empty string — marks signature/encrypted fields whose block must persist verbatim. */
@@ -421,6 +449,8 @@ function persistenceNodeNeedsRewrite(obj: unknown, key?: string): boolean {
 		if (isAtomicPersistenceNode(obj, key)) return false;
 		for (const childKey in obj) {
 			if (!Object.hasOwn(obj, childKey)) continue;
+			// A spilled payload's `data` is clean unless it is over the persistence cap; the length is on record.
+			if (childKey === "data" && isCleanSpilledData(obj)) continue;
 			const value = (obj as Record<string, unknown>)[childKey];
 			if (isSnapcompactArchiveSlot(key, childKey, value)) {
 				if (snapcompactArchiveNeedsRewrite(value)) return true;

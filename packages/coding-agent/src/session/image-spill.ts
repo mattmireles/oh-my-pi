@@ -1,0 +1,265 @@
+/**
+ * Heap release for the image bytes a finished tool call leaves in its result `details`.
+ *
+ * An MCP tool that returns a screenshot keeps the raw response in `details` (`rawContent[].data`, for `bash`-dispatched
+ * tool commands under `details.toolCommands[].inner`). Persistence writes that string inline into the session JSONL, so the
+ * live entry holds a second, never-read copy of every screenshot for as long as the session lives: ~0.35 MB per
+ * computer-use turn, 118 MB of a 135 MB transcript. The model sees only `content`; the bytes matter again only when the
+ * entry is serialized (RPC pages, export, a transcript rewrite).
+ *
+ * `ImageSpillStore` moves such a string out of the JS heap into an anonymous (already unlinked) temp file this process owns,
+ * and leaves a getter on the payload object in its place. Every reader still sees the same string: `JSON.stringify`,
+ * spread, `structuredClone` and plain reads all call the getter, which reads the bytes back and checks them against the
+ * digest taken when they were spilled. Nothing about the persisted JSONL, the pages, the exports or the model context
+ * changes; the getter is the only difference.
+ *
+ * Why a private spill file and not a handle into the session JSONL: the JSONL is not a stable address. Any full rewrite
+ * (a rename of the title slot, a `/move` header edit, a branch, a recovery after a write conflict, an indexed or SQL
+ * backend that has no file at all) moves every byte after the first edit, and another process may append to or replace
+ * the file. The spill file is written once, by this process, and is never moved, truncated or shared, so a handle into it
+ * cannot dangle; it has no path to clean up and the OS reclaims it when the process exits or when the store is collected.
+ *
+ * Failure policy: a spill that cannot be written (disk full, no temp dir) leaves the payload untouched, so the bytes stay
+ * in memory (logged once; `strict` stores, used by the tests, throw instead). A read that cannot be satisfied or does not
+ * match its digest throws `ImageSpillError`: there is no other copy to substitute, and a transcript missing data must
+ * never be written, so the surrounding persist or page fails loudly instead of emitting wrong bytes.
+ */
+import { closeSync, constants, fstatSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { logger } from "@oh-my-pi/pi-utils";
+
+/** Smallest string worth a file round trip: below this the heap cost is noise and a read costs more than it saves. */
+export const IMAGE_SPILL_MIN_CHARS = 64 * 1024;
+
+/** Deepest `details` nesting searched for image payloads (tool commands nest `details.toolCommands[].inner.rawContent[]`). */
+const MAX_SEARCH_DEPTH = 16;
+
+const BASE64_ONLY = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export class ImageSpillError extends Error {
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
+		this.name = "ImageSpillError";
+	}
+}
+
+interface SpillRef {
+	readonly offset: number;
+	readonly length: number;
+	readonly digest: bigint | number;
+}
+
+/** What a spilled payload object records: enough for walkers to treat it as an opaque string of known length. */
+interface SpilledPayload {
+	readonly store: ImageSpillStore;
+	readonly length: number;
+}
+
+const spilledPayloads = new WeakMap<object, SpilledPayload>();
+
+/** Length of the string behind a spilled payload, or `undefined` when `value` is not a spilled payload. */
+export function spilledImageLength(value: unknown): number | undefined {
+	return typeof value === "object" && value !== null ? spilledPayloads.get(value)?.length : undefined;
+}
+
+/** Whether `value` is a payload object whose `data` lives in a spill file. Reading `data` of such an object reads the file. */
+export function isSpilledImagePayload(value: unknown): boolean {
+	return spilledImageLength(value) !== undefined;
+}
+
+const finalizer = new FinalizationRegistry<number>(fd => {
+	try {
+		closeSync(fd);
+	} catch {
+		// Already closed or invalid: nothing left to release.
+	}
+});
+
+export interface ImageSpillOptions {
+	/** Throw instead of keeping the bytes in memory when a spill cannot be written. Tests turn this on. */
+	strict?: boolean;
+	/** Strings shorter than this stay on the heap. */
+	minChars?: number;
+	/** Directory for the anonymous spill file; default `os.tmpdir()`. */
+	dir?: string;
+}
+
+/** Whether spilling is enabled for this process; `PI_IMAGE_SPILL=0` keeps every payload in memory. */
+export function imageSpillEnabled(): boolean {
+	return Bun.env.PI_IMAGE_SPILL !== "0";
+}
+
+/**
+ * Append-only spill file owned by one session. The file is unlinked right after it is created, so no path can be moved,
+ * truncated or reached by another process, and nothing is left behind after a crash.
+ */
+export class ImageSpillStore {
+	readonly #strict: boolean;
+	readonly #minChars: number;
+	readonly #dir: string;
+	#fd: number | undefined;
+	#size = 0;
+	#failed = false;
+	#spilledBytes = 0;
+	#spilledCount = 0;
+
+	constructor(options: ImageSpillOptions = {}) {
+		this.#strict = options.strict ?? Bun.env.NODE_ENV === "test";
+		this.#minChars = options.minChars ?? IMAGE_SPILL_MIN_CHARS;
+		this.#dir = options.dir ?? os.tmpdir();
+	}
+
+	/** Bytes and payloads moved out of the heap so far. */
+	get stats(): { count: number; bytes: number; fileBytes: number } {
+		return { count: this.#spilledCount, bytes: this.#spilledBytes, fileBytes: this.#size };
+	}
+
+	#open(): number {
+		if (this.#fd !== undefined) return this.#fd;
+		const file = path.join(this.#dir, `omp-image-spill-${process.pid}-${crypto.randomUUID()}`);
+		const fd = openSync(file, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL, 0o600);
+		try {
+			unlinkSync(file);
+		} catch (error) {
+			closeSync(fd);
+			throw error;
+		}
+		finalizer.register(this, fd);
+		this.#fd = fd;
+		return fd;
+	}
+
+	#write(data: string): SpillRef {
+		const fd = this.#open();
+		const bytes = Buffer.from(data, "latin1");
+		if (bytes.length !== data.length) throw new ImageSpillError("payload is not single-byte text");
+		const offset = this.#size;
+		let written = 0;
+		while (written < bytes.length) {
+			const n = writeSync(fd, bytes, written, bytes.length - written, offset + written);
+			if (n <= 0) throw new ImageSpillError("spill write made no progress");
+			written += n;
+		}
+		this.#size = offset + bytes.length;
+		return { offset, length: bytes.length, digest: Bun.hash(bytes) };
+	}
+
+	/** Read a spilled string back, verified against its digest. */
+	read(ref: SpillRef): string {
+		const fd = this.#fd;
+		if (fd === undefined) throw new ImageSpillError("image spill file is not open");
+		const bytes = Buffer.allocUnsafe(ref.length);
+		let filled = 0;
+		try {
+			while (filled < ref.length) {
+				const n = readSync(fd, bytes, filled, ref.length - filled, ref.offset + filled);
+				if (n === 0) break;
+				filled += n;
+			}
+		} catch (error) {
+			throw new ImageSpillError(`image spill read failed at ${ref.offset}+${ref.length}`, { cause: error });
+		}
+		if (filled !== ref.length) {
+			throw new ImageSpillError(`image spill truncated at ${ref.offset}: wanted ${ref.length}, found ${filled}`);
+		}
+		if (Bun.hash(bytes) !== ref.digest) {
+			throw new ImageSpillError(`image spill digest mismatch at ${ref.offset}+${ref.length}`);
+		}
+		return bytes.latin1Slice(0, ref.length);
+	}
+
+	/**
+	 * Move `holder[key]` (a base64 string) into the spill file and leave a getter that reads it back. Returns whether the
+	 * string left the heap; `false` leaves `holder` exactly as it was. Assigning to the property afterwards turns it back
+	 * into a plain data property.
+	 */
+	spill(holder: object, key: string, data: string): boolean {
+		if (this.#failed || data.length < this.#minChars) return false;
+		if (!BASE64_ONLY.test(data)) return false;
+		let ref: SpillRef;
+		try {
+			ref = this.#write(data);
+		} catch (error) {
+			if (this.#strict)
+				throw error instanceof ImageSpillError
+					? error
+					: new ImageSpillError("image spill write failed", { cause: error });
+			this.#failed = true;
+			logger.warn("Image spill unavailable; screenshots stay in memory", { error: String(error) });
+			return false;
+		}
+		const store = this;
+		Object.defineProperty(holder, key, {
+			enumerable: true,
+			configurable: true,
+			get() {
+				return store.read(ref);
+			},
+			set(value: unknown) {
+				spilledPayloads.delete(holder);
+				Object.defineProperty(holder, key, { value, writable: true, enumerable: true, configurable: true });
+			},
+		});
+		spilledPayloads.set(holder, { store, length: ref.length });
+		this.#spilledBytes += ref.length;
+		this.#spilledCount++;
+		return true;
+	}
+
+	/**
+	 * Spill every image payload under `root` that persistence writes inline: objects with a string `data` and
+	 * `type: "image"` or an `image/*` `mimeType`, outside the positions persistence moves to the blob store (see
+	 * {@link isExternalizableImagePosition}). Walks plain objects and arrays only, and skips what it cannot read.
+	 * Returns how many payloads left the heap.
+	 */
+	spillImagePayloads(
+		root: unknown,
+		isExternalizablePosition: (value: object, key: string | undefined) => boolean,
+	): number {
+		let spilled = 0;
+		const seen = new WeakSet<object>();
+		const visit = (value: unknown, key: string | undefined, depth: number): void => {
+			if (typeof value !== "object" || value === null || depth > MAX_SEARCH_DEPTH || seen.has(value)) return;
+			if (isSpilledImagePayload(value)) return;
+			seen.add(value);
+			if (Array.isArray(value)) {
+				for (let i = 0; i < value.length; i++) visit(value[i], key, depth + 1);
+				return;
+			}
+			const proto = Object.getPrototypeOf(value);
+			if (proto !== Object.prototype && proto !== null) return;
+			try {
+				const record = value as Record<string, unknown>;
+				const data = Object.getOwnPropertyDescriptor(record, "data");
+				if (data && "value" in data && typeof data.value === "string" && data.value.length >= this.#minChars) {
+					const { type, mimeType } = record;
+					const imageLike =
+						type === "image" || (typeof mimeType === "string" && mimeType.toLowerCase().startsWith("image/"));
+					if (imageLike && data.configurable && data.writable && !isExternalizablePosition(value, key)) {
+						if (this.spill(value, "data", data.value)) spilled++;
+					}
+				}
+				for (const childKey of Object.keys(record)) {
+					const desc = Object.getOwnPropertyDescriptor(record, childKey);
+					if (desc && "value" in desc) visit(desc.value, childKey, depth + 1);
+				}
+			} catch (error) {
+				if (error instanceof ImageSpillError) throw error;
+				// An exotic object (hostile getter, revoked proxy): leave it and everything under it in memory.
+			}
+		};
+		visit(root, undefined, 0);
+		return spilled;
+	}
+
+	/** The spill file's descriptor, once opened. Tests use it to damage the file; nothing else should. */
+	get descriptor(): number | undefined {
+		return this.#fd;
+	}
+
+	/** Size of the spill file on disk, for tests and diagnostics. */
+	fileBytes(): number {
+		return this.#fd === undefined ? 0 : fstatSync(this.#fd).size;
+	}
+}

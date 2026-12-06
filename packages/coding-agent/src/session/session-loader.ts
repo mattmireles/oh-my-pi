@@ -23,9 +23,10 @@ import {
 	resolveImageDataUrlSync,
 } from "./blob-store";
 import { buildSessionContext } from "./session-context";
+import { type ImageSpillStore, isSpilledImagePayload } from "./image-spill";
 import type { FileEntry, RawFileEntry, SessionEntry, SessionHeader } from "./session-entries";
 import { migrateToCurrentVersion } from "./session-migrations";
-import { isExternalizableImagePosition, isPersistenceTruncatedString } from "./session-persistence";
+import { isExternalizableImagePosition, isPersistenceTruncatedString, spillEntryImages } from "./session-persistence";
 import { FileSessionStorage, type SessionStorage } from "./session-storage";
 import { enotdir } from "./session-storage-errors";
 import { readSessionHeaderPrefix } from "./session-header-id";
@@ -125,6 +126,11 @@ export interface VisitEntriesFromFileStreamOptions {
 export interface LoadSessionOptions {
 	/** Propagate ENOENT instead of treating the path as a new empty session. */
 	throwIfMissing?: boolean;
+	/**
+	 * Move the inline image payloads of tool results into this spill file as each entry is parsed, so a loaded transcript
+	 * never holds all its screenshots at once (see image-spill.ts). Only the session that will own the entries passes this.
+	 */
+	spill?: ImageSpillStore;
 }
 
 /** Parsed session entries plus corruption metadata needed by writable loaders. */
@@ -430,7 +436,7 @@ export async function visitEntriesFromFileStream(
 /** Exported for testing — the ≥8MiB streaming path (works on any file size). */
 export async function loadEntriesFromFileStream(
 	filePath: string,
-	options?: Pick<VisitEntriesFromFileStreamOptions, "throwIfMissing">,
+	options?: Pick<VisitEntriesFromFileStreamOptions, "throwIfMissing"> & Pick<LoadSessionOptions, "spill">,
 ): Promise<SessionLoadResult> {
 	const entries: FileEntry[] = [];
 	let malformedRecords = 0;
@@ -439,6 +445,7 @@ export async function loadEntriesFromFileStream(
 		filePath,
 		entry => {
 			shareInputTransformations(entry);
+			if (options?.spill) spillEntryImages(entry, options.spill);
 			entries.push(entry);
 		},
 		{
@@ -471,15 +478,19 @@ async function loadWithKnownSize(
 	filePath: string,
 	storage: SessionStorage,
 	size: number,
-	options?: { throwIfMissing?: boolean },
+	options?: LoadSessionOptions,
 ): Promise<{ loaded: SessionLoadResult; sourceSize: number }> {
 	if (shouldStreamEntries(storage, size)) {
-		const loaded = await loadEntriesFromFileStream(filePath, { throwIfMissing: options?.throwIfMissing });
+		const loaded = await loadEntriesFromFileStream(filePath, {
+			throwIfMissing: options?.throwIfMissing,
+			spill: options?.spill,
+		});
 		const sourceSize = loaded.sourceSize ?? 0;
 		return { loaded: loaded.invalidHeader ? { ...loaded, entries: [] } : loaded, sourceSize };
 	}
 	const content = await storage.readText(filePath);
 	const loaded = parseSessionContent(content);
+	if (options?.spill) for (const entry of loaded.entries) spillEntryImages(entry, options.spill);
 	return {
 		loaded: loaded.invalidHeader ? { ...loaded, entries: [] } : loaded,
 		sourceSize: Buffer.byteLength(content, "utf8"),
@@ -550,7 +561,7 @@ export async function loadSessionFile(
 export async function loadEntriesFromFile(
 	filePath: string,
 	storage: SessionStorage = new FileSessionStorage(),
-	options?: { throwIfMissing?: boolean },
+	options?: LoadSessionOptions,
 ): Promise<FileEntry[]> {
 	return (await loadSessionFile(filePath, storage, options)).entries;
 }
@@ -632,6 +643,7 @@ function collectCursorRecordSites(message: Record<string, unknown>, sites: BlobR
  * Snapcompact frames stay as references until context rebuilding selects them.
  */
 function collectBlobRefSites(value: unknown, sites: BlobRefSite[], key?: string): void {
+	if (isSpilledImagePayload(value)) return;
 	if (key !== "frames" && isExternalizableImagePosition(value, key) && isBlobRef(value.data)) {
 		sites.push(fieldSite(value, "data", value.data, false));
 		return;
@@ -665,6 +677,8 @@ function collectBlobRefSites(value: unknown, sites: BlobRefSite[], key?: string)
  */
 function containsBlobRef(value: unknown): boolean {
 	if (typeof value === "string") return isBlobRef(value);
+	// A spilled payload holds base64 (never a ref); reading its `data` would pull the image back off the spill file.
+	if (isSpilledImagePayload(value)) return false;
 	if (Array.isArray(value)) {
 		for (const item of value) {
 			if (containsBlobRef(item)) return true;
