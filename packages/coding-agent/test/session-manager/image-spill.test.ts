@@ -6,7 +6,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { pageRpcMessages } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-messages";
-import { ImageSpillError, ImageSpillStore, isSpilledImagePayload } from "@oh-my-pi/pi-coding-agent/session/image-spill";
+import { buildSessionData } from "@oh-my-pi/pi-coding-agent/export/html";
+import { writeBase64Json } from "@oh-my-pi/pi-coding-agent/export/html/payload";
+import {
+	createImageSpillStore,
+	ImageSpillError,
+	ImageSpillStore,
+	isSpilledImagePayload,
+} from "@oh-my-pi/pi-coding-agent/session/image-spill";
 import { closeSessionIndex } from "@oh-my-pi/pi-coding-agent/session/session-index";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { getConfigRootDir, setAgentDir } from "@oh-my-pi/pi-utils";
@@ -134,8 +141,10 @@ describe("session image spill", () => {
 	let cwdB: string;
 	const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 	const originalSpill = process.env.PI_IMAGE_SPILL;
+	const originalStrict = process.env.PI_IMAGE_SPILL_STRICT;
 
 	beforeEach(async () => {
+		process.env.PI_IMAGE_SPILL_STRICT = "1";
 		agentDir = await fsp.mkdtemp(path.join(os.tmpdir(), "omp-image-spill-"));
 		setAgentDir(agentDir);
 		cwdA = path.join(agentDir, "cwd-a");
@@ -150,6 +159,8 @@ describe("session image spill", () => {
 		if (!originalAgentDir) delete process.env.PI_CODING_AGENT_DIR;
 		if (originalSpill === undefined) delete process.env.PI_IMAGE_SPILL;
 		else process.env.PI_IMAGE_SPILL = originalSpill;
+		if (originalStrict === undefined) delete process.env.PI_IMAGE_SPILL_STRICT;
+		else process.env.PI_IMAGE_SPILL_STRICT = originalStrict;
 		await fsp.rm(agentDir, { recursive: true, force: true });
 	});
 
@@ -202,10 +213,10 @@ describe("session image spill", () => {
 		const spilledFile = spilled.session.getSessionFile()!;
 		expect(entryLines(spilledFile)).toEqual(entryLines(plainFile));
 		expect(pageText(spilled.session)).toBe(pageText(plain.session));
-		for (const { session } of [plain, spilled]) {
-			await session.setSessionName("renamed", "user");
-			await session.flush();
-		}
+		// rewriteEntries republishes the whole journal from the entries: the spilled session's bytes come through the getters.
+		const readsBefore = spilled.session.imageSpill!.stats.reads;
+		for (const { session } of [plain, spilled]) await session.rewriteEntries();
+		expect(spilled.session.imageSpill!.stats.reads).toBeGreaterThanOrEqual(readsBefore + 5);
 		expect(entryLines(spilledFile)).toEqual(entryLines(plainFile));
 		expect(pageText(spilled.session)).toBe(pageText(plain.session));
 		// Persistence truncated the 520K shot on disk and not in memory, spilled or not.
@@ -250,8 +261,9 @@ describe("session image spill", () => {
 
 		// A rewrite of a resumed session writes the same entry lines.
 		const before = entryLines(file);
-		await resumed.setSessionName("again", "user");
-		await resumed.flush();
+		const readsBefore = resumed.imageSpill!.stats.reads;
+		await resumed.rewriteEntries();
+		expect(resumed.imageSpill!.stats.reads).toBeGreaterThanOrEqual(readsBefore + 5);
 		expect(entryLines(file)).toEqual(before);
 		await resumed.close();
 		await heapResumed.close();
@@ -384,6 +396,99 @@ describe("session image spill", () => {
 		expect(errors.length).toBeGreaterThan(0);
 	});
 
+	it("leaves a block that the model reads (one object in content and details.rawContent) as a plain string", async () => {
+		const build = (): ToolResultMessage => {
+			const block = { type: "image", data: shot(31), mimeType: "image/png" };
+			return {
+				role: "toolResult",
+				toolCallId: "shared",
+				toolName: "mcp__x__shot",
+				content: [{ type: "text", text: "shot" }, block],
+				details: {
+					serverName: "x",
+					mcpToolName: "shot",
+					rawContent: [block, { type: "image", data: shot(32), mimeType: "image/png" }],
+				},
+				isError: false,
+				timestamp: 1,
+			} as ToolResultMessage;
+		};
+		const lines: string[] = [];
+		for (const spill of [false, true]) {
+			process.env.PI_IMAGE_SPILL = spill ? "1" : "0";
+			const session = SessionManager.create(cwdA, path.join(agentDir, `shared-${spill}`));
+			session.appendMessage({ role: "user", content: "x", timestamp: 1 });
+			session.appendMessage({ ...makeAssistantMessage(), timestamp: 2 });
+			const result = build();
+			session.appendMessage(result);
+			await session.flush();
+			if (spill) {
+				const store = session.imageSpill!;
+				const shared = result.content[1] as object as { data: string };
+				expect(isLazy(shared)).toBe(false);
+				// Only the second rawContent block (not model-visible) left the heap.
+				expect(store.stats.count).toBe(1);
+				// A model-context pass and the serialization of its messages never read the spill file.
+				const reads = store.stats.reads;
+				const context = session.buildSessionContext();
+				JSON.stringify(context.messages.map(message => (message as { content?: unknown }).content));
+				expect(store.stats.reads).toBe(reads);
+			}
+			lines.push(...entryLines(session.getSessionFile()!));
+			await session.close();
+		}
+		expect(lines.slice(0, lines.length / 2)).toEqual(lines.slice(lines.length / 2));
+	});
+
+	it("keeps one session's worth of spill after switching sessions back and forth, and drops it on a new session and on release", async () => {
+		const first = await scriptedSession(true, cwdA, path.join(agentDir, "switch-a"));
+		const second = await scriptedSession(true, cwdB, path.join(agentDir, "switch-b"));
+		const fileA = first.session.getSessionFile()!;
+		const fileB = second.session.getSessionFile()!;
+		const liveBytes = first.session.imageSpill!.stats.fileBytes;
+		await second.session.close();
+		expect(liveBytes).toBeGreaterThan(0);
+
+		const manager = first.session;
+		const initial = manager.imageSpill;
+		for (let round = 0; round < 3; round++) {
+			await manager.setSessionFile(fileB);
+			await manager.setSessionFile(fileA);
+		}
+		expect(manager.imageSpill).not.toBe(initial);
+		// One load of fileA: its truncated 520 K shot is 20 K chars smaller than the live one, nothing is left over from earlier loads.
+		const afterSwitches = manager.imageSpill!.stats.fileBytes;
+		expect(afterSwitches).toBeGreaterThan(0);
+		expect(afterSwitches).toBeLessThanOrEqual(liveBytes);
+		expect(manager.imageSpill!.stats.count).toBe(5);
+
+		await manager.newSession();
+		expect(manager.imageSpill!.stats.fileBytes).toBe(0);
+		await manager.setSessionFile(fileA);
+		expect(manager.imageSpill!.stats.fileBytes).toBe(afterSwitches);
+		await manager.close();
+		manager.releaseRetainedEntries();
+		expect(manager.imageSpill).toBeUndefined();
+	});
+
+	it("exports the same document from spilled and heap entries", async () => {
+		const { session } = await scriptedSession(false);
+		const file = session.getSessionFile()!;
+		await session.close();
+		const exported: string[] = [];
+		for (const spill of ["1", "0"]) {
+			process.env.PI_IMAGE_SPILL = spill;
+			const resumed = await SessionManager.open(file);
+			let out = "";
+			await writeBase64Json(buildSessionData(resumed), { write: chunk => void (out += chunk) }, 4096);
+			exported.push(out);
+			if (spill === "1") expect(resumed.imageSpill!.stats.reads).toBeGreaterThan(0);
+			await resumed.close();
+		}
+		expect(exported[0]!.length).toBeGreaterThan(100_000);
+		expect(exported[0]).toBe(exported[1]);
+	});
+
 	it("keeps the heap flat while screenshots pile up", async () => {
 		const shots = 24;
 		const measure = async (spill: boolean): Promise<number> => {
@@ -412,6 +517,46 @@ describe("session image spill", () => {
 });
 
 describe("ImageSpillStore", () => {
+	it("never throws by default, even under NODE_ENV=test, and keeps the bytes below its free-space floor", () => {
+		const details = () => ({ rawContent: [{ type: "image", data: shot(12), mimeType: "image/png" }] });
+		expect(Bun.env.NODE_ENV).toBe("test");
+		const unwritable = details();
+		expect(new ImageSpillStore({ dir: "/nonexistent/spill/dir" }).spillImagePayloads(unwritable, () => false)).toBe(
+			0,
+		);
+		expect(unwritable.rawContent[0]!.data.length).toBe(SHOT_CHARS);
+		const strictEnv = process.env.PI_IMAGE_SPILL_STRICT;
+		delete process.env.PI_IMAGE_SPILL_STRICT;
+		const spillOn = process.env.PI_IMAGE_SPILL;
+		delete process.env.PI_IMAGE_SPILL;
+		try {
+			const store = createImageSpillStore()!;
+			store.spillImagePayloads(details(), () => false);
+			const full = details();
+			const floor = new ImageSpillStore({ minFreeBytes: Number.MAX_SAFE_INTEGER });
+			expect(floor.spillImagePayloads(full, () => false)).toBe(0);
+			expect(isSpilledImagePayload(full.rawContent[0])).toBe(false);
+			expect(() =>
+				new ImageSpillStore({ strict: true, minFreeBytes: Number.MAX_SAFE_INTEGER }).spillImagePayloads(
+					details(),
+					() => false,
+				),
+			).toThrow(ImageSpillError);
+		} finally {
+			if (strictEnv !== undefined) process.env.PI_IMAGE_SPILL_STRICT = strictEnv;
+			if (spillOn !== undefined) process.env.PI_IMAGE_SPILL = spillOn;
+		}
+	});
+
+	it("closes its file on request: later reads fail loudly", () => {
+		const store = new ImageSpillStore({ strict: true });
+		const details = { rawContent: [{ type: "image", data: shot(13), mimeType: "image/png" }] };
+		expect(store.spillImagePayloads(details, () => false)).toBe(1);
+		store.close();
+		expect(store.descriptor).toBeUndefined();
+		expect(() => JSON.stringify(details)).toThrow(ImageSpillError);
+	});
+
 	it("keeps bytes in memory when the spill file cannot be written (production), and throws under strict", () => {
 		const details = { rawContent: [{ type: "image", data: shot(9), mimeType: "image/png" }] };
 		const quiet = new ImageSpillStore({ strict: false, dir: "/nonexistent/spill/dir" });

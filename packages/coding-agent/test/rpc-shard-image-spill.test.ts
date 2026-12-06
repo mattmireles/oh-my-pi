@@ -61,6 +61,7 @@ function resultText(messages: Message[]): string {
 }
 
 interface Run {
+	stats: Record<string, { count: number; reads: number } | null>;
 	live: Record<string, { text: string; shot: string }>;
 	resumed: Record<string, { text: string; shot: string }>;
 }
@@ -110,10 +111,23 @@ describe("rpc-shard: screenshots in tool-result details", () => {
 			const state = await client.command(tag, { type: "get_state" });
 			files.set(tag, (state.data as { sessionFile: string }).sessionFile);
 		}
+		const stats: Run["stats"] = {};
 		const live: Run["live"] = {};
 		for (const tag of ["a", "b"]) {
 			const page = await transcript(client, tag);
 			live[tag] = { text: page.text, shot: shotOf(page.messages) };
+		}
+
+		// What the engine did with its copy: spilled when on (and read back by the pages above), untouched when off.
+		for (const tag of ["a", "b"]) {
+			const frames: Frame[] = await client.prompt(tag, "CALL shard_spill_stats {}");
+			const reported = frames.find(
+				frame => frame.type === "tool_execution_end" && frame.toolName === "shard_spill_stats",
+			);
+			const text = ((reported?.result as { content?: { text?: string }[] } | undefined)?.content ?? [])
+				.map(part => part.text ?? "")
+				.join("");
+			stats[tag] = JSON.parse(text) as Run["stats"][string];
 		}
 
 		// The journal holds the screenshot inline, whatever the engine did with its copy.
@@ -139,13 +153,16 @@ describe("rpc-shard: screenshots in tool-result details", () => {
 			const page = await transcript(fresh, tag);
 			resumed[tag] = { ...page, shot: shotOf(page.messages) };
 		}
-		return { live, resumed };
+		return { stats, live, resumed };
 	}
 
 	test("pages are byte-identical with and without spilling, live and after a resume, and sessions keep their own screenshots", async () => {
 		const on = await run(true);
 		const off = await run(false);
 		for (const tag of ["a", "b"]) {
+			expect(on.stats[tag]!.count).toBeGreaterThanOrEqual(1);
+			expect(on.stats[tag]!.reads).toBeGreaterThanOrEqual(1);
+			expect(off.stats[tag]).toBeNull();
 			expect(on.live[tag]!.shot.length).toBeGreaterThan(100_000);
 			expect(on.live[tag]!.text).toBe(off.live[tag]!.text);
 			expect(on.resumed[tag]!.text).toBe(off.resumed[tag]!.text);

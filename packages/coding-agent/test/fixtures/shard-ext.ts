@@ -108,6 +108,16 @@ const extension: ExtensionFactory = pi => {
 		},
 	});
 	pi.registerTool({
+		name: "shard_spill_stats",
+		label: "shard_spill_stats",
+		description: "Reports this session's image spill counters (null when spilling is off).",
+		parameters: type({}),
+		async execute(_id, _params, _signal, _onUpdate, ctx) {
+			const manager = ctx.sessionManager as { imageSpill?: { stats: unknown } };
+			return text(JSON.stringify(manager.imageSpill?.stats ?? null));
+		},
+	});
+	pi.registerTool({
 		name: "shard_throw",
 		label: "shard_throw",
 		description: "Throws from execute.",

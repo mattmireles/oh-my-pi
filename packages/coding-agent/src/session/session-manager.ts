@@ -145,7 +145,7 @@ import {
 	writeTerminalBreadcrumb,
 } from "./session-paths";
 import { forgetExternalizedBlobs, prepareEntryForPersistence, spillEntryImages } from "./session-persistence";
-import { ImageSpillStore, imageSpillEnabled } from "./image-spill";
+import { createImageSpillStore, type ImageSpillStore } from "./image-spill";
 import { loadPinnedSessionIds, sortPinnedFirst } from "./session-pins";
 import {
 	FileSessionStorage,
@@ -1154,7 +1154,7 @@ export class SessionManager {
 	 * Spill file for the image payloads of this session's recorded tool results (see image-spill.ts); `undefined` when
 	 * spilling is disabled. It opens its file on the first spill, so a session without screenshots never creates one.
 	 */
-	#imageSpill: ImageSpillStore | undefined = imageSpillEnabled() ? new ImageSpillStore() : undefined;
+	#imageSpill: ImageSpillStore | undefined = createImageSpillStore();
 
 	#sessionId = "";
 	/**
@@ -2456,6 +2456,7 @@ export class SessionManager {
 		this.#titleUpdatedAt = timestamp;
 
 		this.#entries = [];
+		this.#imageSpill = createImageSpillStore();
 		this.#index.clear();
 		this.#fileIsCurrent = false;
 		this.#rewriteRequired = false;
@@ -2798,6 +2799,8 @@ export class SessionManager {
 		this.#sessionClaim = undefined;
 
 		const resolvedSessionFile = path.resolve(sessionFile);
+		// Switching sessions drops the previous entries, so their screenshots must not keep filling this manager's spill file.
+		if (!loadedSession) this.#imageSpill = createImageSpillStore();
 		const loaded =
 			loadedSession ?? (await loadSessionFile(resolvedSessionFile, this.#storage, { spill: this.#imageSpill }));
 		const sourceSize =
@@ -3558,6 +3561,8 @@ export class SessionManager {
 	releaseRetainedEntries(): void {
 		this.seal();
 		this.#entries = [];
+		// The store closes through its finalizer once the last payload that reads it is gone.
+		this.#imageSpill = undefined;
 		this.#index.clear();
 		this.#unsavedWaitingEntry = undefined;
 		this.#landedRewrite = undefined;
@@ -5057,11 +5062,12 @@ export class SessionManager {
 		},
 	): Promise<SessionManager> {
 		// The entries the manager keeps spill into the store it will own. With `throwIfMissing` the probe below is
-		// discarded for a fresh read, so only that read spills.
-		const spill = imageSpillEnabled() ? new ImageSpillStore() : undefined;
+		// discarded for a fresh read: it spills into a store of its own, closed once the fresh read replaces it.
+		const spill = createImageSpillStore();
+		const probeSpill = options?.throwIfMissing ? createImageSpillStore() : undefined;
 		const probed = await loadSessionFile(filePath, storage, {
 			throwIfMissing: options?.throwIfMissing,
-			spill: options?.throwIfMissing ? undefined : spill,
+			spill: options?.throwIfMissing ? probeSpill : spill,
 		});
 		const header = probed.entries.find(entry => entry.type === "session") as SessionHeader | undefined;
 		// Resume into the session's recorded cwd only when it is verifiably
@@ -5088,6 +5094,7 @@ export class SessionManager {
 		const loaded = options?.throwIfMissing
 			? await loadSessionFile(filePath, storage, { throwIfMissing: true, spill })
 			: probed;
+		probeSpill?.close();
 		manager.#imageSpill = spill;
 		await manager.#setSessionFile(filePath, loaded, {
 			throwIfMissing: options?.throwIfMissing,

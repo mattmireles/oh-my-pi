@@ -24,7 +24,7 @@
  * match its digest throws `ImageSpillError`: there is no other copy to substitute, and a transcript missing data must
  * never be written, so the surrounding persist or page fails loudly instead of emitting wrong bytes.
  */
-import { closeSync, constants, fstatSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, statfsSync, unlinkSync, writeSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -75,17 +75,27 @@ const finalizer = new FinalizationRegistry<number>(fd => {
 });
 
 export interface ImageSpillOptions {
-	/** Throw instead of keeping the bytes in memory when a spill cannot be written. Tests turn this on. */
+	/** Throw instead of keeping the bytes in memory when a spill cannot be written. Tests opt in; production never throws here. */
 	strict?: boolean;
+	/** Free space the temp volume must keep after a spill; below it the bytes stay in memory (the journal append needs the room more). */
+	minFreeBytes?: number;
 	/** Strings shorter than this stay on the heap. */
 	minChars?: number;
 	/** Directory for the anonymous spill file; default `os.tmpdir()`. */
 	dir?: string;
 }
 
+/** The default free-space floor of the volume holding the spill file. */
+export const IMAGE_SPILL_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024;
+
 /** Whether spilling is enabled for this process; `PI_IMAGE_SPILL=0` keeps every payload in memory. */
 export function imageSpillEnabled(): boolean {
 	return Bun.env.PI_IMAGE_SPILL !== "0";
+}
+
+/** A new store for one session's entries, or `undefined` when spilling is off. `PI_IMAGE_SPILL_STRICT=1` (tests) makes a failed spill throw. */
+export function createImageSpillStore(): ImageSpillStore | undefined {
+	return imageSpillEnabled() ? new ImageSpillStore({ strict: Bun.env.PI_IMAGE_SPILL_STRICT === "1" }) : undefined;
 }
 
 /**
@@ -96,21 +106,24 @@ export class ImageSpillStore {
 	readonly #strict: boolean;
 	readonly #minChars: number;
 	readonly #dir: string;
+	readonly #minFreeBytes: number;
 	#fd: number | undefined;
 	#size = 0;
 	#failed = false;
 	#spilledBytes = 0;
 	#spilledCount = 0;
+	#reads = 0;
 
 	constructor(options: ImageSpillOptions = {}) {
-		this.#strict = options.strict ?? Bun.env.NODE_ENV === "test";
+		this.#strict = options.strict ?? false;
+		this.#minFreeBytes = options.minFreeBytes ?? IMAGE_SPILL_MIN_FREE_BYTES;
 		this.#minChars = options.minChars ?? IMAGE_SPILL_MIN_CHARS;
 		this.#dir = options.dir ?? os.tmpdir();
 	}
 
-	/** Bytes and payloads moved out of the heap so far. */
-	get stats(): { count: number; bytes: number; fileBytes: number } {
-		return { count: this.#spilledCount, bytes: this.#spilledBytes, fileBytes: this.#size };
+	/** Payloads and bytes moved out of the heap, the spill file's size, and how many payloads were read back. */
+	get stats(): { count: number; bytes: number; fileBytes: number; reads: number } {
+		return { count: this.#spilledCount, bytes: this.#spilledBytes, fileBytes: this.#size, reads: this.#reads };
 	}
 
 	#open(): number {
@@ -123,12 +136,15 @@ export class ImageSpillStore {
 			closeSync(fd);
 			throw error;
 		}
-		finalizer.register(this, fd);
+		finalizer.register(this, fd, this);
 		this.#fd = fd;
 		return fd;
 	}
 
 	#write(data: string): SpillRef {
+		const fs = statfsSync(this.#dir);
+		if (fs.bavail * fs.bsize - data.length < this.#minFreeBytes)
+			throw new ImageSpillError("not enough free space for the image spill");
 		const fd = this.#open();
 		const bytes = Buffer.from(data, "latin1");
 		if (bytes.length !== data.length) throw new ImageSpillError("payload is not single-byte text");
@@ -143,10 +159,23 @@ export class ImageSpillStore {
 		return { offset, length: bytes.length, digest: Bun.hash(bytes) };
 	}
 
+	/**
+	 * Close the spill file now. Only for a store whose payloads are all unreachable (a discarded probe load): every later
+	 * read of one of its payloads throws.
+	 */
+	close(): void {
+		const fd = this.#fd;
+		if (fd === undefined) return;
+		this.#fd = undefined;
+		finalizer.unregister(this);
+		closeSync(fd);
+	}
+
 	/** Read a spilled string back, verified against its digest. */
 	read(ref: SpillRef): string {
 		const fd = this.#fd;
 		if (fd === undefined) throw new ImageSpillError("image spill file is not open");
+		this.#reads++;
 		const bytes = Buffer.allocUnsafe(ref.length);
 		let filled = 0;
 		try {
@@ -210,18 +239,19 @@ export class ImageSpillStore {
 	/**
 	 * Spill every image payload under `root` that persistence writes inline: objects with an ASCII string `data` and
 	 * `type: "image"` or an `image/*` `mimeType`, outside the positions persistence moves to the blob store (see
-	 * {@link isExternalizableImagePosition}). Walks plain objects and arrays only, and skips what it cannot read.
+	 * {@link isExternalizableImagePosition}), and not the objects in `keep`. Walks plain objects and arrays only, and skips what it cannot read.
 	 * Returns how many payloads left the heap.
 	 */
 	spillImagePayloads(
 		root: unknown,
 		isExternalizablePosition: (value: object, key: string | undefined) => boolean,
+		keep?: ReadonlySet<object>,
 	): number {
 		let spilled = 0;
 		const seen = new WeakSet<object>();
 		const visit = (value: unknown, key: string | undefined, depth: number): void => {
 			if (typeof value !== "object" || value === null || depth > MAX_SEARCH_DEPTH || seen.has(value)) return;
-			if (isSpilledImagePayload(value)) return;
+			if (isSpilledImagePayload(value) || keep?.has(value)) return;
 			seen.add(value);
 			if (Array.isArray(value)) {
 				for (let i = 0; i < value.length; i++) visit(value[i], key, depth + 1);

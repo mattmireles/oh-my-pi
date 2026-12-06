@@ -47,8 +47,8 @@ export function isPersistenceTruncatedString(value: unknown): value is string {
  */
 function hasStringData(value: object): value is { data: string } {
 	return (
-		spilledImageLength(value) !== undefined ||
-		("data" in value && typeof (value as { data?: unknown }).data === "string")
+		"data" in value &&
+		(spilledImageLength(value) !== undefined || typeof (value as { data?: unknown }).data === "string")
 	);
 }
 
@@ -114,7 +114,11 @@ export function spillEntryImages(entry: FileEntry, store: ImageSpillStore): void
 	if (entry.type !== "message" || entry.message.role !== "toolResult") return;
 	const details = entry.message.details;
 	if (typeof details !== "object" || details === null) return;
-	store.spillImagePayloads(details, isExternalizableImagePosition);
+	// A direct MCP image result puts one block object in both `content` and `details.rawContent`. The model reads `content`
+	// on every request, so that block stays a plain string.
+	const content = Array.isArray(entry.message.content) ? entry.message.content : [];
+	const modelVisible = new Set<object>(content.filter(block => typeof block === "object" && block !== null));
+	store.spillImagePayloads(details, isExternalizableImagePosition, modelVisible);
 }
 
 /** True for a non-empty string — marks signature/encrypted fields whose block must persist verbatim. */
