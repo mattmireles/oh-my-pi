@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
 import type { RpcChunkFrame } from "./rpc-types";
 
@@ -132,15 +131,26 @@ function shrinkValue(value: unknown, pass: ShrinkPass): unknown {
 	return value;
 }
 
-function jsonSnapshot(value: unknown): unknown {
-	const json = JSON.stringify(value);
-	return json === undefined ? undefined : JSON.parse(json);
+/**
+ * What the encoder keeps of a message a client has received: the SHA-256 of its JSON text. The text itself is
+ * megabytes for a computer-use turn (screenshots), and the encoder keeps one per streamed message until the run
+ * ends. The terminal `agent_end` frame only needs to know which of its messages the client already holds.
+ */
+function messageDigest(messageJson: string): string {
+	return new Bun.CryptoHasher("sha256").update(messageJson).digest("hex");
 }
 
-function encodedMessageSnapshot(encoded: string): { message: unknown } | undefined {
+/** Digest of the JSON a client reads for `message`: `JSON.stringify` is the text the frame carries it as. */
+function liveMessageDigest(message: unknown): string | undefined {
+	const json = JSON.stringify(message);
+	return json === undefined ? undefined : messageDigest(json);
+}
+
+/** Digest of the `message` of an encoded `message_end` line, as the client parsed it. */
+function encodedMessageDigest(encoded: string): string | undefined {
 	const frame = JSON.parse(encoded);
 	return isRecord(frame) && frame.type === "message_end" && Object.hasOwn(frame, "message")
-		? { message: frame.message }
+		? liveMessageDigest(frame.message)
 		: undefined;
 }
 
@@ -251,19 +261,16 @@ export class RpcFrameDecoder {
 function compactTerminalFrame(
 	frame: object,
 	streamedMessageCount: number,
-	streamedMessages?: readonly unknown[],
+	streamedDigests?: readonly string[],
 ): object {
 	if (!isRecord(frame) || frame.type !== "agent_end" || !Array.isArray(frame.messages)) return frame;
 	let streamed = Number.isSafeInteger(streamedMessageCount)
 		? Math.min(Math.max(0, streamedMessageCount), frame.messages.length)
 		: 0;
-	if (streamedMessages) {
+	if (streamedDigests) {
 		streamed = 0;
-		const limit = Math.min(streamedMessages.length, frame.messages.length);
-		while (
-			streamed < limit &&
-			isDeepStrictEqual(streamedMessages[streamed], jsonSnapshot(frame.messages[streamed]))
-		) {
+		const limit = Math.min(streamedDigests.length, frame.messages.length);
+		while (streamed < limit && streamedDigests[streamed] === liveMessageDigest(frame.messages[streamed])) {
 			streamed++;
 		}
 	}
@@ -309,7 +316,7 @@ function encodeRpcFrameFromJson(
 	frame: object,
 	json: string,
 	streamedMessageCount: number,
-	streamedMessages?: readonly unknown[],
+	streamedDigests?: readonly string[],
 	limit = MAX_RPC_FRAME_BYTES,
 ): string {
 	if (serializedFrameBytes(json) <= limit) return `${json}\n`;
@@ -317,7 +324,7 @@ function encodeRpcFrameFromJson(
 		return `${JSON.stringify(overflowFrame(frame))}\n`;
 	}
 
-	const compacted = compactTerminalFrame(frame, streamedMessageCount, streamedMessages);
+	const compacted = compactTerminalFrame(frame, streamedMessageCount, streamedDigests);
 	json = JSON.stringify(compacted);
 	if (serializedFrameBytes(json) <= limit) return `${json}\n`;
 
@@ -330,13 +337,14 @@ function encodeRpcFrameFromJson(
 }
 
 /** Serialize a complete JSONL frame while enforcing the transport byte ceiling. */
-export function encodeRpcFrame(frame: object, streamedMessageCount = 0, streamedMessages?: readonly unknown[]): string {
-	return encodeRpcFrameFromJson(frame, serializeFrame(frame), streamedMessageCount, streamedMessages);
+export function encodeRpcFrame(frame: object, streamedMessageCount = 0): string {
+	return encodeRpcFrameFromJson(frame, serializeFrame(frame), streamedMessageCount);
 }
 
 /** Stateful encoder that tracks which messages a client has already received. */
 export class RpcFrameEncoder {
-	#streamedMessages: unknown[] = [];
+	/** Digests of the messages streamed since the run started, in order (see {@link messageDigest}). */
+	#streamedMessages: string[] = [];
 	#protocolVersion: RpcProtocolVersion = 1;
 	#chunkCounter = 0;
 	/** Largest physical line (UTF-8 bytes including the newline) this encoder emits. */
@@ -399,13 +407,13 @@ export class RpcFrameEncoder {
 		}
 		if (!isRecord(frame)) return frames;
 		if (frame.type === "message_end") {
-			const snapshot =
+			const delivered =
 				this.#protocolVersion === 2 && Object.hasOwn(frame, "message")
-					? (encodedMessageSnapshot(json) ?? { message: jsonSnapshot(frame.message) })
+					? (encodedMessageDigest(json) ?? liveMessageDigest(frame.message))
 					: singleFrame !== undefined
-						? encodedMessageSnapshot(singleFrame)
+						? encodedMessageDigest(singleFrame)
 						: undefined;
-			if (snapshot) this.#streamedMessages.push(snapshot.message);
+			if (delivered !== undefined) this.#streamedMessages.push(delivered);
 		} else if (frame.type === "agent_end" && frame.willContinue !== true) this.#streamedMessages = [];
 		return frames;
 	}

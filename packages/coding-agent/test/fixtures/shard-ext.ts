@@ -88,6 +88,26 @@ const extension: ExtensionFactory = pi => {
 		},
 	});
 	pi.registerTool({
+		name: "shard_shot",
+		label: "shard_shot",
+		description: "Returns an MCP-style result whose raw response holds a 200 KB screenshot seeded by SHARD_PROBE.",
+		parameters: type({}),
+		async execute() {
+			const seed = [...(process.env.SHARD_PROBE ?? "none")].reduce((sum, char) => sum + char.charCodeAt(0), 0);
+			const bytes = Buffer.alloc(150_000);
+			for (let i = 0; i < bytes.length; i++) bytes[i] = (seed * 31 + i * 7 + (i >> 8)) & 0xff;
+			const data = bytes.toString("base64");
+			return {
+				content: [{ type: "text" as const, text: `shot ${process.env.SHARD_PROBE ?? "none"} ${data.length}` }],
+				details: {
+					serverName: "shard",
+					mcpToolName: "shot",
+					rawContent: [{ type: "image", data, mimeType: "image/png" }],
+				},
+			};
+		},
+	});
+	pi.registerTool({
 		name: "shard_throw",
 		label: "shard_throw",
 		description: "Throws from execute.",
