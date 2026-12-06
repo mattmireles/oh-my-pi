@@ -377,7 +377,10 @@ export class RpcFrameEncoder {
 	 * stdout with backpressure without holding the whole transport in memory. The
 	 * returned iterable MUST be fully consumed exactly once.
 	 */
-	encodeFrames(frame: object): Iterable<string> {
+	encodeFrames(source: object): Iterable<string> {
+		// A message_end's `message` is read once, by copying the frame, so its digest comes from the live message
+		// instead of a parse of the encoded line.
+		const frame = isRecord(source) && source.type === "message_end" ? { ...source } : source;
 		if (isRecord(frame) && frame.type === "agent_start") this.#streamedMessages = [];
 		const json = serializeFrame(frame);
 		let frames: Iterable<string>;
@@ -407,9 +410,11 @@ export class RpcFrameEncoder {
 		}
 		if (!isRecord(frame)) return frames;
 		if (frame.type === "message_end") {
+			// What the client received is the frame's own message, unless the frame was shrunk to fit: then it is the
+			// shrunk copy, which only the line holds.
 			const delivered =
-				this.#protocolVersion === 2 && Object.hasOwn(frame, "message")
-					? (encodedMessageDigest(json) ?? liveMessageDigest(frame.message))
+				this.#protocolVersion === 2 || singleFrame === `${json}\n`
+					? liveMessageDigest(frame.message)
 					: singleFrame !== undefined
 						? encodedMessageDigest(singleFrame)
 						: undefined;
