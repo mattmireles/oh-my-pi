@@ -2044,6 +2044,28 @@ export function sessionModelDiscoveryProviders(
 }
 
 /**
+ * Restricts candidate model resolution to a single provider, a set of providers,
+ * or no providers (`null`). `undefined` leaves provider selection unrestricted.
+ */
+export type AllowedProviderFilter = string | ReadonlySet<string> | null;
+
+/** Case-insensitive provider check against an {@link AllowedProviderFilter}. */
+export function matchesAllowedProvider(
+	provider: string | undefined,
+	allowedProvider: AllowedProviderFilter | undefined,
+): boolean {
+	if (allowedProvider === undefined) return true;
+	if (allowedProvider === null || !provider) return false;
+	const needle = provider.toLowerCase();
+	if (typeof allowedProvider === "string") return needle === allowedProvider.toLowerCase();
+	if (allowedProvider.has(needle)) return true;
+	for (const entry of allowedProvider) {
+		if (entry.toLowerCase() === needle) return true;
+	}
+	return false;
+}
+
+/**
  * Resolve a list of override patterns to the first matching model, with an
  * auth-aware fallback to the parent session's active model.
  *
@@ -2078,7 +2100,7 @@ export async function resolveModelOverrideWithAuthFallback(
 	modelRegistry: ModelLookupRegistry & Pick<ModelRegistry, "getApiKey">,
 	settings?: Settings,
 	sessionId?: string,
-	options?: { exactOnly?: boolean; allowedProvider?: string | null },
+	options?: { exactOnly?: boolean; allowedProvider?: AllowedProviderFilter },
 ): Promise<{
 	model?: Model<Api>;
 	thinkingLevel?: ConfiguredThinkingLevel;
@@ -2093,8 +2115,7 @@ export async function resolveModelOverrideWithAuthFallback(
 			.getAvailable()
 			.filter(
 				model =>
-					!disabledProviders.has(model.provider) &&
-					(options?.allowedProvider === undefined || model.provider === options.allowedProvider),
+					!disabledProviders.has(model.provider) && matchesAllowedProvider(model.provider, options?.allowedProvider),
 			);
 		lookupRegistry = { getAvailable: () => enabledModels };
 	}
@@ -2103,7 +2124,7 @@ export async function resolveModelOverrideWithAuthFallback(
 		const fallback = resolveModelOverride([parentActiveModelPattern], lookupRegistry, settings);
 		if (fallback.model) return { ...fallback, authFallbackUsed: true };
 	}
-	if (!primary.model || !parentActiveModelPattern) {
+	if (!primary.model || !parentActiveModelPattern || options?.exactOnly) {
 		return { ...primary, authFallbackUsed: false };
 	}
 
