@@ -445,7 +445,7 @@ export async function loadEntriesFromFileStream(
 		filePath,
 		entry => {
 			shareInputTransformations(entry);
-			if (options?.spill) spillEntryPayloads(entry, options.spill);
+			if (options?.spill) spillEntryPayloads(entry, options.spill, { deferTraces: true });
 			entries.push(entry);
 		},
 		{
@@ -490,7 +490,8 @@ async function loadWithKnownSize(
 	}
 	const content = await storage.readText(filePath);
 	const loaded = parseSessionContent(content);
-	if (options?.spill) for (const entry of loaded.entries) spillEntryPayloads(entry, options.spill);
+	if (options?.spill)
+		for (const entry of loaded.entries) spillEntryPayloads(entry, options.spill, { deferTraces: true });
 	return {
 		loaded: loaded.invalidHeader ? { ...loaded, entries: [] } : loaded,
 		sourceSize: Buffer.byteLength(content, "utf8"),

@@ -77,6 +77,7 @@ import type { MCPManager } from "../../mcp/manager";
 import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
 import type { RestoredQueuedMessage } from "../../session/agent-session-types";
 import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
+import { withSpillActivity } from "../../session/image-spill";
 import type { NewSessionOptions } from "../../session/session-entries";
 import {
 	assertSessionIdFormat,
@@ -3594,10 +3595,11 @@ async function serveRpcSessionFlow(
 		}
 	};
 
-	const handleCommand = async (command: RpcCommand): Promise<RpcResponse> => {
-		if (!Object.hasOwn(SESSION_CHANGE_TYPES, command.type)) return handleCommandImpl(command);
-		return withSessionChange(() => handleCommandImpl(command));
-	};
+	const handleCommand = (command: RpcCommand): Promise<RpcResponse> =>
+		withSpillActivity(async () => {
+			if (!Object.hasOwn(SESSION_CHANGE_TYPES, command.type)) return handleCommandImpl(command);
+			return withSessionChange(() => handleCommandImpl(command));
+		});
 
 	// Deferred shutdown (pi.shutdown() from an extension) must not kill the
 	// process while a background-dispatched bash still owes the client its

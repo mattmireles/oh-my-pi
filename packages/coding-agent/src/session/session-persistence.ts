@@ -105,54 +105,63 @@ function isCleanSpilledData(payload: object): boolean {
 	return length !== undefined && length <= MAX_PERSIST_CHARS;
 }
 
-/** JSON keys and strings that make persistence rewrite, externalize or resolve a node; a trace field whose text holds none is written verbatim. */
-const PERSISTENCE_ACTIVE_FRAGMENTS = [
+/** Keys that put a node in a position persistence rewrites, externalizes or strips (images, snapcompact frames, preserved data). */
+const PERSISTENCE_ACTIVE_KEYS = new Set([
 	"jsonlEvents",
 	"image_url",
 	"image_generation_call",
 	"preserveData",
-	'"images"',
-	`"${SNAPCOMPACT_FRAMES_KEY}"`,
-	'"type":"image',
-	"blob:sha256:",
-] as const;
+	"images",
+	SNAPCOMPACT_FRAMES_KEY,
+]);
 
-/** Whether any string in `value` is longer than `limit` chars (persistence truncates such a string). */
-function hasStringLongerThan(value: unknown, limit: number): boolean {
+/**
+ * Whether a spilled field persists verbatim, so the persistence walkers may skip it instead of parsing it back: no string
+ * in it is over the persistence cap, a blob reference or an image data URL, and no object in it is an image
+ * (`type` or `mimeType`) or carries one of {@link PERSISTENCE_ACTIVE_KEYS}.
+ */
+function isInertForPersistence(value: unknown): boolean {
 	const stack: unknown[] = [value];
 	while (stack.length > 0) {
 		const node = stack.pop();
 		if (typeof node === "string") {
-			if (node.length > limit) return true;
+			if (node.length > MAX_PERSIST_CHARS || isBlobRef(node) || isImageDataUrl(node)) return false;
+		} else if (Array.isArray(node)) {
+			for (let i = 0; i < node.length; i++) stack.push(node[i]);
 		} else if (typeof node === "object" && node !== null) {
-			for (const child of Object.values(node)) stack.push(child);
+			const record = node as Record<string, unknown>;
+			for (const key in record) {
+				if (PERSISTENCE_ACTIVE_KEYS.has(key)) return false;
+				const child = record[key];
+				if (typeof child === "string" || (typeof child === "object" && child !== null)) stack.push(child);
+			}
+			if (typeof record.type === "string" && record.type.startsWith("image")) return false;
+			if (isImageMimeType(record.mimeType)) return false;
 		}
 	}
-	return false;
-}
-
-/**
- * Whether a spilled field persists verbatim, so the persistence walkers may skip it instead of parsing it back: its JSON
- * text names none of the keys or shapes persistence or the loader rewrites, and no string in it is over the persistence cap
- * (a text under the cap cannot hold one; a longer text is checked).
- */
-function isInertForPersistence(text: string, value: unknown): boolean {
-	if (PERSISTENCE_ACTIVE_FRAGMENTS.some(fragment => text.includes(fragment))) return false;
-	return text.length <= MAX_PERSIST_CHARS || !hasStringLongerThan(value, MAX_PERSIST_CHARS);
+	return true;
 }
 
 /**
  * Move the heavy payloads of a tool result's `details` out of the heap, once the entry is recorded: the inline image payloads,
  * and the replay history and units of a bash call's shell trace. Only image payloads in positions persistence writes inline
  * qualify; `content` images, `images[]` and snapcompact frames already live in the blob store. The entry reads back and
- * serializes exactly as before (see image-spill.ts).
+ * serializes exactly as before (see image-spill.ts). `deferTraces` queues the shell trace for the store's idle slices
+ * (a loader's entries) instead of spilling it before this returns.
  */
-export function spillEntryPayloads(entry: FileEntry, store: ImageSpillStore): void {
+export function spillEntryPayloads(
+	entry: FileEntry,
+	store: ImageSpillStore,
+	options: { deferTraces?: boolean } = {},
+): void {
 	if (entry.type !== "message" || entry.message.role !== "toolResult") return;
 	const details = entry.message.details;
 	if (typeof details !== "object" || details === null) return;
 	const trace = Object.getOwnPropertyDescriptor(details, "trace");
-	if (trace && "value" in trace) store.spillShellTrace(trace.value, isInertForPersistence);
+	if (trace && "value" in trace) {
+		if (options.deferTraces) store.deferShellTrace(trace.value, isInertForPersistence);
+		else store.spillShellTrace(trace.value, isInertForPersistence);
+	}
 	// A direct MCP image result puts one block object in both `content` and `details.rawContent`. The model reads `content`
 	// on every request, so that block stays a plain string.
 	const content = Array.isArray(entry.message.content) ? entry.message.content : [];

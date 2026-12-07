@@ -2456,6 +2456,7 @@ export class SessionManager {
 		this.#titleUpdatedAt = timestamp;
 
 		this.#entries = [];
+		this.#imageSpill?.cancelDeferred();
 		this.#imageSpill = createImageSpillStore();
 		this.#index.clear();
 		this.#fileIsCurrent = false;
@@ -2801,7 +2802,10 @@ export class SessionManager {
 
 		const resolvedSessionFile = path.resolve(sessionFile);
 		// Switching sessions drops the previous entries, so their screenshots must not keep filling this manager's spill file.
-		if (!loadedSession) this.#imageSpill = createImageSpillStore();
+		if (!loadedSession) {
+			this.#imageSpill?.cancelDeferred();
+			this.#imageSpill = createImageSpillStore();
+		}
 		const loaded =
 			loadedSession ?? (await loadSessionFile(resolvedSessionFile, this.#storage, { spill: this.#imageSpill }));
 		const sourceSize =
@@ -3563,6 +3567,7 @@ export class SessionManager {
 		this.seal();
 		this.#entries = [];
 		// The store closes through its finalizer once the last payload that reads it is gone.
+		this.#imageSpill?.cancelDeferred();
 		this.#imageSpill = undefined;
 		this.#index.clear();
 		this.#unsavedWaitingEntry = undefined;

@@ -8,7 +8,12 @@ import type { ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { buildSessionData } from "@oh-my-pi/pi-coding-agent/export/html";
 import { writeBase64Json } from "@oh-my-pi/pi-coding-agent/export/html/payload";
 import { pageRpcMessages } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-messages";
-import { ImageSpillStore, isSpilledJsonField } from "@oh-my-pi/pi-coding-agent/session/image-spill";
+import {
+	ImageSpillStore,
+	isSpilledJsonField,
+	jsonByteLength,
+	withSpillActivity,
+} from "@oh-my-pi/pi-coding-agent/session/image-spill";
 import { closeSessionIndex } from "@oh-my-pi/pi-coding-agent/session/session-index";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { attachShellTrace } from "@oh-my-pi/pi-coding-agent/tools/shell-viz";
@@ -201,6 +206,7 @@ describe("session trace spill", () => {
 			const file = session.getSessionFile()!;
 			await session.close();
 			const resumed = await SessionManager.open(file);
+			resumed.imageSpill?.flushDeferred();
 			let out = "";
 			await writeBase64Json(buildSessionData(resumed), { write: chunk => void (out += chunk) }, 4096);
 			exported.push(out);
@@ -215,6 +221,31 @@ describe("session trace spill", () => {
 			);
 		expect(decoded(exported[1]!)).toBe(decoded(exported[0]!));
 		expect(decoded(exported[0]!)).toContain("line 399 of two");
+	});
+
+	it("measures a message's serialized size without reading its spilled traces", async () => {
+		const plain = await scriptedSession(false);
+		const spilled = await scriptedSession(true);
+		const readsBefore = spilled.session.imageSpill!.stats.reads;
+		const messages = spilled.session.buildSessionContext({ transcript: true }).messages;
+		const expected = plain.session.buildSessionContext({ transcript: true }).messages;
+		expect(messages.length).toBe(expected.length);
+		for (const [index, message] of messages.entries()) {
+			const real = Buffer.byteLength(JSON.stringify(expected[index]), "utf8");
+			expect(jsonByteLength(message)).toBe(real);
+			// The size of the real serialization (which does read the fields) is the same too.
+			expect(Buffer.byteLength(JSON.stringify(message), "utf8")).toBe(real);
+		}
+		const readsAfterSizing = spilled.session.imageSpill!.stats.reads - readsBefore;
+		// Only the 7 real serializations above read fields back (non-ASCII text included); sizing read none.
+		expect(readsAfterSizing).toBe(7);
+		// A holder shows no extra key, and a field assigned back is measured as the plain value it now is.
+		const live = traceOf(spilled.results[0]!);
+		expect(Object.keys(live)).toEqual(Object.keys(trace("one", 40)));
+		live.history = [{ kind: "x" }];
+		expect(jsonByteLength(live)).toBe(Buffer.byteLength(JSON.stringify(live), "utf8"));
+		await plain.session.close();
+		await spilled.session.close();
 	});
 
 	it("keeps a recorded entry equal to its journal line, and a field equal to what was recorded", async () => {
@@ -268,6 +299,9 @@ describe("session trace spill", () => {
 
 		delete process.env.PI_TRACE_SPILL;
 		const resumed = await SessionManager.open(file);
+		// Opening queued the traces without spilling any: the open path pays nothing.
+		expect(resumed.imageSpill!.stats.traceFields).toBe(0);
+		resumed.imageSpill!.flushDeferred();
 		const results = resumed
 			.getEntries()
 			.filter(entry => entry.type === "message" && entry.message.role === "toolResult")
@@ -293,12 +327,38 @@ describe("session trace spill", () => {
 		await heapResumed.close();
 	});
 
+	it("spills a resumed session's traces in the background, after the host has been quiet", async () => {
+		const { session } = await scriptedSession(false);
+		const file = session.getSessionFile()!;
+		await session.close();
+		delete process.env.PI_TRACE_SPILL;
+		const resumed = await SessionManager.open(file);
+		const expected = pageText(resumed);
+		const lazy = () => resumed.imageSpill!.stats.traceFields;
+		expect(lazy()).toBe(0);
+		// A command in flight holds the spill back, however long it runs.
+		await withSpillActivity(() => Bun.sleep(450));
+		expect(lazy()).toBe(0);
+		// Quiet again: the slices run on their own.
+		const deadline = Date.now() + 5000;
+		while (lazy() < 7 && Date.now() < deadline) await Bun.sleep(50);
+		expect(lazy()).toBe(7);
+		expect(pageText(resumed)).toBe(expected);
+		// Releasing the session drops what was still queued.
+		const again = await SessionManager.open(file);
+		again.releaseRetainedEntries();
+		await Bun.sleep(450);
+		expect(again.imageSpill).toBeUndefined();
+		await resumed.close();
+	});
+
 	it("appends after a resume without reading the earlier traces back", async () => {
 		const { session } = await scriptedSession(false);
 		const file = session.getSessionFile()!;
 		await session.close();
 		delete process.env.PI_TRACE_SPILL;
 		const resumed = await SessionManager.open(file);
+		resumed.imageSpill!.flushDeferred();
 		const reads = resumed.imageSpill!.stats.reads;
 		resumed.appendMessage({ role: "user", content: "more", timestamp: 50 });
 		resumed.appendMessage(bashResult("c9", "nine", 80));

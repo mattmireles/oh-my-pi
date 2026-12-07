@@ -42,6 +42,34 @@ export const IMAGE_SPILL_MIN_CHARS = 64 * 1024;
 /** Deepest `details` nesting searched for image payloads (tool commands nest `details.toolCommands[].inner.rawContent[]`). */
 const MAX_SEARCH_DEPTH = 16;
 
+/** How long the host must have been idle before deferred trace spills run, and how long one slice may take. */
+const DEFER_QUIET_MS = 200;
+const DEFER_SLICE_MS = 3;
+
+let lastActivityAt = 0;
+let busyCommands = 0;
+
+/**
+ * Run one host command (an RPC command) as activity: deferred trace spills do not run while a command is in flight, and
+ * wait {@link DEFER_QUIET_MS} after the last one, so a client that opens a session and then reads every page meets plain
+ * objects and only afterwards sees them dropped.
+ */
+export async function withSpillActivity<T>(command: () => Promise<T>): Promise<T> {
+	busyCommands++;
+	lastActivityAt = performance.now();
+	try {
+		return await command();
+	} finally {
+		busyCommands--;
+		lastActivityAt = performance.now();
+	}
+}
+
+interface DeferredTrace {
+	trace: unknown;
+	isInert: (value: unknown) => boolean;
+}
+
 /** Smallest trace field (JSON chars) worth a file round trip. */
 export const TRACE_SPILL_MIN_CHARS = 1024;
 
@@ -69,8 +97,45 @@ interface SpilledPayload {
 
 const spilledPayloads = new WeakMap<object, SpilledPayload>();
 
-/** Fields of an object whose JSON text lives in a spill file, with the text's length, for walkers that must not read them. */
+/** Fields of an object whose JSON text lives in a spill file, with the text's UTF-8 length, for walkers that must not read them. */
 const spilledJsonFields = new WeakMap<object, Map<string, number>>();
+
+/** Set while {@link jsonByteLength} measures a value: `extra` collects the bytes spilled fields add over their `null` stand-in. */
+let sizing: { extra: number } | undefined;
+
+/**
+ * `Buffer.byteLength(JSON.stringify(value))` without reading spilled trace fields back: the holder's `toJSON` stands each
+ * one in as `null` while this measures, and the length of the text it stands for, known from the spill, is added. Equal to
+ * the length a real serialization has, so page boundaries do not move.
+ */
+export function jsonByteLength(value: unknown): number {
+	const outer = sizing;
+	const frame = { extra: 0 };
+	sizing = frame;
+	try {
+		return Buffer.byteLength(JSON.stringify(value), "utf8") + frame.extra;
+	} finally {
+		sizing = outer;
+	}
+}
+
+/** `toJSON` of a holder with spilled fields: itself for a real serialization, a `null`-for-spilled copy while measuring. */
+function spilledHolderToJson(this: Record<string, unknown>): unknown {
+	const measuring = sizing;
+	const fields = spilledJsonFields.get(this);
+	if (!measuring || !fields) return this;
+	const standIn: Record<string, unknown> = {};
+	for (const key of Object.keys(this)) {
+		const bytes = fields.get(key);
+		if (bytes === undefined) {
+			standIn[key] = this[key];
+		} else {
+			standIn[key] = null;
+			measuring.extra += bytes - "null".length;
+		}
+	}
+	return standIn;
+}
 
 /** Whether `holder[key]` is a trace field in a spill file whose text persistence leaves verbatim (see {@link ImageSpillStore.spillShellTrace}). */
 export function isSpilledJsonField(holder: object, key: string): boolean {
@@ -143,6 +208,10 @@ export class ImageSpillStore {
 	#spilledCount = 0;
 	#traceBytes = 0;
 	#traceFields = 0;
+	#deferred: Array<DeferredTrace | undefined> = [];
+	#deferredNext = 0;
+	#timer: ReturnType<typeof setTimeout> | undefined;
+	#lastQueuedAt = 0;
 	#reads = 0;
 
 	constructor(options: ImageSpillOptions = {}) {
@@ -217,6 +286,7 @@ export class ImageSpillStore {
 	 * read of one of its payloads throws.
 	 */
 	close(): void {
+		this.cancelDeferred();
 		const fd = this.#fd;
 		if (fd === undefined) return;
 		this.#fd = undefined;
@@ -344,10 +414,10 @@ export class ImageSpillStore {
 	 * Spill the `history` and `units` arrays of a finished bash result's `trace` as JSON text, each behind a getter that parses
 	 * it back (`JSON.parse(JSON.stringify(x))` serializes to the text it came from, so pages, journal lines and exports keep
 	 * their bytes). Only a plain object with a numeric `v` and array `units` qualifies, only a field whose text is
-	 * {@link TRACE_SPILL_MIN_CHARS} or longer, and only when `isInert(text, value)` says persistence would write the text verbatim
+	 * {@link TRACE_SPILL_MIN_CHARS} or longer, and only when `isInert(value)` says persistence would write the text verbatim
 	 * (so the persistence walkers may skip the field; see {@link isSpilledJsonField}). Returns how many fields left the heap.
 	 */
-	spillShellTrace(trace: unknown, isInert: (text: string, value: unknown) => boolean): number {
+	spillShellTrace(trace: unknown, isInert: (value: unknown) => boolean): number {
 		if (!this.#traces || this.#failed || typeof trace !== "object" || trace === null || Array.isArray(trace))
 			return 0;
 		const proto = Object.getPrototypeOf(trace);
@@ -370,14 +440,74 @@ export class ImageSpillStore {
 		return spilled;
 	}
 
+	/**
+	 * Queue a trace for {@link spillShellTrace} instead of spilling it now: the work runs in slices of at most
+	 * {@link DEFER_SLICE_MS}, only after the host has been quiet for {@link DEFER_QUIET_MS} (see {@link withSpillActivity}),
+	 * so opening a session costs nothing extra. Until then the trace is an ordinary object.
+	 */
+	deferShellTrace(trace: unknown, isInert: (value: unknown) => boolean): void {
+		if (!this.#traces || this.#failed) return;
+		this.#deferred.push({ trace, isInert });
+		// A load still queuing entries is not quiet either.
+		this.#lastQueuedAt = performance.now();
+		this.#scheduleDrain(DEFER_QUIET_MS);
+	}
+
+	#scheduleDrain(delay: number): void {
+		if (this.#timer !== undefined) return;
+		this.#timer = setTimeout(() => {
+			this.#timer = undefined;
+			const now = performance.now();
+			const quietFor = busyCommands > 0 ? 0 : Math.min(now - lastActivityAt, now - this.#lastQueuedAt);
+			if (quietFor < DEFER_QUIET_MS) return this.#scheduleDrain(DEFER_QUIET_MS - quietFor + 1);
+			this.#drain(DEFER_SLICE_MS);
+			if (this.#deferredNext < this.#deferred.length) this.#scheduleDrain(0);
+		}, delay);
+		this.#timer.unref?.();
+	}
+
+	/** Spill queued traces for up to `budgetMs`; failures are logged, never thrown into a timer. */
+	#drain(budgetMs: number): void {
+		const start = performance.now();
+		while (this.#deferredNext < this.#deferred.length && performance.now() - start < budgetMs) {
+			const item = this.#deferred[this.#deferredNext];
+			this.#deferred[this.#deferredNext++] = undefined;
+			if (!item) continue;
+			try {
+				this.spillShellTrace(item.trace, item.isInert);
+			} catch (error) {
+				logger.warn("Deferred trace spill failed; the trace stays in memory", { error: String(error) });
+			}
+		}
+		if (this.#deferredNext >= this.#deferred.length) {
+			this.#deferred = [];
+			this.#deferredNext = 0;
+		}
+	}
+
+	/** Spill every queued trace now. Tests, and callers about to release the store. */
+	flushDeferred(): void {
+		if (this.#timer !== undefined) clearTimeout(this.#timer);
+		this.#timer = undefined;
+		this.#drain(Number.POSITIVE_INFINITY);
+	}
+
+	/** Drop the queue: the entries it names are being released. */
+	cancelDeferred(): void {
+		if (this.#timer !== undefined) clearTimeout(this.#timer);
+		this.#timer = undefined;
+		this.#deferred = [];
+		this.#deferredNext = 0;
+	}
+
 	#spillJson(
 		holder: Record<string, unknown>,
 		key: string,
 		value: unknown[],
-		isInert: (text: string, value: unknown) => boolean,
+		isInert: (value: unknown) => boolean,
 	): boolean {
 		const text = JSON.stringify(value);
-		if (text.length < TRACE_SPILL_MIN_CHARS || !isInert(text, value)) return false;
+		if (text.length < TRACE_SPILL_MIN_CHARS || !isInert(value)) return false;
 		let ref: SpillRef;
 		try {
 			ref = this.#writeBytes(Buffer.from(text, "utf8"));
@@ -404,7 +534,10 @@ export class ImageSpillStore {
 		});
 		let fields = spilledJsonFields.get(holder);
 		if (!fields) spilledJsonFields.set(holder, (fields = new Map()));
-		fields.set(key, text.length);
+		fields.set(key, ref.length);
+		if (!Object.hasOwn(holder, "toJSON")) {
+			Object.defineProperty(holder, "toJSON", { value: spilledHolderToJson, enumerable: false, configurable: true });
+		}
 		this.#traceBytes += ref.length;
 		this.#traceFields++;
 		return true;
