@@ -144,7 +144,7 @@ import {
 	worktreeSessionDirs,
 	writeTerminalBreadcrumb,
 } from "./session-paths";
-import { forgetExternalizedBlobs, prepareEntryForPersistence, spillEntryImages } from "./session-persistence";
+import { forgetExternalizedBlobs, prepareEntryForPersistence, spillEntryPayloads } from "./session-persistence";
 import { createImageSpillStore, type ImageSpillStore } from "./image-spill";
 import { loadPinnedSessionIds, sortPinnedFirst } from "./session-pins";
 import {
@@ -2538,11 +2538,12 @@ export class SessionManager {
 	}
 
 	/**
-	 * Release the screenshots of a recorded tool result from the JS heap. Runs after the append, so the line written to
-	 * the journal came from the live strings; every later reader (page, export, rewrite) reads them back identically.
+	 * Release the screenshots and shell traces of a recorded tool result from the JS heap. Runs after the append, so the
+	 * line written to the journal came from the live values; every later reader (page, export, rewrite) reads them back
+	 * identically.
 	 */
 	#spillImages(entry: SessionEntry): void {
-		if (this.#imageSpill) spillEntryImages(entry, this.#imageSpill);
+		if (this.#imageSpill) spillEntryPayloads(entry, this.#imageSpill);
 	}
 
 	/** The spill file holding this session's released screenshots; `undefined` when spilling is off. Diagnostics and tests. */

@@ -23,10 +23,10 @@ import {
 	resolveImageDataUrlSync,
 } from "./blob-store";
 import { buildSessionContext } from "./session-context";
-import { type ImageSpillStore, isSpilledImagePayload } from "./image-spill";
+import { type ImageSpillStore, isSpilledImagePayload, isSpilledJsonField } from "./image-spill";
 import type { FileEntry, RawFileEntry, SessionEntry, SessionHeader } from "./session-entries";
 import { migrateToCurrentVersion } from "./session-migrations";
-import { isExternalizableImagePosition, isPersistenceTruncatedString, spillEntryImages } from "./session-persistence";
+import { isExternalizableImagePosition, isPersistenceTruncatedString, spillEntryPayloads } from "./session-persistence";
 import { FileSessionStorage, type SessionStorage } from "./session-storage";
 import { enotdir } from "./session-storage-errors";
 import { readSessionHeaderPrefix } from "./session-header-id";
@@ -445,7 +445,7 @@ export async function loadEntriesFromFileStream(
 		filePath,
 		entry => {
 			shareInputTransformations(entry);
-			if (options?.spill) spillEntryImages(entry, options.spill);
+			if (options?.spill) spillEntryPayloads(entry, options.spill);
 			entries.push(entry);
 		},
 		{
@@ -490,7 +490,7 @@ async function loadWithKnownSize(
 	}
 	const content = await storage.readText(filePath);
 	const loaded = parseSessionContent(content);
-	if (options?.spill) for (const entry of loaded.entries) spillEntryImages(entry, options.spill);
+	if (options?.spill) for (const entry of loaded.entries) spillEntryPayloads(entry, options.spill);
 	return {
 		loaded: loaded.invalidHeader ? { ...loaded, entries: [] } : loaded,
 		sourceSize: Buffer.byteLength(content, "utf8"),
@@ -666,7 +666,11 @@ function collectBlobRefSites(value: unknown, sites: BlobRefSite[], key?: string)
 
 	if (holder.role === "assistant") collectCursorRecordSites(holder, sites);
 
-	for (const childKey in holder) collectBlobRefSites(holder[childKey], sites, childKey);
+	for (const childKey in holder) {
+		// A spilled trace field holds no blob ref (it is not spilled if its text names one).
+		if (isSpilledJsonField(holder, childKey)) continue;
+		collectBlobRefSites(holder[childKey], sites, childKey);
+	}
 }
 
 /**
@@ -687,6 +691,7 @@ function containsBlobRef(value: unknown): boolean {
 	}
 	if (typeof value !== "object" || value === null) return false;
 	for (const key in value) {
+		if (isSpilledJsonField(value, key)) continue;
 		if (containsBlobRef((value as Record<string, unknown>)[key])) return true;
 	}
 	return false;

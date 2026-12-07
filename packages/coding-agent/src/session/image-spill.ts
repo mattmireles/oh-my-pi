@@ -19,6 +19,13 @@
  * the file. The spill file is written once, by this process, and is never moved, truncated or shared, so a handle into it
  * cannot dangle; it has no path to clean up and the OS reclaims it when the process exits or when the store is collected.
  *
+ * Shell traces ride the same file. A finished `bash` call keeps its replay history and compiled units in `details.trace`
+ * (`history`, `units`): parsed objects take about 2.3 times the JSON they came from, and nothing reads them again except a
+ * serializer (RPC page, journal write, export) or a terminal card rendering one result. `spillShellTrace` writes each of
+ * those two arrays as JSON text and leaves a getter that parses it back, so every serializer emits the same bytes. The
+ * result is a fresh parse per read (never cached, so a reader that mutates what it got changes only its copy).
+ * `PI_TRACE_SPILL=0` keeps traces in memory; `PI_IMAGE_SPILL=0` turns the whole spill file off.
+ *
  * Failure policy: a spill that cannot be written (disk full, no temp dir) leaves the payload untouched, so the bytes stay
  * in memory (logged once; `strict` stores, used by the tests, throw instead). A read that cannot be satisfied or does not
  * match its digest throws `ImageSpillError`: there is no other copy to substitute, and a transcript missing data must
@@ -34,6 +41,12 @@ export const IMAGE_SPILL_MIN_CHARS = 64 * 1024;
 
 /** Deepest `details` nesting searched for image payloads (tool commands nest `details.toolCommands[].inner.rawContent[]`). */
 const MAX_SEARCH_DEPTH = 16;
+
+/** Smallest trace field (JSON chars) worth a file round trip. */
+export const TRACE_SPILL_MIN_CHARS = 1024;
+
+/** The `details.trace` fields a spill moves: the two arrays that hold every parsed record of a run. */
+const TRACE_SPILL_FIELDS = ["history", "units"] as const;
 
 export class ImageSpillError extends Error {
 	constructor(message: string, options?: ErrorOptions) {
@@ -56,6 +69,14 @@ interface SpilledPayload {
 
 const spilledPayloads = new WeakMap<object, SpilledPayload>();
 
+/** Fields of an object whose JSON text lives in a spill file, with the text's length, for walkers that must not read them. */
+const spilledJsonFields = new WeakMap<object, Map<string, number>>();
+
+/** Whether `holder[key]` is a trace field in a spill file whose text persistence leaves verbatim (see {@link ImageSpillStore.spillShellTrace}). */
+export function isSpilledJsonField(holder: object, key: string): boolean {
+	return spilledJsonFields.get(holder)?.has(key) === true;
+}
+
 /** Length of the string behind a spilled payload, or `undefined` when `value` is not a spilled payload. */
 export function spilledImageLength(value: unknown): number | undefined {
 	return typeof value === "object" && value !== null ? spilledPayloads.get(value)?.length : undefined;
@@ -75,6 +96,8 @@ const finalizer = new FinalizationRegistry<number>(fd => {
 });
 
 export interface ImageSpillOptions {
+	/** Spill shell traces (`details.trace`); default: unless `PI_TRACE_SPILL=0`. */
+	traces?: boolean;
 	/** Throw instead of keeping the bytes in memory when a spill cannot be written. Tests opt in; production never throws here. */
 	strict?: boolean;
 	/** Free space the temp volume must keep after a spill; below it the bytes stay in memory (the journal append needs the room more). */
@@ -93,6 +116,11 @@ export function imageSpillEnabled(): boolean {
 	return Bun.env.PI_IMAGE_SPILL !== "0";
 }
 
+/** Whether shell traces are spilled with the images; `PI_TRACE_SPILL=0` keeps them in memory. */
+export function traceSpillEnabled(): boolean {
+	return Bun.env.PI_TRACE_SPILL !== "0";
+}
+
 /** A new store for one session's entries, or `undefined` when spilling is off. `PI_IMAGE_SPILL_STRICT=1` (tests) makes a failed spill throw. */
 export function createImageSpillStore(): ImageSpillStore | undefined {
 	return imageSpillEnabled() ? new ImageSpillStore({ strict: Bun.env.PI_IMAGE_SPILL_STRICT === "1" }) : undefined;
@@ -104,6 +132,7 @@ export function createImageSpillStore(): ImageSpillStore | undefined {
  */
 export class ImageSpillStore {
 	readonly #strict: boolean;
+	readonly #traces: boolean;
 	readonly #minChars: number;
 	readonly #dir: string;
 	readonly #minFreeBytes: number;
@@ -112,18 +141,38 @@ export class ImageSpillStore {
 	#failed = false;
 	#spilledBytes = 0;
 	#spilledCount = 0;
+	#traceBytes = 0;
+	#traceFields = 0;
 	#reads = 0;
 
 	constructor(options: ImageSpillOptions = {}) {
 		this.#strict = options.strict ?? false;
+		this.#traces = options.traces ?? traceSpillEnabled();
 		this.#minFreeBytes = options.minFreeBytes ?? IMAGE_SPILL_MIN_FREE_BYTES;
 		this.#minChars = options.minChars ?? IMAGE_SPILL_MIN_CHARS;
 		this.#dir = options.dir ?? os.tmpdir();
 	}
 
-	/** Payloads and bytes moved out of the heap, the spill file's size, and how many payloads were read back. */
-	get stats(): { count: number; bytes: number; fileBytes: number; reads: number } {
-		return { count: this.#spilledCount, bytes: this.#spilledBytes, fileBytes: this.#size, reads: this.#reads };
+	/**
+	 * Image payloads and bytes moved out of the heap, trace fields and their bytes, the spill file's size, and how many
+	 * payloads or fields were read back.
+	 */
+	get stats(): {
+		count: number;
+		bytes: number;
+		traceFields: number;
+		traceBytes: number;
+		fileBytes: number;
+		reads: number;
+	} {
+		return {
+			count: this.#spilledCount,
+			bytes: this.#spilledBytes,
+			traceFields: this.#traceFields,
+			traceBytes: this.#traceBytes,
+			fileBytes: this.#size,
+			reads: this.#reads,
+		};
 	}
 
 	#open(): number {
@@ -142,12 +191,16 @@ export class ImageSpillStore {
 	}
 
 	#write(data: string): SpillRef {
-		const fs = statfsSync(this.#dir);
-		if (fs.bavail * fs.bsize - data.length < this.#minFreeBytes)
-			throw new ImageSpillError("not enough free space for the image spill");
-		const fd = this.#open();
 		const bytes = Buffer.from(data, "latin1");
 		if (bytes.length !== data.length) throw new ImageSpillError("payload is not single-byte text");
+		return this.#writeBytes(bytes);
+	}
+
+	#writeBytes(bytes: Buffer): SpillRef {
+		const fs = statfsSync(this.#dir);
+		if (fs.bavail * fs.bsize - bytes.length < this.#minFreeBytes)
+			throw new ImageSpillError("not enough free space for the image spill");
+		const fd = this.#open();
 		const offset = this.#size;
 		let written = 0;
 		while (written < bytes.length) {
@@ -173,6 +226,10 @@ export class ImageSpillStore {
 
 	/** Read a spilled string back, verified against its digest. */
 	read(ref: SpillRef): string {
+		return this.#readBytes(ref).toString("latin1");
+	}
+
+	#readBytes(ref: SpillRef): Buffer {
 		const fd = this.#fd;
 		if (fd === undefined) throw new ImageSpillError("image spill file is not open");
 		this.#reads++;
@@ -193,7 +250,7 @@ export class ImageSpillStore {
 		if (Bun.hash(bytes) !== ref.digest) {
 			throw new ImageSpillError(`image spill digest mismatch at ${ref.offset}+${ref.length}`);
 		}
-		return bytes.toString("latin1");
+		return bytes;
 	}
 
 	/**
@@ -281,6 +338,76 @@ export class ImageSpillStore {
 		};
 		visit(root, undefined, 0);
 		return spilled;
+	}
+
+	/**
+	 * Spill the `history` and `units` arrays of a finished bash result's `trace` as JSON text, each behind a getter that parses
+	 * it back (`JSON.parse(JSON.stringify(x))` serializes to the text it came from, so pages, journal lines and exports keep
+	 * their bytes). Only a plain object with a numeric `v` and array `units` qualifies, only a field whose text is
+	 * {@link TRACE_SPILL_MIN_CHARS} or longer, and only when `isInert(text, value)` says persistence would write the text verbatim
+	 * (so the persistence walkers may skip the field; see {@link isSpilledJsonField}). Returns how many fields left the heap.
+	 */
+	spillShellTrace(trace: unknown, isInert: (text: string, value: unknown) => boolean): number {
+		if (!this.#traces || this.#failed || typeof trace !== "object" || trace === null || Array.isArray(trace))
+			return 0;
+		const proto = Object.getPrototypeOf(trace);
+		if (proto !== Object.prototype && proto !== null) return 0;
+		let spilled = 0;
+		try {
+			const record = trace as Record<string, unknown>;
+			if (typeof record.v !== "number" || !Array.isArray(Object.getOwnPropertyDescriptor(record, "units")?.value))
+				return 0;
+			for (const key of TRACE_SPILL_FIELDS) {
+				const desc = Object.getOwnPropertyDescriptor(record, key);
+				if (!desc || !("value" in desc) || !Array.isArray(desc.value) || !desc.configurable || !desc.writable)
+					continue;
+				if (this.#spillJson(record, key, desc.value, isInert)) spilled++;
+			}
+		} catch (error) {
+			if (error instanceof ImageSpillError) throw error;
+			// An exotic object (hostile getter, revoked proxy): leave it in memory.
+		}
+		return spilled;
+	}
+
+	#spillJson(
+		holder: Record<string, unknown>,
+		key: string,
+		value: unknown[],
+		isInert: (text: string, value: unknown) => boolean,
+	): boolean {
+		const text = JSON.stringify(value);
+		if (text.length < TRACE_SPILL_MIN_CHARS || !isInert(text, value)) return false;
+		let ref: SpillRef;
+		try {
+			ref = this.#writeBytes(Buffer.from(text, "utf8"));
+		} catch (error) {
+			if (this.#strict)
+				throw error instanceof ImageSpillError
+					? error
+					: new ImageSpillError("image spill write failed", { cause: error });
+			this.#failed = true;
+			logger.warn("Image spill unavailable; traces stay in memory", { error: String(error) });
+			return false;
+		}
+		const store = this;
+		Object.defineProperty(holder, key, {
+			enumerable: true,
+			configurable: true,
+			get() {
+				return JSON.parse(store.#readBytes(ref).toString("utf8"));
+			},
+			set(next: unknown) {
+				spilledJsonFields.get(holder)?.delete(key);
+				Object.defineProperty(holder, key, { value: next, writable: true, enumerable: true, configurable: true });
+			},
+		});
+		let fields = spilledJsonFields.get(holder);
+		if (!fields) spilledJsonFields.set(holder, (fields = new Map()));
+		fields.set(key, text.length);
+		this.#traceBytes += ref.length;
+		this.#traceFields++;
+		return true;
 	}
 
 	/** The spill file's descriptor, once opened. Tests use it to damage the file; nothing else should. */

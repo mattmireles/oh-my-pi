@@ -10,6 +10,10 @@
 - RPC clients can restore unanswered dialogs during startup with `get_pending_interactions` and match streamed messages to saved conversations by `sessionMessageId`.
 - `get_branch_messages` gives each request's `sessionMessageId`, so a host finds a prompt's entry by identity.
 
+### Changed
+
+- A finished bash call's shell trace (`details.trace.history` and `.units`) is kept as JSON text in the session's temporary spill file, beside the screenshots, instead of as parsed objects on the JS heap (a reopened 72 MB session: 277 MB to 164 MB of live JS). Transcript pages, journals and exports are byte-identical. `PI_TRACE_SPILL=0` keeps traces in memory; `PI_IMAGE_SPILL=0` turns the spill file off altogether.
+
 ### Fixed
 
 - `get_branch_messages` lists user-invoked `/skill:` prompts, so Edit, Rewind and Fork find a chat that started with a skill.

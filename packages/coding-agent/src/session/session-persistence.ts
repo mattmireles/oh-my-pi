@@ -9,7 +9,7 @@ import {
 	isBlobRef,
 	isImageDataUrl,
 } from "./blob-store";
-import { type ImageSpillStore, spilledImageLength } from "./image-spill";
+import { type ImageSpillStore, isSpilledJsonField, spilledImageLength } from "./image-spill";
 import type { FileEntry } from "./session-entries";
 
 const MAX_PERSIST_CHARS = 500_000;
@@ -105,15 +105,54 @@ function isCleanSpilledData(payload: object): boolean {
 	return length !== undefined && length <= MAX_PERSIST_CHARS;
 }
 
+/** JSON keys and strings that make persistence rewrite, externalize or resolve a node; a trace field whose text holds none is written verbatim. */
+const PERSISTENCE_ACTIVE_FRAGMENTS = [
+	"jsonlEvents",
+	"image_url",
+	"image_generation_call",
+	"preserveData",
+	'"images"',
+	`"${SNAPCOMPACT_FRAMES_KEY}"`,
+	'"type":"image',
+	"blob:sha256:",
+] as const;
+
+/** Whether any string in `value` is longer than `limit` chars (persistence truncates such a string). */
+function hasStringLongerThan(value: unknown, limit: number): boolean {
+	const stack: unknown[] = [value];
+	while (stack.length > 0) {
+		const node = stack.pop();
+		if (typeof node === "string") {
+			if (node.length > limit) return true;
+		} else if (typeof node === "object" && node !== null) {
+			for (const child of Object.values(node)) stack.push(child);
+		}
+	}
+	return false;
+}
+
 /**
- * Move the inline image payloads of a tool result's `details` out of the heap, once the entry is recorded. Only payloads in
- * positions persistence writes inline qualify; `content` images, `images[]` and snapcompact frames already live in the blob
- * store. The entry reads back and serializes exactly as before (see image-spill.ts).
+ * Whether a spilled field persists verbatim, so the persistence walkers may skip it instead of parsing it back: its JSON
+ * text names none of the keys or shapes persistence or the loader rewrites, and no string in it is over the persistence cap
+ * (a text under the cap cannot hold one; a longer text is checked).
  */
-export function spillEntryImages(entry: FileEntry, store: ImageSpillStore): void {
+function isInertForPersistence(text: string, value: unknown): boolean {
+	if (PERSISTENCE_ACTIVE_FRAGMENTS.some(fragment => text.includes(fragment))) return false;
+	return text.length <= MAX_PERSIST_CHARS || !hasStringLongerThan(value, MAX_PERSIST_CHARS);
+}
+
+/**
+ * Move the heavy payloads of a tool result's `details` out of the heap, once the entry is recorded: the inline image payloads,
+ * and the replay history and units of a bash call's shell trace. Only image payloads in positions persistence writes inline
+ * qualify; `content` images, `images[]` and snapcompact frames already live in the blob store. The entry reads back and
+ * serializes exactly as before (see image-spill.ts).
+ */
+export function spillEntryPayloads(entry: FileEntry, store: ImageSpillStore): void {
 	if (entry.type !== "message" || entry.message.role !== "toolResult") return;
 	const details = entry.message.details;
 	if (typeof details !== "object" || details === null) return;
+	const trace = Object.getOwnPropertyDescriptor(details, "trace");
+	if (trace && "value" in trace) store.spillShellTrace(trace.value, isInertForPersistence);
 	// A direct MCP image result puts one block object in both `content` and `details.rawContent`. The model reads `content`
 	// on every request, so that block stays a plain string.
 	const content = Array.isArray(entry.message.content) ? entry.message.content : [];
@@ -455,6 +494,8 @@ function persistenceNodeNeedsRewrite(obj: unknown, key?: string): boolean {
 			if (!Object.hasOwn(obj, childKey)) continue;
 			// A spilled payload's `data` is clean unless it is over the persistence cap; the length is on record.
 			if (childKey === "data" && isCleanSpilledData(obj)) continue;
+			// A spilled trace field was checked inert when it left the heap.
+			if (isSpilledJsonField(obj, childKey)) continue;
 			const value = (obj as Record<string, unknown>)[childKey];
 			if (isSnapcompactArchiveSlot(key, childKey, value)) {
 				if (snapcompactArchiveNeedsRewrite(value)) return true;
