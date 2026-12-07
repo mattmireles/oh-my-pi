@@ -16,9 +16,10 @@
  */
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import type { AgentSource } from "./task-details";
-import { MAX_THINKING_SUFFIX_OPTIONS, splitThinkingSuffix } from "../config/model-selector";
+import { MAX_THINKING_SUFFIX_OPTIONS, parseModelString, splitThinkingSuffix } from "../config/model-selector";
 import type { ModelRegistry } from "../config/model-registry";
 import {
+	type AllowedProviderFilter,
 	findOpenRouterRouteVariant,
 	formatModelString,
 	formatModelStringWithRouting,
@@ -361,4 +362,69 @@ export function assertPerCallModelApproved(
 	throw new PerCallModelError(
 		`Per-call model ${target} is not approved for agent "${grants.agentName}": use a model named by a chat role configured outside project settings, the selected agent's own frontmatter (bundled or user-level agents only), or the parent's model.${allowGuidance} Catalog or credentials alone do not approve a model.`,
 	);
+}
+
+/**
+ * Extracts exact (non-glob, non-role) lowercased provider IDs explicitly pinned
+ * in a list of `provider/model` frontmatter selectors.
+ */
+function extractExplicitPinnedProviders(patterns: readonly string[]): Set<string> {
+	const providers = new Set<string>();
+	for (const raw of patterns) {
+		const trimmed = raw.trim();
+		if (!trimmed || trimmed.includes("*") || trimmed.includes("?")) continue;
+		if (resolveExplicitModelRole([trimmed])) continue;
+		const parsed = parseModelString(trimmed);
+		if (!parsed) continue;
+		const provider = parsed.provider.trim().toLowerCase();
+		const id = parsed.id.trim();
+		if (provider && id && provider !== "pi") {
+			providers.add(provider);
+		}
+	}
+	return providers;
+}
+
+/**
+ * Computes the provider allowlist enforced for a subagent when `models.offline`
+ * (or `--offline`) is active.
+ *
+ * - Ambient/unpinned subagents and project-level agents without per-call grants
+ *   stay locked to `parentOfflineProvider`.
+ * - Explicit `perCallModelGrants` leave provider filtering to
+ *   {@link assertPerCallModelApproved}, which enforces operator-approved exact
+ *   models fail-closed (project frontmatter and project roles never grant).
+ * - Bundled and user-level agents whose effective selector stays within their
+ *   own explicit `provider/model` frontmatter pins (including when
+ *   `resolveEffectiveSubagentPolicy` forwards `agent.model` through
+ *   `modelOverride`) are restricted strictly to those pinned provider(s) —
+ *   never adding `parentOfflineProvider`, so a missing or unauthenticated pin
+ *   fails closed instead of silently falling back to the parent's provider.
+ */
+export function resolveOfflineSubagentAllowedProvider(params: {
+	offline: boolean;
+	parentOfflineProvider: string | null | undefined;
+	hasPerCallModelGrants: boolean;
+	agentSource: AgentSource | undefined;
+	agentModel: string | string[] | undefined;
+	modelOverride: string | string[] | undefined;
+}): AllowedProviderFilter | undefined {
+	if (!params.offline) return undefined;
+	if (params.hasPerCallModelGrants) return undefined;
+	if (params.agentSource === "user" || params.agentSource === "bundled") {
+		const agentPatterns = normalizeModelPatternList(params.agentModel);
+		if (agentPatterns.length > 0) {
+			const effectivePatterns = normalizeModelPatternList(params.modelOverride ?? params.agentModel);
+			const allowedSet = new Set(agentPatterns.map(p => p.trim().toLowerCase()));
+			const staysWithinFrontmatter =
+				effectivePatterns.length > 0 && effectivePatterns.every(p => allowedSet.has(p.trim().toLowerCase()));
+			if (staysWithinFrontmatter) {
+				const pinnedProviders = extractExplicitPinnedProviders(effectivePatterns);
+				if (pinnedProviders.size > 0) {
+					return pinnedProviders;
+				}
+			}
+		}
+	}
+	return params.parentOfflineProvider ?? null;
 }

@@ -39,7 +39,9 @@ import { previewLine, shortenToolArgumentPaths, TRUNCATE_LENGTHS } from "../util
 import { replaceTabs, truncateToWidth } from "../utils/text-width";
 import { diffStats, type EditMode, getEditInputPaths } from "../tools/details/edit";
 import {
+	type AllowedProviderFilter,
 	formatModelStringWithRouting,
+	matchesAllowedProvider,
 	resolveAgentAdvisorRolePattern,
 	resolveAgentAdvisorSelection,
 	resolveAgentPrewalkPattern,
@@ -166,7 +168,12 @@ import {
 	type YieldItem,
 } from "./task-details";
 import { yieldSectionShapes } from "./yield-assembly";
-import { assertPerCallModelApproved, PerCallModelError, type PerCallModelGrants } from "./model-approval";
+import {
+	assertPerCallModelApproved,
+	PerCallModelError,
+	type PerCallModelGrants,
+	resolveOfflineSubagentAllowedProvider,
+} from "./model-approval";
 import { assembleYieldResult } from "./yield-sections";
 import {
 	cfgTaskPrewalk,
@@ -4952,8 +4959,8 @@ export async function replayRevivedAgentStart(session: AgentSession): Promise<vo
 
 /** Inputs of a spawn's {@link createDispatchModelGuard}; each field is plain data or process-wide state. */
 interface DispatchModelGuardInputs {
-	/** `models.offline`: the provider every dispatch must use; `null` when no parent provider resolved. */
-	allowedProvider: string | null | undefined;
+	/** `models.offline`: the provider(s) every dispatch must use; `null` when no parent provider resolved. */
+	allowedProvider: AllowedProviderFilter | undefined;
 	perCallModelGrants: PerCallModelGrants | undefined;
 	modelRegistry: ModelRegistry;
 	effortCeiling: ThinkingLevelCeiling | undefined;
@@ -4967,8 +4974,8 @@ interface DispatchModelGuardInputs {
 function createDispatchModelGuard(inputs: DispatchModelGuardInputs): (model: Model) => void {
 	const { allowedProvider, perCallModelGrants, modelRegistry, effortCeiling } = inputs;
 	return model => {
-		if (allowedProvider !== undefined && model.provider !== allowedProvider) {
-			throw new Error("Offline mode: subagent dispatch must use the active parent provider.");
+		if (!matchesAllowedProvider(model.provider, allowedProvider)) {
+			throw new Error("Offline mode: subagent dispatch must use an allowed provider.");
 		}
 		if (perCallModelGrants) {
 			assertPerCallModelApproved(model, perCallModelGrants, modelRegistry);
@@ -5398,13 +5405,23 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			if (options.perCallModelGrants) {
 				await awaitAbortable(modelRegistry.awaitBackgroundRefresh());
 			}
-			const allowedProvider = cfgOffline.get(settings)
-				? (options.parentActiveProvider ??
-					(options.parentActiveModelPattern
-						? resolveModelOverride([options.parentActiveModelPattern], modelRegistry, settings).model?.provider
-						: undefined) ??
-					null)
-				: undefined;
+			const offline = cfgOffline.get(settings);
+			const parentOfflineProvider =
+				offline && !options.perCallModelGrants
+					? (options.parentActiveProvider ??
+						(options.parentActiveModelPattern
+							? resolveModelOverride([options.parentActiveModelPattern], modelRegistry, settings).model?.provider
+							: undefined) ??
+						null)
+					: undefined;
+			const allowedProvider = resolveOfflineSubagentAllowedProvider({
+				offline,
+				parentOfflineProvider,
+				hasPerCallModelGrants: Boolean(options.perCallModelGrants),
+				agentSource: agent.source,
+				agentModel: agent.model,
+				modelOverride,
+			});
 			const configuredModelPatterns = resolveConfiguredModelPatterns(modelPatterns, settings);
 			const inheritedRetryFallbackChain =
 				configuredModelPatterns.length === 1
@@ -5430,8 +5447,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					{ exactOnly: !!options.perCallModelGrants, allowedProvider },
 				),
 			);
-			if (cfgOffline.get(settings) && !model) {
-				throw new Error("Offline mode: no subagent model is available on the active parent provider.");
+			if (allowedProvider !== undefined && !model) {
+				throw new Error("Offline mode: no subagent model is available on the allowed provider.");
 			}
 			if (options.perCallModelGrants && !model) {
 				throw new PerCallModelError(
@@ -5476,14 +5493,14 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				settings: subagentSettings,
 				id,
 				candidates: resolveSubagentRetryFallbackCandidates(modelPatterns, modelRegistry, subagentSettings).filter(
-					candidate => allowedProvider === undefined || candidate.model.provider === allowedProvider,
+					candidate => matchesAllowedProvider(candidate.model.provider, allowedProvider),
 				),
 				inheritedFallbackChain:
 					allowedProvider === undefined
 						? inheritedRetryFallbackChain
 						: inheritedRetryFallbackChain?.filter(entry => {
 								const candidate = resolveModelOverride([entry], modelRegistry, subagentSettings).model;
-								return candidate?.provider === allowedProvider;
+								return matchesAllowedProvider(candidate?.provider, allowedProvider);
 							}),
 				model,
 				authFallbackUsed,
