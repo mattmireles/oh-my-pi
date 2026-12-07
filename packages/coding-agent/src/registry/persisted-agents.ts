@@ -12,6 +12,13 @@ export interface PersistedScanOptions {
 	 * against, bounded by this root's own transcript tree.
 	 */
 	owned?: Map<string, string>;
+	/**
+	 * Registry id the restored top-level refs are children of: the root session's own agent id (`main` for a process's
+	 * session, `shard:<id>` inside a shard, where no `main` exists). Default `main`.
+	 */
+	rootAgentId?: string;
+	/** When supplied, every (id -> transcript) of this root's tree that another session's ref already holds the id of. */
+	skipped?: Map<string, string>;
 	/** Observe refs already registered from a different root whose transcript is also present in this root. */
 	onCopiedRef?: (ref: AgentRef) => void;
 }

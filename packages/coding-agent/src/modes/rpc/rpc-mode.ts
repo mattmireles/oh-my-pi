@@ -1054,10 +1054,15 @@ export async function handleRpcMessageSubagent(
 	}
 	const candidate = resolveOwnedResumableSubagent(subagentRegistry, subagentId);
 	if (!candidate) return `Subagent not available: ${subagentId}`;
-	// A subagent parked from its journal whose last turn never finished was still running when its engine
-	// stopped. It is not finished-and-idle, and waking it would resume half a turn: refuse, keep it readable.
+	// A subagent parked from its journal (never adopted by this process) whose last turn never finished was still
+	// running when its engine stopped. It is not finished-and-idle, and waking it would resume half a turn: refuse,
+	// keep it readable. One this process ran and parked itself ended its turns here, however they ended (an error or
+	// an abort leaves tool results or a prompt as the journal's tail): never refused.
 	const interrupted =
-		candidate.status === "parked" && !!candidate.sessionFile && (await transcriptEndsMidTurn(candidate.sessionFile));
+		candidate.status === "parked" &&
+		!!candidate.sessionFile &&
+		!AgentLifecycleManager.global().has(subagentId, candidate) &&
+		(await transcriptEndsMidTurn(candidate.sessionFile));
 	// The tail read awaited: the ref verified here is the ref that is messaged.
 	if (resolveOwnedResumableSubagent(subagentRegistry, subagentId) !== candidate) {
 		return `Subagent not available: ${subagentId}`;
@@ -2027,7 +2032,10 @@ async function serveRpcSessionFlow(
 		}
 	};
 	const subagentRegistry = subagentEventBus
-		? new RpcSubagentRegistry(subagentEventBus, output, () => session.sessionFile)
+		? new RpcSubagentRegistry(subagentEventBus, output, {
+				sessionFile: () => session.sessionFile,
+				agentId: () => session.getAgentId(),
+			})
 		: undefined;
 
 	// Shutdown request flag (wrapped in object to allow mutation with const)
@@ -2310,6 +2318,8 @@ async function serveRpcSessionFlow(
 					// A change that throws may already have detached the run: count it as detached.
 					await goalController.endSessionChange({ detachedRun: detachesRun && result?.cancelled !== true });
 					if (result && !result.cancelled) {
+						// The new session has its own subagents; the old one's roster must not answer for it.
+						subagentRegistry?.clear();
 						// As for the host's new/switch commands: a detached run never yields, so
 						// close the prompts it was answering. Branch and navigation leave a live
 						// run streaming to its normal yield.

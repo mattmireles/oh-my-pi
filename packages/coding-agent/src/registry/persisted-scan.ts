@@ -473,6 +473,7 @@ export async function scanPersistedSubagents(
 		sessionFile,
 		options.owned,
 		options.onCopiedRef,
+		options,
 	);
 	if (!hydrateHistory || !shouldContinue()) return;
 	let nextTranscript = 0;
@@ -507,6 +508,7 @@ async function registerPersistedSubagentsFromDir(
 	rootSessionFile: string,
 	owned?: Map<string, string>,
 	onCopiedRef?: (ref: AgentRef) => void,
+	scanOptions: PersistedScanOptions = {},
 ): Promise<void> {
 	if (!shouldContinue()) return;
 	let entries: fs.Dirent[];
@@ -536,7 +538,7 @@ async function registerPersistedSubagentsFromDir(
 		// `advisor` kind under its owning session so the Hub can show its read-only
 		// transcript, but it never joins agent-facing rosters and is not revivable.
 		if (isAdvisorTranscriptName(entry.name)) {
-			const owner = parentId ?? MAIN_AGENT_ID;
+			const owner = parentId ?? scanOptions.rootAgentId ?? MAIN_AGENT_ID;
 			// `__advisor.jsonl` → the default advisor (no slug); `__advisor.<slug>.jsonl`
 			// → a named advisor, keyed and labeled by its slug.
 			const slug =
@@ -625,6 +627,7 @@ async function registerPersistedSubagentsFromDir(
 					onCopiedRef?.(existing);
 				}
 			}
+			if (existing.sessionFile !== sessionFile) scanOptions.skipped?.set(id, sessionFile);
 			if (existing.sessionFile === sessionFile) {
 				// A fork that copied this tree moved the live ref onto its own id; its transcript still names this root.
 				const rootId = await rootSessionId();
@@ -642,6 +645,13 @@ async function registerPersistedSubagentsFromDir(
 			}
 		} else {
 			const expected = existing ?? null;
+			// Another scan of this root (the task tool's roster, the cost hydration) may have registered this very
+			// transcript while the metadata read yielded: it is this root's ref all the same.
+			const claimedMeanwhile = (ref: AgentRef | undefined): void => {
+				if (ref?.sessionFile !== sessionFile) return;
+				owned?.set(id, sessionFile);
+				transcripts.push({ id, sessionFile, createdAt: ref.createdAt, lastActivity: ref.lastActivity });
+			};
 			const [metadata, rootId] = await Promise.all([
 				readPersistedAgentMetadata(sessionFile, nestedPatchFilesFor(dir, entry.name, entries)),
 				rootSessionId(),
@@ -662,7 +672,7 @@ async function registerPersistedSubagentsFromDir(
 					id,
 					displayName: id,
 					kind: "sub" as const,
-					parentId: parentId ?? MAIN_AGENT_ID,
+					parentId: parentId ?? scanOptions.rootAgentId ?? MAIN_AGENT_ID,
 					session: null,
 					sessionFile,
 					activity: metadata.activity,
@@ -681,7 +691,11 @@ async function registerPersistedSubagentsFromDir(
 						createdAt: ref?.createdAt,
 						lastActivity: ref?.lastActivity,
 					});
+				} else {
+					claimedMeanwhile(registry.get(id));
 				}
+			} else {
+				claimedMeanwhile(current);
 			}
 		}
 		// A transcript stem is not proof of a child directory: "." and ".."
@@ -698,6 +712,7 @@ async function registerPersistedSubagentsFromDir(
 				rootSessionFile,
 				owned,
 				onCopiedRef,
+				scanOptions,
 			);
 		}
 	}

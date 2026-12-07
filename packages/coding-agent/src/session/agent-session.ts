@@ -17153,6 +17153,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (!root || !this.sessionManager.isSessionOnDisk()) return Promise.resolve();
 		if (this.#subagentHydration?.root === root) return this.#subagentHydration.promise;
 		const promise: Promise<void> = registerPersistedSubagents(AgentRegistry.global(), root, {
+			rootAgentId: this.getAgentId(),
 			shouldContinue: () => this.sessionFile === root,
 		})
 			.catch(error => {

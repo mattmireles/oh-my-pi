@@ -4,7 +4,7 @@
 
 ### Added
 
-- `message_subagent` and `get_subagent_messages` reach a subagent that finished before the session was reopened (a restarted or hibernated engine, `switch_session`, `open_session`): its journal is found under the session's own tree on first use. A subagent still running when the engine stopped is refused as interrupted, not woken half-way.
+- `message_subagent` and `get_subagent_messages` reach a subagent that finished before the session was reopened (a restarted or hibernated engine, `switch_session`, `open_session`): its journal is found under the session's own tree on first use. A subagent an earlier engine left mid-turn is refused as interrupted, not woken half-way; ones this process ran stay messageable however they ended. Restored subagents are children of the session's own root agent (`shard:<id>` in a shard).
 - The change journal lists files that a program a command started (a script, a formatter) changed, when the command's text names the file. They are marked as observed and are never offered for Undo. Only files under the session directory up to 2 MB that git tracks or would track are read, before the command and after it (a background job when it finishes); services are not.
 - `get_file_changes` and `revert_file_changes` take an optional `agent` to limit a window to one agent's writes.
 - RPC clients can restore unanswered dialogs during startup with `get_pending_interactions` and match streamed messages to saved conversations by `sessionMessageId`.

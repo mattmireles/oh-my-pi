@@ -1,4 +1,5 @@
 import { type } from "@oh-my-pi/omptype";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent/sdk";
 
 /** Tools the shard isolation tests call to provoke what one session must not pass on to another. */
@@ -19,7 +20,9 @@ const extension: ExtensionFactory = pi => {
 				} catch (reallyError) {
 					really = reallyError instanceof Error ? reallyError.name : String(reallyError);
 				}
-				return text(`exit refused: ${error instanceof Error ? error.name : String(error)}; reallyExit refused: ${really}`);
+				return text(
+					`exit refused: ${error instanceof Error ? error.name : String(error)}; reallyExit refused: ${really}`,
+				);
 			}
 			return text("process.exit returned");
 		},
@@ -105,6 +108,20 @@ const extension: ExtensionFactory = pi => {
 					rawContent: [{ type: "image", data, mimeType: "image/png" }],
 				},
 			};
+		},
+	});
+	pi.registerTool({
+		name: "shard_agent_ref",
+		label: "shard_agent_ref",
+		description: "Reports this session's registry ref for an agent id: parent, transcript and status.",
+		parameters: type({ id: "string" }),
+		async execute(_id, params: { id: string }) {
+			const ref = AgentRegistry.global().get(params.id);
+			return text(
+				JSON.stringify(
+					ref ? { parentId: ref.parentId ?? null, sessionFile: ref.sessionFile, status: ref.status } : null,
+				),
+			);
 		},
 	});
 	pi.registerTool({

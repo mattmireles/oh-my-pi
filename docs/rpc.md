@@ -1221,12 +1221,19 @@ resumed this way once, not refused.
 
 The same holds after the session was reopened: a subagent that finished under
 the session's journal, whether in this process or an earlier one, is found from
-its transcript on first use and revived with the message. A subagent still
-running when the engine stopped (its journal ends in a prompt, a tool result or
-an unanswered tool call) is refused with `Subagent was interrupted mid-turn when
-its engine stopped, so it cannot take new messages: <id>`; its transcript stays
-readable. A killed subagent and a transcript with no message history are
-refused too.
+its transcript on first use and revived with the message. A subagent that an
+earlier engine left unfinished is refused with `Subagent was interrupted mid-turn
+when its engine stopped, so it cannot take new messages: <id>`; its transcript
+stays readable. That is the engine's own reading of an unfinished branch (the
+one `omp --restore` uses): a prompt or tool results nothing answered, tool calls
+without results (also under `stopReason: "stop"`), an incremental or failed
+`yield`, an abort a graceful stop recorded, or a peer or host message
+(`irc:incoming`) nothing answered. A turn that ended on an error or abort (its
+placeholder tool results follow), a terminal `yield`, and a journal that ends in a
+normal `session_exit` with nothing pending are finished. The check applies only to
+subagents this process did not run: one it ran and parked itself is never refused
+for its journal's tail. A killed subagent and a transcript with no message
+history are refused too.
 
 The revived message is attributed to the fixed sender `rpc-host`, not to the
 seat's own agent id: the subagent's answer to it does not come back to the seat

@@ -112,4 +112,106 @@ describe("rpc-shard: finished subagents after the session is reopened", () => {
 		expect(refused.success).toBe(false);
 		expect(refused.error).toBe("Subagent not available: Nobody");
 	});
+
+	test("two sessions of one shard with a subagent of the same id keep their own, parented to their own root", async () => {
+		const extension = path.resolve(import.meta.dir, "fixtures", "shard-ext.ts");
+		const spec = (tag: string) => ({
+			cwd: path.join(home.root, `same-${tag}`),
+			model: { provider: "mock", modelId: "mock-1" },
+		});
+		const open = async (client: ShardClient, tag: string) => {
+			fs.mkdirSync(spec(tag).cwd, { recursive: true });
+			expect((await client.open(tag, spec(tag))).success).toBe(true);
+		};
+		const first = new ShardClient(home, { extraArgs: ["-e", extension] });
+		clients.push(first);
+		await first.ready();
+		const files = new Map<string, string>();
+		for (const tag of ["a", "b"]) {
+			await open(first, tag);
+			await first.prompt(
+				tag,
+				`CALL task ${JSON.stringify({ name: "Same", task: `say hello from ${tag}`, solutionSpace: "one step: answer" })}`,
+				120_000,
+			);
+			files.set(
+				tag,
+				((await first.command(tag, { type: "get_state" })).data as { sessionFile: string }).sessionFile,
+			);
+		}
+		const child = (tag: string) => path.join(files.get(tag)!.slice(0, -".jsonl".length), "Same.jsonl");
+		const finishedBy = Date.now() + 90_000;
+		for (const tag of ["a", "b"]) {
+			for (;;) {
+				const listed = await first.command(tag, { type: "get_subagents" });
+				const lines = fs.existsSync(child(tag)) ? fs.readFileSync(child(tag), "utf8").trimEnd().split("\n") : [];
+				if (
+					(listed.data as { subagents: unknown[] }).subagents.length === 0 &&
+					lines.at(-1)?.includes('"stopReason":"stop"')
+				)
+					break;
+				if (Date.now() > finishedBy) throw new Error(`subagent of ${tag} never finished`);
+				await Bun.sleep(200);
+			}
+		}
+		await Bun.sleep(1000);
+		first.kill();
+		await first.exited;
+
+		const second = new ShardClient(home, { extraArgs: ["-e", extension] });
+		clients.push(second);
+		await second.ready();
+		for (const tag of ["a", "b"]) {
+			await open(second, tag);
+			const resume = await second.command(tag, { type: "open_session", sessionDir: path.dirname(files.get(tag)!) });
+			expect((resume.data as { resumed: boolean }).resumed).toBe(true);
+		}
+		for (const tag of ["a", "b"]) {
+			const read = await second.command(tag, { type: "get_subagent_messages", subagentId: "Same" });
+			expect((read.data as { sessionFile: string }).sessionFile).toBe(child(tag));
+			expect(JSON.stringify((read.data as Page).messages)).toContain(`say hello from ${tag}`);
+		}
+		for (const tag of ["a", "b"]) {
+			const sent = await second.command(tag, {
+				type: "message_subagent",
+				subagentId: "Same",
+				message: `SAY note for ${tag}`,
+			});
+			expect(sent.success).toBe(true);
+		}
+		for (const tag of ["a", "b"]) {
+			const other = tag === "a" ? "b" : "a";
+			const deadline = Date.now() + 60_000;
+			let entries = "";
+			while (Date.now() < deadline) {
+				const reread = await second.command(tag, { type: "get_subagent_messages", subagentId: "Same" });
+				entries = JSON.stringify((reread.data as Page).entries);
+				if (entries.includes(`note for ${tag}`) && (reread.data as Page).messages.at(-1)?.role === "assistant")
+					break;
+				await Bun.sleep(200);
+			}
+			expect(entries).toContain(`note for ${tag}`);
+			expect(entries).not.toContain(`note for ${other}`);
+			expect(fs.readFileSync(child(tag), "utf8")).not.toContain(`note for ${other}`);
+			// The other session's journal is no selector here.
+			const crafted = await second.command(tag, { type: "get_subagent_messages", sessionFile: child(other) });
+			expect(crafted.success).toBe(false);
+			const dotted = await second.command(tag, {
+				type: "get_subagent_messages",
+				sessionFile: `${path.dirname(child(tag))}/../${path.basename(path.dirname(child(other)))}/Same.jsonl`,
+			});
+			expect(dotted.success).toBe(false);
+			// The restored subagent is a child of this session's own root, which in a shard is not `main`.
+			const frames = await second.prompt(tag, `CALL shard_agent_ref ${JSON.stringify({ id: "Same" })}`);
+			const reported = frames.find(
+				frame => frame.type === "tool_execution_end" && frame.toolName === "shard_agent_ref",
+			);
+			const body = ((reported?.result as { content?: { text?: string }[] } | undefined)?.content ?? [])
+				.map(part => part.text ?? "")
+				.join("");
+			const ref = JSON.parse(body) as { parentId: string; sessionFile: string };
+			expect(ref.sessionFile).toBe(child(tag));
+			expect(ref.parentId).toStartWith("shard:");
+		}
+	});
 });
