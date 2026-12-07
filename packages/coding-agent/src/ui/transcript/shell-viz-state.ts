@@ -8,7 +8,7 @@
  * `select:<node>`, `expand:<node>`).
  */
 import { batch, type Signal, signal } from "@oh-my-pi/pi-tui";
-import type { ShellTrace, ShellVizPreferences } from "@oh-my-pi/pi-wire";
+import type { ShellTrace, ShellTraceHistoryEvent, ShellVizPreferences } from "@oh-my-pi/pi-wire";
 import { defaultShellVizPreferences } from "../../tools/shell-viz";
 import { applyShellVizAction } from "../apps/shell-visualizer/model";
 
@@ -29,6 +29,9 @@ export class ShellVizState {
 	#ns = 0;
 	/** The replay clock was set from a cursor (not following the live run). */
 	#positioned = false;
+	/** The trace {@link #replayEvents} was read from. */
+	#replayTrace: ShellTrace | undefined;
+	#replayEvents: ShellTraceHistoryEvent[] = [];
 
 	/** `trace` reads the run's current trace without subscribing; `now` is the replay's clock in ms. */
 	constructor(trace: () => ShellTrace | undefined, now: () => number = () => performance.now()) {
@@ -67,9 +70,22 @@ export class ShellVizState {
 		this.#timer.unref();
 	}
 
+	/**
+	 * The history the replay steps through, read once per trace object: a trace restored from a spill file parses its
+	 * history on every access, and the replay asks every few milliseconds.
+	 */
+	#replayHistory(): ShellTraceHistoryEvent[] {
+		const trace = this.#trace();
+		if (trace !== this.#replayTrace) {
+			this.#replayTrace = trace;
+			this.#replayEvents = trace?.history ?? [];
+		}
+		return this.#replayEvents;
+	}
+
 	/** Advance the cursor to the replay clock; the replay stops at the end of the history. */
 	#tick(): void {
-		const history = this.#trace()?.history ?? [];
+		const history = this.#replayHistory();
 		const before = this.preferences.peek();
 		const now = this.#now();
 		this.#ns += (now - this.#at) * 1_000_000 * before.speed;

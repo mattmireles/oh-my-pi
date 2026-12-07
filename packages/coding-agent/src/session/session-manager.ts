@@ -4976,6 +4976,11 @@ export class SessionManager {
 		manager.#titleUpdatedAt = nowIso();
 		manager.#hasTitleSlot = true;
 		manager.#entries = history;
+		// The reset above replaced the store the source's load queued its traces in (and cancelled that queue): queue
+		// the inherited traces again in the fork's own store, or the fork would keep every one of them on the heap.
+		if (manager.#imageSpill) {
+			for (const entry of history) spillEntryPayloads(entry, manager.#imageSpill, { deferTraces: true });
+		}
 		manager.#index.rebuild(history);
 		manager.sanitizeLoadedOpenAIResponsesReplayMetadata();
 		if (options?.repairInterruptedTail) {
@@ -5097,10 +5102,15 @@ export class SessionManager {
 		// transcript deleted, truncated, or replaced mid-probe then fails
 		// closed here (ENOENT / holds-no-entries, without minting) instead of
 		// reviving stale history. Other callers keep the single probe read.
-		const loaded = options?.throwIfMissing
-			? await loadSessionFile(filePath, storage, { throwIfMissing: true, spill })
-			: probed;
-		probeSpill?.close();
+		let loaded: SessionLoadResult;
+		try {
+			loaded = options?.throwIfMissing
+				? await loadSessionFile(filePath, storage, { throwIfMissing: true, spill })
+				: probed;
+		} finally {
+			// Also when the fresh read throws: the probe's queued traces must not drain into a file nobody reads.
+			probeSpill?.close();
+		}
 		manager.#imageSpill = spill;
 		await manager.#setSessionFile(filePath, loaded, {
 			throwIfMissing: options?.throwIfMissing,

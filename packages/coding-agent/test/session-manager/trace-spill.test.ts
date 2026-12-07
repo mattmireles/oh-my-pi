@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { heapStats } from "bun:jsc";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
@@ -16,6 +16,10 @@ import {
 } from "@oh-my-pi/pi-coding-agent/session/image-spill";
 import { closeSessionIndex } from "@oh-my-pi/pi-coding-agent/session/session-index";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { copyForReplication } from "@oh-my-pi/pi-coding-agent/collab/replication-shrink";
+import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { ShellVizState } from "@oh-my-pi/pi-coding-agent/ui/transcript/shell-viz-state";
+import { isShellTrace } from "@oh-my-pi/pi-wire";
 import { attachShellTrace } from "@oh-my-pi/pi-coding-agent/tools/shell-viz";
 import { getConfigRootDir, setAgentDir } from "@oh-my-pi/pi-utils";
 import { makeAssistantMessage } from "./helpers";
@@ -346,9 +350,18 @@ describe("session trace spill", () => {
 		expect(pageText(resumed)).toBe(expected);
 		// Releasing the session drops what was still queued.
 		const again = await SessionManager.open(file);
+		const store = again.imageSpill!;
 		again.releaseRetainedEntries();
-		await Bun.sleep(450);
 		expect(again.imageSpill).toBeUndefined();
+		await Bun.sleep(450);
+		expect(store.stats.traceFields).toBe(0);
+		// Replacing the session on a manager drops the queue too.
+		const replaced = await SessionManager.open(file);
+		const replacedStore = replaced.imageSpill!;
+		await replaced.newSession();
+		await Bun.sleep(450);
+		expect(replacedStore.stats.traceFields).toBe(0);
+		await replaced.close();
 		await resumed.close();
 	});
 
@@ -440,6 +453,13 @@ describe("session trace spill", () => {
 
 		const fork = await SessionManager.forkFrom(source, cwdB, path.join(agentDir, "forks"));
 		await fork.flush();
+		// A fork's inherited traces leave its heap too (its own store, queued after the reset).
+		fork.imageSpill!.flushDeferred();
+		const forked = fork
+			.getEntries()
+			.filter(entry => entry.type === "message" && entry.message.role === "toolResult")
+			.map(entry => (entry as { message: ToolResultMessage }).message);
+		expect(forked.filter(r => isLazy(r, "history")).length).toBe(3);
 		expect(entryLines(fork.getSessionFile()!)).toEqual(before);
 		expect(pageText(fork)).toBe(pageText(session));
 
@@ -578,5 +598,118 @@ describe("session trace spill", () => {
 		expect(spilledBytes).toBeLessThan(plainBytes / 3);
 		await plain.close();
 		await spilled.close();
+	});
+
+	it("measures a trace with an own __proto__ key exactly", async () => {
+		const events = Array.from({ length: 80 }, (_, i) => ({ kind: "Output", seq: i, text: `line ${i} é` }));
+		// JSON.parse makes `__proto__` an own data property, as a foreign journal can.
+		const foreign = JSON.parse(
+			`{"v":1,"seq":1,"t_ns":1,"script":"x","__proto__":{"polluted":"yes"},"units":[],"history":${JSON.stringify(events)}}`,
+		) as Json;
+		const store = new ImageSpillStore({ strict: true, traces: true });
+		expect(store.spillShellTrace(foreign, () => true)).toBe(1);
+		const message = { role: "toolResult", toolName: "bash", content: [], details: { trace: foreign } };
+		expect(jsonByteLength(message)).toBe(Buffer.byteLength(JSON.stringify(message), "utf8"));
+		expect(JSON.stringify(message)).toContain('"__proto__":{"polluted":"yes"}');
+	});
+
+	it("leaves a spilled trace a plain object to walkers (the collab replication copy walks into it)", async () => {
+		const { session, results } = await scriptedSession(true);
+		const plain = await scriptedSession(false);
+		const entryOf = (manager: SessionManager) =>
+			manager
+				.getEntries()
+				.find(entry => entry.type === "message" && (entry.message as ToolResultMessage).toolCallId === "c2")!;
+		const copy = copyForReplication(entryOf(session)) as { message: { details: { trace: Json } } };
+		const copyOfPlain = copyForReplication(entryOf(plain.session));
+		// Not an opaque `{ toJSON }` leaf: the copy has the trace's own fields, spilled ones read through their getters.
+		expect(copy.message.details.trace.v).toBe(1);
+		expect(copy.message.details.trace.history).toEqual(trace("two", 400).history as unknown[]);
+		expect(stable(JSON.stringify(copy))).toBe(stable(JSON.stringify(copyOfPlain)));
+		expect(Object.hasOwn(traceOf(results[1]!), "toJSON")).toBe(false);
+		await session.close();
+		await plain.session.close();
+	});
+
+	it("does not let one long command hold the drain back for ever", async () => {
+		const { session } = await scriptedSession(false);
+		const file = session.getSessionFile()!;
+		await session.close();
+		delete process.env.PI_TRACE_SPILL;
+		const resumed = await SessionManager.open(file);
+		const store = resumed.imageSpill!;
+		let during = -1;
+		// A command that runs far longer than the hold (a dev server through RPC bash).
+		await withSpillActivity(async () => {
+			await Bun.sleep(1000);
+			expect(store.stats.traceFields).toBe(0);
+			const deadline = Date.now() + 3500;
+			while (store.stats.traceFields < 7 && Date.now() < deadline) await Bun.sleep(50);
+			during = store.stats.traceFields;
+		});
+		expect(during).toBe(7);
+		await resumed.close();
+	});
+
+	it("spills a trace field again once it was assigned back to a plain value", () => {
+		const store = new ImageSpillStore({ strict: true, traces: true });
+		const t = trace("again", 80);
+		expect(store.spillShellTrace(t, () => true)).toBe(2);
+		t.history = trace("again", 90).history;
+		expect(isSpilledJsonField(t, "history")).toBe(false);
+		expect(store.spillShellTrace(t, () => true)).toBe(1);
+		expect(isSpilledJsonField(t, "history")).toBe(true);
+		expect((t.history as unknown[]).length).toBe(90);
+	});
+
+	it("closes the probe store when the fresh read of an open throws", async () => {
+		const { session } = await scriptedSession(false);
+		const file = session.getSessionFile()!;
+		await session.close();
+		delete process.env.PI_TRACE_SPILL;
+		class Flaky extends FileSessionStorage {
+			reads = 0;
+			override async readText(target: string): Promise<string> {
+				if (++this.reads >= 2) throw new Error("second read fails");
+				return super.readText(target);
+			}
+		}
+		const storage = new Flaky();
+		const close = vi.spyOn(ImageSpillStore.prototype, "close");
+		try {
+			await expect(SessionManager.open(file, undefined, storage, { throwIfMissing: true })).rejects.toThrow(
+				"second read fails",
+			);
+			expect(close).toHaveBeenCalled();
+		} finally {
+			close.mockRestore();
+		}
+	});
+
+	it("reads a trace field once to validate it, and a replay reads its history once", async () => {
+		let reads = 0;
+		const history = Array.from({ length: 80 }, (_, i) => ({ t_ns: i * 1000 }));
+		const countedHistory = (owner: Json, events: unknown[] = history): Json => {
+			Object.defineProperty(owner, "history", {
+				enumerable: true,
+				get() {
+					reads++;
+					return events;
+				},
+			});
+			return owner;
+		};
+		// A valid, empty trace whose history is a getter: validating it reads the field once, not twice.
+		const valid = countedHistory({ v: 1, seq: 1, t_ns: 1, script: "x", units: [] }, []);
+		expect(isShellTrace(valid)).toBe(true);
+		expect(reads).toBe(1);
+		reads = 0;
+		const counted = countedHistory({ v: 1, seq: 1, t_ns: 1, script: "x", units: [] });
+		const state = new ShellVizState(() => counted as never);
+		state.action("play");
+		await Bun.sleep(500);
+		state.stop();
+		// The action reads it, the cache once more; not one read per 80 ms tick.
+		expect(reads).toBeLessThanOrEqual(3);
 	});
 });

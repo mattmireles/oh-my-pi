@@ -272,7 +272,9 @@ function bytePairs(value: unknown): value is [ShellTraceBytes, ShellTraceBytes][
 }
 
 function optional(value: Record<string, unknown>, key: string, check: (item: unknown) => boolean): boolean {
-	return value[key] === undefined || check(value[key]);
+	// One read: a getter (a trace field held in a spill file) parses its text on every access.
+	const item = value[key];
+	return item === undefined || check(item);
 }
 
 function string(value: unknown): value is string {
