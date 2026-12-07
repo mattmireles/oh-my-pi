@@ -1137,6 +1137,11 @@ non-negative integer. Non-finite values fail. The result contains `sessionFile`,
 `fromByte`, `nextByte`, `reset`, raw transcript `entries`, and `messages` from
 message entries. Only complete newline-terminated records are consumed; reuse
 `nextByte` on the next request. A missing transcript returns empty arrays.
+A subagent that finished before the session was reopened (a restarted or
+hibernated engine, `switch_session`, `open_session`) is selected the same way:
+its journal is found under the session's own artifacts tree the first time the
+host names an id or file the roster does not know. `get_subagents` never lists
+those; it stays the running roster.
 If `fromByte` exceeds the current file size, reading restarts at byte zero and
 reports `reset: true`.
 
@@ -1213,6 +1218,15 @@ parked with only the transcript on disk) is revived with the message through the
 same path as `write agent://<id>`; the message lands in the subagent's own
 transcript. A subagent that finishes while the steer is bringing it live is
 resumed this way once, not refused.
+
+The same holds after the session was reopened: a subagent that finished under
+the session's journal, whether in this process or an earlier one, is found from
+its transcript on first use and revived with the message. A subagent still
+running when the engine stopped (its journal ends in a prompt, a tool result or
+an unanswered tool call) is refused with `Subagent was interrupted mid-turn when
+its engine stopped, so it cannot take new messages: <id>`; its transcript stays
+readable. A killed subagent and a transcript with no message history are
+refused too.
 
 The revived message is attributed to the fixed sender `rpc-host`, not to the
 seat's own agent id: the subagent's answer to it does not come back to the seat

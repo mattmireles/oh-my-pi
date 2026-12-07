@@ -129,6 +129,7 @@ import {
 	readRpcSubagentTranscript,
 	resolveOwnedLiveSubagent,
 	resolveOwnedResumableSubagent,
+	transcriptEndsMidTurn,
 } from "./rpc-subagents";
 import type {
 	RpcAbortAndRestoreQueueResult,
@@ -1039,17 +1040,29 @@ export async function handleRpcSteerSubagent(
  * error message, or `undefined` once delivered.
  */
 export async function handleRpcMessageSubagent(
-	subagentRegistry: Pick<RpcSubagentRegistry, "getSubagents" | "getTranscriptSessionFile">,
+	subagentRegistry: Pick<RpcSubagentRegistry, "getSubagents" | "getTranscriptSessionFile" | "ensureKnown">,
 	subagentId: string,
 	message: string,
 ): Promise<string | undefined> {
+	// A subagent finished before this session was reopened is found in its journal tree, once.
+	await subagentRegistry.ensureKnown({ subagentId });
 	if (resolveOwnedLiveSubagent(subagentRegistry, subagentId)) {
 		const failure = await handleRpcSteerSubagent(subagentRegistry, subagentId, message);
 		// Not running after bringing it live: it finished in the meantime. Resume it below.
 		if (failure !== notRunningError(subagentId)) return failure;
 	}
-	if (!resolveOwnedResumableSubagent(subagentRegistry, subagentId)) {
+	const candidate = resolveOwnedResumableSubagent(subagentRegistry, subagentId);
+	if (!candidate) return `Subagent not available: ${subagentId}`;
+	// A subagent parked from its journal whose last turn never finished was still running when its engine
+	// stopped. It is not finished-and-idle, and waking it would resume half a turn: refuse, keep it readable.
+	const interrupted =
+		candidate.status === "parked" && !!candidate.sessionFile && (await transcriptEndsMidTurn(candidate.sessionFile));
+	// The tail read awaited: the ref verified here is the ref that is messaged.
+	if (resolveOwnedResumableSubagent(subagentRegistry, subagentId) !== candidate) {
 		return `Subagent not available: ${subagentId}`;
+	}
+	if (interrupted) {
+		return `Subagent was interrupted mid-turn when its engine stopped, so it cannot take new messages: ${subagentId}`;
 	}
 	// No session-file hint: the ref is already registered and verified, so no
 	// roster rescan may replace it before the send.
@@ -2012,7 +2025,9 @@ async function serveRpcSessionFlow(
 			sessionChangesInProgress--;
 		}
 	};
-	const subagentRegistry = subagentEventBus ? new RpcSubagentRegistry(subagentEventBus, output) : undefined;
+	const subagentRegistry = subagentEventBus
+		? new RpcSubagentRegistry(subagentEventBus, output, () => session.sessionFile)
+		: undefined;
 
 	// Shutdown request flag (wrapped in object to allow mutation with const)
 	const shutdownState = { requested: false };
@@ -3096,6 +3111,7 @@ async function serveRpcSessionFlow(
 					if (command.fromByte !== undefined && !Number.isFinite(command.fromByte)) {
 						return error(id, "get_subagent_messages", "fromByte must be a finite number");
 					}
+					await subagentRegistry.ensureKnown(command);
 					const sessionFile = subagentRegistry.resolveSessionFile(command);
 					const transcript = await readRpcSubagentTranscript(sessionFile, command.fromByte);
 					return success(id, "get_subagent_messages", transcript);

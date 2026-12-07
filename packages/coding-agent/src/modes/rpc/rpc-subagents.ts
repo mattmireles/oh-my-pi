@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
-import { isEnoent } from "@oh-my-pi/pi-utils";
+import { isEnoent, logger } from "@oh-my-pi/pi-utils";
 import { type AgentRef, AgentRegistry } from "../../registry/agent-registry";
+import { isSessionTreeRef, registerPersistedSubagents } from "../../registry/persisted-agents";
 import type { AgentSessionHandle } from "../../session/agent-session-handle";
 import type { FileEntry, SessionMessageEntry } from "../../session/session-entries";
 import { parseSessionEntries } from "../../session/session-loader";
@@ -31,6 +32,87 @@ export interface RpcSubagentTranscriptSelector {
 type RpcSubagentOutput = (frame: RpcSubagentFrame) => void;
 
 const MAX_RETAINED_TRANSCRIPT_REFERENCES = 256;
+
+/** Largest journal tail {@link transcriptEndsMidTurn} reads while looking for the last message entry. */
+const MAX_TAIL_SCAN_BYTES = 8 * 1024 * 1024;
+
+/** The persisted `yield` tool ends a structured-output subagent: its call and result close the run. */
+const YIELD_TOOL_NAME = "yield";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Whether a `message` journal entry leaves its run unfinished: the last message of a finished subagent
+ * is an assistant turn that stopped (`stop`, `length`, `error`, `aborted`), or the `yield` call/result
+ * of a structured-output run. A trailing prompt, tool result or assistant tool call means the engine
+ * stopped before the run could answer.
+ */
+function messageEntryIsMidTurn(message: Record<string, unknown>): boolean {
+	switch (message.role) {
+		case "assistant": {
+			if (message.stopReason !== "toolUse") return false;
+			const calls = Array.isArray(message.content)
+				? message.content.filter(part => isRecord(part) && part.type === "toolCall")
+				: [];
+			return !(calls.length > 0 && calls.every(call => isRecord(call) && call.name === YIELD_TOOL_NAME));
+		}
+		case "toolResult":
+			return message.toolName !== YIELD_TOOL_NAME;
+		case "user":
+			return true;
+		default:
+			return false;
+	}
+}
+
+/**
+ * Whether the journal at `sessionFile` ends mid-turn: its last `message` entry is a prompt, a tool result
+ * or a tool call nothing answered (see {@link messageEntryIsMidTurn}), so the subagent was still running
+ * when its engine stopped. Reads only the journal's tail. A missing, empty or message-less file, or a last
+ * message further back than {@link MAX_TAIL_SCAN_BYTES}, is not reported as mid-turn: the caller's own
+ * checks (revival) judge those.
+ */
+export async function transcriptEndsMidTurn(sessionFile: string): Promise<boolean> {
+	let handle: fs.FileHandle;
+	try {
+		handle = await fs.open(sessionFile, "r");
+	} catch (err) {
+		if (isEnoent(err)) return false;
+		throw err;
+	}
+	try {
+		const { size } = await handle.stat();
+		let window = Math.min(size, 64 * 1024);
+		for (;;) {
+			const start = size - window;
+			const buffer = Buffer.allocUnsafe(window);
+			const { bytesRead } = await handle.read(buffer, 0, window, start);
+			const lines = buffer.toString("utf8", 0, bytesRead).split("\n");
+			// The first line of a window that does not start the file is cut; try it only once the window covers the file.
+			const firstComplete = start === 0 ? 0 : 1;
+			for (let index = lines.length - 1; index >= firstComplete; index--) {
+				const line = lines[index];
+				if (line.length === 0) continue;
+				let entry: unknown;
+				try {
+					entry = JSON.parse(line);
+				} catch {
+					// A line the crash cut short: the entry before it is the last complete one.
+					continue;
+				}
+				if (isRecord(entry) && entry.type === "message" && isRecord(entry.message)) {
+					return messageEntryIsMidTurn(entry.message);
+				}
+			}
+			if (start === 0 || window >= MAX_TAIL_SCAN_BYTES) return false;
+			window = Math.min(size, window * 4, MAX_TAIL_SCAN_BYTES);
+		}
+	} finally {
+		await handle.close();
+	}
+}
 
 function isSessionMessageEntry(entry: FileEntry): entry is SessionMessageEntry {
 	return entry.type === "message";
@@ -115,10 +197,26 @@ export class RpcSubagentRegistry {
 	#observabilityBus: EventBus | undefined;
 	#output: RpcSubagentOutput;
 	#subscriptionLevel: RpcSubagentSubscriptionLevel = "off";
+	/** The session's current transcript file; its artifacts tree holds the journals {@link hydratePersistedTranscripts} reads. */
+	#currentSessionFile: () => string | undefined;
+	/** Bumped by {@link clear} so a hydration begun for an earlier session never seeds this one. */
+	#generation = 0;
+	/** The root whose persisted subagents seeded the transcript map (or are being read), once per {@link clear}. */
+	#hydration: { generation: number; root: string; promise: Promise<void> } | undefined;
 
-	constructor(observabilityBus: EventBus, output: RpcSubagentOutput) {
+	/**
+	 * @param currentSessionFile the session's live transcript file. Finished subagents that an earlier
+	 *   process (or an earlier stay on this session) left in that file's artifacts tree are found on
+	 *   demand: see {@link ensureKnown}.
+	 */
+	constructor(
+		observabilityBus: EventBus,
+		output: RpcSubagentOutput,
+		currentSessionFile: () => string | undefined = () => undefined,
+	) {
 		this.#observabilityBus = observabilityBus;
 		this.#output = output;
+		this.#currentSessionFile = currentSessionFile;
 		this.#unsubscribers.push(
 			observabilityBus.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, data => {
 				this.handleLifecycle(data as SubagentLifecyclePayload);
@@ -138,9 +236,13 @@ export class RpcSubagentRegistry {
 		this.#subagents.clear();
 		this.#transcriptSessionFilesBySubagentId.clear();
 		this.#staleSubagentIds.clear();
+		this.#generation++;
+		this.#hydration = undefined;
 	}
 
 	clear(): void {
+		this.#generation++;
+		this.#hydration = undefined;
 		for (const subagentId of this.#subagents.keys()) {
 			addPruned(this.#staleSubagentIds, subagentId, MAX_RETAINED_TRANSCRIPT_REFERENCES);
 		}
@@ -162,6 +264,76 @@ export class RpcSubagentRegistry {
 			this.#eventUnsubscribe = undefined;
 		}
 		this.#subscriptionLevel = level;
+	}
+
+	/**
+	 * Make the finished subagents persisted under the session's transcript reachable by id or file:
+	 * a no-op for an id or file the roster already knows (reported live this stay, or read earlier), else
+	 * one scan of the session's artifacts tree per {@link clear} (see {@link hydratePersistedTranscripts}).
+	 * Called by the commands that name a subagent not currently running, never at session open, so a
+	 * session with many subagent journals pays nothing until a host asks for one.
+	 */
+	async ensureKnown(selector: RpcSubagentTranscriptSelector): Promise<void> {
+		if (selector.subagentId) {
+			if (this.getTranscriptSessionFile(selector.subagentId)) return;
+		} else if (selector.sessionFile) {
+			if (this.#hasTranscriptSessionFile(selector.sessionFile)) return;
+		} else {
+			return;
+		}
+		await this.hydratePersistedTranscripts();
+	}
+
+	/**
+	 * Register the subagent journals under the session's artifacts tree as parked registry refs (headers
+	 * only, so a revival or the Agent Hub finds them) and remember each one's journal in the transcript
+	 * map, most recent first within {@link MAX_RETAINED_TRANSCRIPT_REFERENCES}. They never join
+	 * {@link getSubagents}: that stays the running roster, so steering and cancelling still answer
+	 * "not running" for a finished subagent. Only refs inside this session's tree are kept (a same-id
+	 * agent of another session is never taken), killed ones included so their journal stays readable;
+	 * messaging refuses them by status. Concurrent callers share one scan; a scan that fails is
+	 * logged and retried by the next caller. A {@link clear} during the scan discards its result.
+	 */
+	hydratePersistedTranscripts(): Promise<void> {
+		const root = this.#currentSessionFile();
+		if (!root?.endsWith(".jsonl")) return Promise.resolve();
+		const generation = this.#generation;
+		if (this.#hydration?.generation === generation && this.#hydration.root === root) return this.#hydration.promise;
+		const promise = this.#hydrate(root, generation).catch(error => {
+			if (this.#hydration?.promise === promise) this.#hydration = undefined;
+			logger.warn("Persisted subagent roster hydration failed", { rootSessionFile: root, error: String(error) });
+		});
+		this.#hydration = { generation, root, promise };
+		return promise;
+	}
+
+	async #hydrate(root: string, generation: number): Promise<void> {
+		const current = () => this.#generation === generation && this.#currentSessionFile() === root;
+		const registry = AgentRegistry.global();
+		const owned = new Map<string, string>();
+		await registerPersistedSubagents(registry, root, { hydrateHistory: false, owned, shouldContinue: current });
+		if (!current()) return;
+		const restored: Array<{ id: string; sessionFile: string; recency: number }> = [];
+		for (const [id, sessionFile] of owned) {
+			const ref = registry.get(id);
+			if (ref?.kind !== "sub" || ref.sessionFile !== sessionFile || !isSessionTreeRef(ref, root)) continue;
+			restored.push({ id, sessionFile, recency: ref.lastActivity });
+		}
+		restored.sort((a, b) => a.recency - b.recency);
+		// Oldest first; what this stay learned live is newer than anything on disk, so it goes last.
+		const merged = new Map<string, string>();
+		for (const { id, sessionFile } of restored.slice(-MAX_RETAINED_TRANSCRIPT_REFERENCES))
+			merged.set(id, sessionFile);
+		for (const [id, sessionFile] of this.#transcriptSessionFilesBySubagentId) {
+			merged.delete(id);
+			merged.set(id, sessionFile);
+		}
+		while (merged.size > MAX_RETAINED_TRANSCRIPT_REFERENCES) {
+			const oldest = merged.keys().next();
+			if (oldest.done) break;
+			merged.delete(oldest.value);
+		}
+		this.#transcriptSessionFilesBySubagentId = merged;
 	}
 
 	getSubscriptionLevel(): RpcSubagentSubscriptionLevel {
@@ -267,7 +439,8 @@ export class RpcSubagentRegistry {
 	 * The transcript file this session's roster recorded for `subagentId`, kept
 	 * after the subagent finishes (bounded to the latest
 	 * {@link MAX_RETAINED_TRANSCRIPT_REFERENCES}); `undefined` for an id this
-	 * session never reported or one dropped by {@link clear}.
+	 * session never reported, or one dropped by {@link clear} and not yet found
+	 * again by {@link ensureKnown}.
 	 */
 	getTranscriptSessionFile(subagentId: string): string | undefined {
 		return this.#subagents.get(subagentId)?.sessionFile ?? this.#transcriptSessionFilesBySubagentId.get(subagentId);
