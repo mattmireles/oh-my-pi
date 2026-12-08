@@ -22,12 +22,7 @@ import {
 	openSqliteDatabase,
 	readSalvageableRows,
 } from "@oh-my-pi/pi-utils";
-import {
-	CredentialCipher,
-	credentialVaultAvailable,
-	loadCredentialCipher,
-	storeCredentialMasterKey,
-} from "./credential-cipher";
+import { CredentialCipher, loadCredentialCipher, storeCredentialMasterKey } from "./credential-cipher";
 import type { AuthCredentialStore, CredentialRefreshLeaseFence, CredentialRefreshLeaseHolder } from "./store";
 import type {
 	AuthCredential,
@@ -699,22 +694,17 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	/**
 	 * Load the OS-vault master key: needed to read sealed rows and to seal new
 	 * writes. Sealing follows `encrypt`; `"auto"` keeps a store as it is: one
-	 * holding sealed rows keeps sealing, one holding only plaintext rows stays
-	 * plaintext, and an empty store seals only when the vault answers without
-	 * prompting ({@link credentialVaultAvailable}; never on headless hosts).
+	 * holding sealed rows keeps sealing, any other stays plaintext. `"auto"`
+	 * never creates a key: on macOS any read of the vault entry by a build
+	 * signed differently from the one that created it raises a login-keychain
+	 * password dialog, so only an explicit `true` may bring the vault in.
 	 * Without sealing the vault is touched only to read sealed rows; `false`
 	 * rewrites those it opens in plaintext, so later opens never read the vault.
 	 * A host without a vault keeps writing plaintext.
 	 */
 	async unlock(options: { encrypt?: CredentialEncryption } = {}): Promise<void> {
 		const sealedRows = this.#db.query("SELECT 1 FROM auth_credentials WHERE salt IS NOT NULL LIMIT 1").get() !== null;
-		let encrypt = options.encrypt === true;
-		if (options.encrypt === "auto") {
-			encrypt =
-				sealedRows ||
-				(this.#db.query("SELECT 1 FROM auth_credentials LIMIT 1").get() === null &&
-					(await credentialVaultAvailable()));
-		}
+		const encrypt = options.encrypt === true || (options.encrypt === "auto" && sealedRows);
 		if (!this.#cipher && (encrypt || sealedRows)) {
 			this.#cipher = await loadCredentialCipher();
 			if (!this.#cipher && encrypt) {

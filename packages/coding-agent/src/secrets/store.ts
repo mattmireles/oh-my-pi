@@ -1,11 +1,7 @@
 import type { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import {
-	type CredentialCipher,
-	credentialVaultAvailable,
-	loadCredentialCipher,
-} from "@oh-my-pi/pi-ai/auth/credential-cipher";
+import { type CredentialCipher, loadCredentialCipher } from "@oh-my-pi/pi-ai/auth/credential-cipher";
 import { getAgentDbPath, getAgentDir, logger } from "@oh-my-pi/pi-utils";
 import { openSqliteDatabase } from "@oh-my-pi/pi-utils/sqlite";
 import { normalizeSecretId } from "./id";
@@ -45,28 +41,21 @@ interface SecretRow {
 	salt: string | null;
 }
 
+/**
+ * The cipher for sealed rows: only a store already holding them reads the OS vault, and none
+ * creates a key (any vault read by a differently signed build prompts for the login keychain
+ * password on macOS). New rows are sealed only when the store already seals.
+ */
 async function resolveCipher(db: Database, explicit?: CredentialCipher): Promise<CredentialCipher | undefined> {
 	if (explicit) return explicit;
 	const hasSealed = db.query("SELECT 1 FROM user_secrets WHERE salt IS NOT NULL LIMIT 1").get() !== null;
-	const encrypt = hasSealed || (await credentialVaultAvailable());
-	if (!encrypt) return undefined;
-	let cipher = await loadCredentialCipher();
-	if (!cipher) {
-		// Mirror SqliteAuthCredentialStore.unlock: hold the DB write lock while creating the OS vault key.
-		db.run("BEGIN IMMEDIATE");
-		try {
-			cipher = await loadCredentialCipher({ create: true });
-		} finally {
-			db.run("COMMIT");
-		}
-	}
-	return cipher;
+	return hasSealed ? loadCredentialCipher() : undefined;
 }
 
 /**
  * Storage for user-named secrets in `agent.db`, sharing the OS keychain cipher
- * (`Bun.secrets`) with auth credentials. Rows seal with AES-256-GCM when the OS
- * vault is available, and fall back to owner-only `agent.db` (`0o600`) when not.
+ * (`Bun.secrets`) with auth credentials. Rows stay plaintext in owner-only `agent.db`
+ * (`0o600`) unless the store already holds sealed rows or a caller injects a cipher.
  */
 export class UserSecretStore {
 	readonly #db: Database;

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A fresh credential store no longer reads the OS credential vault to decide whether to encrypt, and user secrets no longer create a vault key: on macOS that read asked for the login keychain password whenever the reading build was signed differently from the one that created the key. Encryption is now opt-in (`auth.encrypt: true`); stores already holding encrypted credentials keep encrypting.
+
 ## [19.4.5] - 2026-12-05
 
 ### Added

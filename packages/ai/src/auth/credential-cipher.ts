@@ -164,27 +164,6 @@ export async function loadCredentialCipher(options: { create?: boolean } = {}): 
 }
 
 /**
- * Whether this host's OS vault can hold the master key without asking anyone:
- * a read of the (possibly missing) entry, which never prompts, must succeed.
- * Headless hosts (SSH sessions, CI, Linux without a display), tests and
- * {@link vaultTrusted untrusted} builds answer `false` without touching the vault.
- */
-export async function credentialVaultAvailable(): Promise<boolean> {
-	const env = Bun.env;
-	const headless =
-		Boolean(env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT || env.CI) ||
-		(process.platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY);
-	if (TEST_PROCESS || headless || !vaultTrusted()) return false;
-	try {
-		await Bun.secrets.get(VAULT_ENTRY);
-		return true;
-	} catch (error) {
-		logger.debug("OS credential vault unavailable; new credentials stay unencrypted", { error });
-		return false;
-	}
-}
-
-/**
  * The master key in the OS vault, base64, for moving it to another machine
  * (`omp auth key`); `null` when the vault holds none.
  * @throws {Error} when the vault is unavailable, or in a test process.

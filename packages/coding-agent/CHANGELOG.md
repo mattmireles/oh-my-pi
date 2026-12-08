@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- omp no longer asks for the macOS login keychain password on its own: a fresh credential store and the user-secrets store stay unencrypted unless `auth.encrypt` is `true`. Stores already holding encrypted credentials keep encrypting.
 - `get_branch_messages` lists user-invoked `/skill:` prompts, so Edit, Rewind and Fork find a chat that started with a skill.
 ### Fixed
 
