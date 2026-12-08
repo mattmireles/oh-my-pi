@@ -1,3 +1,4 @@
+import { escapeJsonLineBreakers, stringifyJsonLine } from "@oh-my-pi/pi-utils/json";
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
 import type { RpcChunkFrame } from "./rpc-types";
 
@@ -48,7 +49,7 @@ function isStructureHeavy(content: unknown): boolean {
 }
 
 /**
- * `JSON.stringify(frame)`, byte for byte. A streaming `message_update` aliases
+ * `stringifyJsonLine(frame)`, byte for byte. A streaming `message_update` aliases
  * one cumulative snapshot as both `message` and `assistantMessageEvent.partial`;
  * when that snapshot is structure-heavy it is serialized once and spliced into
  * both positions instead of being re-serialized per position on every token.
@@ -63,10 +64,10 @@ function serializeFrame(frame: object): string {
 				message: SHARED_MESSAGE_PLACEHOLDER,
 				assistantMessageEvent: { ...event, partial: SHARED_MESSAGE_PLACEHOLDER },
 			});
-			return skeleton.split(SHARED_MESSAGE_PLACEHOLDER_JSON).join(messageJson);
+			return escapeJsonLineBreakers(skeleton.split(SHARED_MESSAGE_PLACEHOLDER_JSON).join(messageJson));
 		}
 	}
-	return JSON.stringify(frame);
+	return stringifyJsonLine(frame);
 }
 
 interface PendingRpcChunks {
@@ -163,7 +164,7 @@ function encodedMessageDigest(encoded: string): string | undefined {
 function* encodeChunkedRpcFrames(frame: object, json: string, chunkId: string): Generator<string> {
 	const byteLength = Buffer.byteLength(json, "utf8");
 	if (byteLength > MAX_RPC_REASSEMBLED_BYTES) {
-		yield `${JSON.stringify(overflowFrame(frame))}\n`;
+		yield `${stringifyJsonLine(overflowFrame(frame))}\n`;
 		return;
 	}
 	const bytes = Buffer.from(json, "utf8");
@@ -321,19 +322,19 @@ function encodeRpcFrameFromJson(
 ): string {
 	if (serializedFrameBytes(json) <= limit) return `${json}\n`;
 	if (isRecord(frame) && frame.type === "response") {
-		return `${JSON.stringify(overflowFrame(frame))}\n`;
+		return `${stringifyJsonLine(overflowFrame(frame))}\n`;
 	}
 
 	const compacted = compactTerminalFrame(frame, streamedMessageCount, streamedDigests);
-	json = JSON.stringify(compacted);
+	json = stringifyJsonLine(compacted);
 	if (serializedFrameBytes(json) <= limit) return `${json}\n`;
 
 	for (const pass of SHRINK_PASSES) {
-		json = JSON.stringify(shrinkValue(compacted, pass));
+		json = stringifyJsonLine(shrinkValue(compacted, pass));
 		if (serializedFrameBytes(json) <= limit) return `${json}\n`;
 	}
 
-	return `${JSON.stringify(overflowFrame(compacted))}\n`;
+	return `${stringifyJsonLine(overflowFrame(compacted))}\n`;
 }
 
 /** Serialize a complete JSONL frame while enforcing the transport byte ceiling. */
@@ -388,7 +389,7 @@ export class RpcFrameEncoder {
 		if (this.#protocolVersion === 2 && serializedFrameBytes(json) > this.#limit) {
 			const compacted = compactTerminalFrame(frame, this.#streamedMessages.length, this.#streamedMessages);
 			// Reuse the original serialization when compaction was a no-op.
-			const compactedJson = compacted === frame ? json : JSON.stringify(compacted);
+			const compactedJson = compacted === frame ? json : stringifyJsonLine(compacted);
 			if (serializedFrameBytes(compactedJson) > this.#limit) {
 				// A chunked frame is at least MAX_RPC_FRAME_BYTES long (decoders reject less): pad the
 				// few bytes between a reserved limit and it with JSON whitespace.

@@ -34,7 +34,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, statfsSync, unlinkSync, writeSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { logger } from "@oh-my-pi/pi-utils";
+import { escapeJsonLineBreakers, logger, stringifyJsonLine } from "@oh-my-pi/pi-utils";
 
 /** Smallest string worth a file round trip: below this the heap cost is noise and a read costs more than it saves. */
 export const IMAGE_SPILL_MIN_CHARS = 64 * 1024;
@@ -108,11 +108,14 @@ interface SpilledPayload {
 
 const spilledPayloads = new WeakMap<object, SpilledPayload>();
 
-/** Fields of an object whose JSON text lives in a spill file, with the text's UTF-8 length, for walkers that must not read them. */
+/**
+ * Fields of an object whose JSON text lives in a spill file, with the UTF-8 length that text has on a JSON-lines wire
+ * (line breakers escaped, as {@link stringifyJsonLine} writes them), for walkers that must not read them.
+ */
 const spilledJsonFields = new WeakMap<object, Map<string, number>>();
 
 /**
- * `Buffer.byteLength(JSON.stringify(value), "utf8")` without reading a spilled shell trace back: for a message whose
+ * `Buffer.byteLength(stringifyJsonLine(value), "utf8")` without reading a spilled shell trace back: for a message whose
  * `details.trace` has fields in the spill file, it measures a copy with each of those fields as `null` and adds the
  * length of the text the field stands for, known from the spill. Equal to the length a real serialization has, so page
  * boundaries do not move. The trace object itself carries nothing extra (a walker such as the collab shrink pass sees
@@ -122,7 +125,7 @@ export function jsonByteLength(value: unknown): number {
 	const details = typeof value === "object" && value !== null ? (value as { details?: unknown }).details : undefined;
 	const trace = typeof details === "object" && details !== null ? (details as { trace?: unknown }).trace : undefined;
 	const fields = typeof trace === "object" && trace !== null ? spilledJsonFields.get(trace) : undefined;
-	if (!fields || fields.size === 0) return Buffer.byteLength(JSON.stringify(value), "utf8");
+	if (!fields || fields.size === 0) return Buffer.byteLength(stringifyJsonLine(value), "utf8");
 	// A null-prototype stand-in: an own `__proto__` key of a foreign trace stays data.
 	const standIn: Record<string, unknown> = Object.create(null);
 	let extra = 0;
@@ -136,7 +139,7 @@ export function jsonByteLength(value: unknown): number {
 		}
 	}
 	const measured = { ...(value as object), details: { ...(details as object), trace: standIn } };
-	return Buffer.byteLength(JSON.stringify(measured), "utf8") + extra;
+	return Buffer.byteLength(stringifyJsonLine(measured), "utf8") + extra;
 }
 
 /** Whether `holder[key]` is a trace field in a spill file whose text persistence leaves verbatim (see {@link ImageSpillStore.spillShellTrace}). */
@@ -543,7 +546,7 @@ export class ImageSpillStore {
 		});
 		let fields = spilledJsonFields.get(holder);
 		if (!fields) spilledJsonFields.set(holder, (fields = new Map()));
-		fields.set(key, ref.length);
+		fields.set(key, Buffer.byteLength(escapeJsonLineBreakers(text), "utf8"));
 		this.#traceBytes += ref.length;
 		this.#traceFields++;
 		return true;
