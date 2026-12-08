@@ -122,7 +122,7 @@ selectors: CSS, or Puppeteer aria/… text/… xpath/… pierce/… label/… pl
 
 Browser choice:
 - No `app` → the first that applies:
-  1. the user's Chrome through the relay (`browser.relay` setting; `PI_BROWSER_RELAY=1`/`=0` overrides it)
+  1. the user's browser through the relay (`browser.relay` setting; `PI_BROWSER_RELAY=1`/`=0` overrides it)
   2. `browser.cdpUrl`
   3. Tern inside a Tern pane
   4. cmux
@@ -131,7 +131,7 @@ Browser choice:
 - A subagent skips the relay, Tern and cmux: pass `app: "relay"` or `app: "tern"` when the task needs the user's browser or pane.
 - The open result names the browser and any fallback it took.
 - `app` is one string:
-  - `"relay"` (the user's Chrome), `"tern"`, `"webkit"`, `"chromium"` (managed)
+  - `"relay"` (the user's browser), `"tern"`, `"webkit"`, `"chromium"` (managed)
   - `"own"` (omp's own browser: WebKit when installed, else Chromium; skips the relay, `browser.cdpUrl`, Tern and cmux)
   - `"auto"` (the choice above without the relay)
   - a CDP endpoint URL (`http://127.0.0.1:9222`) to attach to; when it is the URL of a running relay (`browser.targets()` lists them), that relay is driven instead
@@ -158,7 +158,7 @@ WebKit (open result: `omp's headless WebKit browser`, or `omp's WebKit browser (
   - a recording's cursor overlay
   - whatever `evaluate` code leaves behind
 
-Relay (`app: "relay"`: the user's Chrome through the omp relay):
+Relay (`app: "relay"`: the user's browser through the omp relay):
 - No `target`: a new name opens omp's own background tab, leaving the user's tab alone (an outdated relay extension selects it instead).
   - `url` navigates that tab.
 - `target` borrows an existing tab by URL/title substring. Reopening a name you or a parent opened keeps its tab.
@@ -175,7 +175,7 @@ Tern:
 - `target` adopts a browser block the user already has open (block id, or URL/title substring; no match lists the window's blocks).
   - It is the user's page and signed-in session: `url` navigates it, so pass one only when asked.
   - Closing releases it without closing it.
-- `app: "own"` skips Tern, the user's Chrome, `browser.cdpUrl` and cmux (e.g. parallel scraping by subagents, where PiPs would pile up over one pane).
+- `app: "own"` skips Tern, the user's browser, `browser.cdpUrl` and cmux (e.g. parallel scraping by subagents, where PiPs would pile up over one pane).
 - `app: "auto"` skips only the relay.
 - `app: "tern"` requires Tern; `headed` never chooses between Tern and Chromium.
 - No Tern window can host a PiP → omp's own browser.
@@ -205,7 +205,7 @@ Lifetime:
   - `persist: true` on `open` keeps one live across turns (e.g. multi-step login).
 - Relay tabs are never frozen or idle-closed.
   - Those omp opened close when the session ends, unless `persist: true`,
-    which leaves the tab in the user's Chrome: pass it there only for a page you leave for the user.
+    which leaves the tab in the user's browser: pass it there only for a page you leave for the user.
 </instruction>
 
 <examples>

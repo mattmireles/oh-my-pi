@@ -97,7 +97,7 @@ const browserSchema = type({
 	"name?": type("string").describe("tab id (default 'main')"),
 	"url?": type("string").describe("url to open"),
 	"app?": type("string").describe(
-		"browser to drive: 'relay' (the user's Chrome), 'tern' (Tern picture-in-picture), 'webkit', 'chromium' (managed), 'own' (omp's own browser: WebKit if installed, else Chromium), 'auto' (default choice without the relay), a CDP endpoint URL to attach to, or an executable path to spawn",
+		"browser to drive: 'relay' (the user's browser), 'tern' (Tern picture-in-picture), 'webkit', 'chromium' (managed), 'own' (omp's own browser: WebKit if installed, else Chromium), 'auto' (default choice without the relay), a CDP endpoint URL to attach to, or an executable path to spawn",
 	),
 	"argv?": type("string[]").describe("extra cli args when app is an executable path"),
 	"target?": type("string").describe(
@@ -943,7 +943,7 @@ async function allowDownloads(
 	const resolved = await resolveBrowserKind(params, session);
 	if (resolved.kind !== "relay") {
 		throw new ToolError(
-			`browser.allowDownloads() sets the user's Chrome's automatic-downloads setting through the omp relay (app: "relay"); ${describeKind(resolved)} asks nobody before a download, so it has no such setting.`,
+			`browser.allowDownloads() sets the user's browser's automatic-downloads setting through the omp relay (app: "relay"); ${describeKind(resolved)} asks nobody before a download, so it has no such setting.`,
 		);
 	}
 	details.browser = resolved.kind;

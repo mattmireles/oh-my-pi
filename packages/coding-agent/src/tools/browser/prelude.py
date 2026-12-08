@@ -720,7 +720,7 @@ def _make_browser():
             return details.get("value")
 
         async def allowDownloads(self, origin):
-            """Let `origin` start several downloads in the user's Chrome without its prompt (relay only)."""
+            """Let `origin` start several downloads in the user's browser without its prompt (relay only)."""
             if not isinstance(origin, str) or not origin:
                 raise TypeError('browser.allowDownloads() expects a site, such as "https://bank.example"')
             details = await _invoke("allowDownloads", {"origin": origin})

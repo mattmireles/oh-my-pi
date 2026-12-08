@@ -115,7 +115,7 @@ describe("browser prelude relay guidance", () => {
 		}
 	});
 
-	it("tells the model an open without app drives the user's Chrome only while that is what it does", async () => {
+	it("tells the model an open without app drives the user's browser only while that is what it does", async () => {
 		for (const [settings, env] of [
 			[{ "browser.relay": true }, undefined],
 			[{ "browser.relay": false }, undefined],
@@ -217,7 +217,7 @@ describe("resolveBrowserKind in a subagent", () => {
 		);
 	});
 
-	it("still opens the user's Chrome or Tern when the open asks", async () => {
+	it("still opens the user's browser or Tern when the open asks", async () => {
 		const session = subagent({ "browser.relay": true });
 		expect((await resolveBrowserKind({ action: "open", app: "relay" }, session, pane)).kind).toBe("relay");
 		expect((await resolveBrowserKind({ action: "open", app: "tern" }, session, pane)).kind).toBe("tern");
@@ -227,7 +227,7 @@ describe("resolveBrowserKind in a subagent", () => {
 		).toBe("headless");
 	});
 
-	it("gets no relay guidance, since its open without app stays out of the user's Chrome", () => {
+	it("gets no relay guidance, since its open without app stays out of the user's browser", () => {
 		const saved = process.env.PI_BROWSER_RELAY;
 		delete process.env.PI_BROWSER_RELAY;
 		try {
@@ -252,19 +252,19 @@ describe("relay-only sessions (PI_BROWSER_RELAY=only)", () => {
 	it("refuses any other app", async () => {
 		for (const app of ["auto", "own", "http://127.0.0.1:9222"]) {
 			await expect(resolveBrowserKind({ action: "open", app }, sessionAt(0), only)).rejects.toThrow(
-				"This session drives the user's Chrome through the omp extension and has no other browser",
+				"This session drives the user's browser through the omp extension and has no other browser",
 			);
 		}
 	});
 
-	it("tells the model the user's Chrome is the only browser", () => {
+	it("tells the model the user's browser is the only one", () => {
 		const saved = process.env.PI_BROWSER_RELAY;
 		process.env.PI_BROWSER_RELAY = "only";
 		try {
 			for (const depth of [0, 1]) {
 				const guidance = createBrowserPrelude(sessionAt(depth)).guidance;
 				expect(guidance).toContain("There is no other browser");
-				expect(guidance).toContain("the user's Chrome");
+				expect(guidance).toContain("the user's browser");
 				expect(guidance).not.toContain('app: "auto"');
 			}
 		} finally {

@@ -50,7 +50,7 @@ export function selectBrowserKind(
 	if (isRelayOnly(env)) {
 		if (app !== undefined && app !== "relay") {
 			throw new ToolError(
-				`This session drives the user's Chrome through the omp extension and has no other browser; app: ${JSON.stringify(app)} is unavailable. Omit app or pass app: "relay".`,
+				`This session drives the user's browser through the omp extension and has no other browser; app: ${JSON.stringify(app)} is unavailable. Omit app or pass app: "relay".`,
 			);
 		}
 		const relayKind = selectRelayKind({ url: configuredRelayUrl(session, env) }, env);
