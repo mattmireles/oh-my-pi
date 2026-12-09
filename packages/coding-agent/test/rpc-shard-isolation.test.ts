@@ -396,7 +396,7 @@ describe("rpc-shard: two sessions in one engine", () => {
 	test("stopping B leaves A's background job running and A answering", async () => {
 		const started = await client.prompt(
 			"a",
-			'CALL bash {"command":"sleep 25; echo job-finished","async":true}',
+			'CALL bash {"command":"(sleep 25; echo job-finished) &"}',
 		);
 		expect(toolResults(started).some(result => result.toolName === "bash" && !result.isError)).toBe(true);
 		const workBefore = dataOf<{ busy: boolean; jobs: number }>(await client.command("a", { type: "get_background_work" }));
@@ -484,7 +484,7 @@ describe("rpc-shard: capacity and containment", () => {
 				const current = await state(first, `k${index}`);
 				sessionFiles.push(current.sessionFile);
 				// A background job and an unanswered turn state are live when the shard dies.
-				await first.prompt(`k${index}`, 'CALL bash {"command":"sleep 60","async":true}');
+				await first.prompt(`k${index}`, 'CALL bash {"command":"sleep 60 &"}');
 			}
 			first.kill("SIGKILL");
 			const code = await first.exited;
@@ -721,7 +721,7 @@ describe("rpc-shard: lifecycle edge cases", () => {
 		try {
 			await client.ready();
 			for (const id of ["d1", "d2"]) expect((await client.open(id, { cwd: mkdir(home.root, `dr-${id}`) })).success).toBe(true);
-			await client.prompt("d1", 'CALL bash {"command":"sleep 30","async":true}');
+			await client.prompt("d1", 'CALL bash {"command":"sleep 30","timeout":1.5}');
 			const closed = await client.request({ type: "shard_close", session: "d1", timeoutMs: 1 });
 			expect(closed.success).toBe(false);
 			expect(closed.code).toBe("close_timeout");

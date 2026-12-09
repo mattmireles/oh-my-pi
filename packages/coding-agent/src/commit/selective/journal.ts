@@ -24,7 +24,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { ShellFileChange } from "@oh-my-pi/pi-natives";
-import { isEnoent, logger } from "@oh-my-pi/pi-utils";
+import { isEnoent, logger, parseJsonlLenient } from "@oh-my-pi/pi-utils";
 import { CHANGE_BLOBS_DIR, CHANGE_JOURNAL_FILE } from "../../session/artifacts-dir-entries";
 import { changedRegionsWithin, fromLines, toLines } from "./attribution";
 
@@ -342,19 +342,11 @@ export class ChangeJournal {
 			if (isEnoent(error)) return [];
 			throw error;
 		}
-		const records: JournalRecord[] = [];
-		for (const line of text.split("\n")) {
-			if (!line) continue;
-			try {
-				const record = JSON.parse(line) as JournalRecord;
-				if (record.type === "change" || record.type === "observed" || record.type === "commit") {
-					records.push(record);
-				}
-			} catch {
-				// A torn final line from a crash mid-append; earlier records stay valid.
-			}
-		}
-		return records;
+		// Skip torn lines (a crash mid-append); earlier records stay valid.
+		return parseJsonlLenient<JournalRecord | null>(text).filter(
+			(record): record is JournalRecord =>
+				record?.type === "change" || record?.type === "observed" || record?.type === "commit",
+		);
 	}
 
 	/**

@@ -112,6 +112,7 @@ import { SKILL_PROMPT_MESSAGE_TYPE, usageContextTokens } from "../session/messag
 import type { CompletionJournal } from "../session/model-usage-journal";
 import { canArmPrewalkHandoff } from "../session/prewalk";
 import { hasConversationalHistory, SessionManager } from "../session/session-manager";
+import type { SessionStorage } from "../session/session-storage";
 import { truncateTail } from "../tools/streaming-output";
 import {
 	AUTO_THINKING,
@@ -498,6 +499,8 @@ function subagentIdentity(session: Pick<AgentSession, "sessionId" | "model">): {
 
 /** Options for subagent execution */
 export interface ExecutorOptions {
+	backgroundLifecycle?: CreateAgentSessionOptions["backgroundLifecycle"];
+	timedPromotion?: boolean;
 	cwd: string;
 	/** Cost gate of the parent session tree; the subagent's requests count toward it. */
 	costGate?: CostGateApi;
@@ -636,6 +639,8 @@ export interface ExecutorOptions {
 	invokedAt?: number;
 	acquiredAt?: number;
 	sessionFile?: string | null;
+	/** Parent backend for the child's transcript, if the caller has a persisted session. */
+	sessionStorage?: SessionStorage;
 	persistArtifacts?: boolean;
 	artifactsDir?: string;
 	eventBus?: EventBus;
@@ -2514,7 +2519,9 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 					if (endsRun) {
 						if (
 							event.toolName === "yield" &&
-							(activeSession?.wakeSources !== undefined || (stepsHeld && !yieldFailed))
+							(activeSession?.wakeSources !== undefined ||
+								(stepsHeld && !yieldFailed) ||
+								(activeSession?.getAsyncJobSnapshot?.({ recentLimit: 0 })?.running.length ?? 0) > 0)
 						) {
 							// Terminal yield while something can still wake the run, or
 							// a step's yield while later steps remain: park the run behind
@@ -3371,23 +3378,17 @@ async function driveSessionToResult(
 					await runYieldLadder();
 					if (
 						!monitor.yieldCalled() &&
-						(monitor.budgetStopRequested() ||
-							session.getLastAssistantMessage()?.stopReason === "error" ||
-							!session.isRunActive)
+						(monitor.budgetStopRequested() || session.getLastAssistantMessage()?.stopReason === "error")
 					)
 						break;
 				}
 				// Let the parked yield's turn-stop session abort settle before
 				// prompting again (mirrors waitForBudgetStop).
 				await awaitAbortable(monitor.waitForYieldTurnStop());
-				if (!session.isRunActive) {
-					if (monitor.yieldCalled()) break;
-					continue;
-				}
 				const yielded = monitor.yieldCalled();
 				// A turn that failed would fail the reminder too: leave the jobs to settle passively.
 				if (pendingJobs?.mode === "block" && session.getLastAssistantMessage()?.stopReason !== "error") {
-					const running = session.getAsyncJobSnapshot()?.running ?? [];
+					const running = session.getAsyncJobSnapshot?.()?.running ?? [];
 					if (running.length > 0) {
 						const reminder = prompt.render(subagentJobsBlockTemplate, {
 							count: running.length,
@@ -3402,12 +3403,27 @@ async function driveSessionToResult(
 					}
 				}
 				if (pendingJobs?.mode === "handoff" && (yielded || !structured)) {
-					const jobs = session.handOffBashJobs(pendingJobs.parentId);
+					const jobs = session.handOffBashJobs?.(pendingJobs.parentId) ?? [];
 					if (jobs.length > 0) {
 						handedOffJobs.push(...jobs);
-						// Re-evaluate: the run ends unless something else can still wake it.
-						continue;
+						if (session.isRunActive) continue;
 					}
+				}
+				if (!session.isRunActive) {
+					// An isolated/no-parent subagent cannot leave a writer in a checkout
+					// that is about to disappear. Its finite strict deadline bounds this join.
+					if (!pendingJobs) {
+						const owned = session.asyncJobManager
+							?.getAllJobs({ ownerId: session.getAgentId() })
+							.filter(
+								job => job.status === "running" || (job.status === "cancelled" && job.endTime === undefined),
+							);
+						if (owned?.length) {
+							await awaitAbortable(Promise.all(owned.map(job => job.promise)));
+							continue;
+						}
+					}
+					break;
 				}
 				if (!yielded) {
 					await awaitAbortable(session.waitForRunEnd());
@@ -5102,6 +5118,7 @@ async function refreshSubagentIrcRoot(
 			sessionFile ??
 			registry.get(inputs.id)?.sessionFile ??
 			registry.get(MAIN_AGENT_ID)?.sessionFile,
+		sessionFile ? sessionManager.getStorage() : undefined,
 	);
 }
 
@@ -5125,6 +5142,7 @@ function restoreSubagentSettings(recipe: SubagentSettingsRecipe): Settings {
 /** Everything the lifecycle reviver of a kept-alive subagent needs, captured explicitly. */
 interface WarmReviveCapture {
 	sessionFile: string;
+	sessionStorage: SessionStorage;
 	spec: SubagentSessionSpec;
 	/** A per-call worker never switches models; its warm revive keeps only the exact saved model. */
 	perCallModel: boolean;
@@ -5211,7 +5229,7 @@ function createDispatchModelGuard(inputs: DispatchModelGuardInputs): (model: Mod
 function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
 	return async expectedAgentRef => {
 		const { id } = capture.spec.prompt;
-		const reopened = await SessionManager.open(capture.sessionFile, undefined, undefined, {
+		const reopened = await SessionManager.open(capture.sessionFile, undefined, capture.sessionStorage, {
 			suppressBreadcrumb: true,
 			throwIfMissing: true,
 		});
@@ -5829,7 +5847,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				throw new AgentIdOwnedError(id);
 			}
 			const sessionManagerPromise = sessionFile
-				? SessionManager.open(sessionFile, undefined, undefined, {
+				? SessionManager.open(sessionFile, undefined, options.sessionStorage, {
 						initialCwd: effectiveCwd,
 						parentSession: options.sessionFile ?? undefined,
 						forkTrigger: "task",
@@ -5977,6 +5995,9 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					getApiKey: options.getApiKey,
 					credentialSourceSessionId: options.credentialSourceSessionId,
 					oauthAccountPools: options.oauthAccountPools,
+					backgroundLifecycle: options.backgroundLifecycle,
+					strictJobScope: pendingJobs?.mode !== "handoff",
+					timedPromotion: options.timedPromotion,
 					inheritedSessionAgents: options.inheritedSessionAgents,
 					inheritedNamedSecrets: options.inheritedNamedSecrets,
 					inheritedSecretKeyDir: options.inheritedSecretKeyDir,
@@ -6197,6 +6218,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			if (sessionFile !== null) {
 				const reviveCapture: WarmReviveCapture = {
 					sessionFile,
+					sessionStorage: sessionManager.getStorage(),
 					spec: sessionSpec,
 					perCallModel: perCallModelGrants !== undefined,
 					settings: captureSubagentSettings(settings, subagentSettings),
@@ -6422,6 +6444,27 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// refused launch started none, so it reaps none.
 			const jobManager = refused ? undefined : options.asyncJobManager;
 			if (jobManager) {
+				// A failed turn can bypass the finish/yield barrier. Keep an isolated
+				// checkout under its finite writers until their native deadlines/exit;
+				// disconnect is not a request to kill them.
+				if (
+					worktree !== undefined &&
+					options.backgroundLifecycle !== "interactive" &&
+					monitor.abortKind() !== "shutdown"
+				) {
+					const filter = { ownerId: id };
+					for (;;) {
+						const writers = jobManager
+							.getAllJobs(filter)
+							.filter(
+								job =>
+									job.origin === "shellChild" &&
+									(job.status === "running" || (job.status === "cancelled" && job.endTime === undefined)),
+							);
+						if (!writers.length) break;
+						await Promise.all(writers.map(job => job.promise));
+					}
+				}
 				const reap = await jobManager.cancelAndReapOwnerJobs(id, cleanupDeadlineAt);
 				if (!reap.settled) {
 					deferCleanup(reap.completion);

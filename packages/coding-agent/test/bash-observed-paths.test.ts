@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 /** A git repository (observation reports only what git tracks) and a bash tool that collects its reports. */
-async function setup(autoBackgroundMs: number): Promise<{ tool: BashTool; repo: string; reports: FileChangeReport[] }> {
+async function setup(): Promise<{ tool: BashTool; repo: string; reports: FileChangeReport[] }> {
 	const repo = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-bash-observed-")));
 	tempDirs.push(repo);
 	await Bun.spawn(["git", "-C", repo, "init", "-q"], { stdout: "ignore", stderr: "ignore" }).exited;
@@ -33,11 +33,7 @@ async function setup(autoBackgroundMs: number): Promise<{ tool: BashTool; repo: 
 		getSessionId: () => "observed-paths",
 		getAgentId: () => null,
 		asyncJobManager: new AsyncJobManager({ retentionMs: 0 }),
-		settings: Settings.isolated({
-			"async.enabled": false,
-			"bash.autoBackground.enabled": true,
-			"bash.autoBackground.thresholdMs": autoBackgroundMs,
-		}),
+		settings: Settings.isolated({}),
 		getClientBridge: () => undefined,
 		recordFileChange: (change: FileChangeReport) => reports.push(change),
 	} as unknown as ToolSession;
@@ -52,7 +48,7 @@ async function until(ready: () => boolean, limitMs = 10_000): Promise<void> {
 
 describe.skipIf(process.platform === "win32")("bash tool observed paths", () => {
 	it("journals what a spawned program wrote to a file the command names, once, when the call returns", async () => {
-		const { tool, repo, reports } = await setup(30_000);
+		const { tool, repo, reports } = await setup();
 		await tool.execute("call-1", { command: "/bin/sh -c 'echo made > out.txt'" });
 		const observed = reports.filter(report => report.observedSince !== undefined);
 		expect(observed.map(report => [path.basename(report.path), report.before, report.after])).toEqual([
@@ -62,8 +58,13 @@ describe.skipIf(process.platform === "win32")("bash tool observed paths", () => 
 	});
 
 	it("reads a job that went to the background when it settles, not when the call returns", async () => {
-		const { tool, reports } = await setup(300);
-		const result = await tool.execute("call-2", { command: "/bin/sh -c 'sleep 1.5; echo late > late.txt'" });
+		const { tool, reports } = await setup();
+		// The foreground window is the timeout less 1 s: this call goes to the background after 2 s and
+		// finishes at 2.5 s, inside its 3 s deadline.
+		const result = await tool.execute("call-2", {
+			command: "/bin/sh -c 'sleep 2.5; echo late > late.txt'",
+			timeout: 3,
+		});
 		expect(result.content.map(part => (part.type === "text" ? part.text : "")).join("\n")).toContain("ackground");
 		expect(reports.filter(report => report.observedSince !== undefined)).toEqual([]);
 		await until(() => reports.some(report => report.observedSince !== undefined));
