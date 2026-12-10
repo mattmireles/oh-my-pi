@@ -484,12 +484,7 @@ export function dispatchRpcControlFrame(parsed: unknown, deps: RpcInputFrameDeps
  * (`prompt`, `steer_subagent`, `message_subagent`, and `handoff` also run in the background, but start through
  * the serial tail.) `btw_cancel` is synchronous and must overtake a `btw` still
  * starting or a long serial command; `abort_branch_summary` likewise overtakes
- * the `navigate_tree` whose summary it stops. `get_available_models` (model
- * discovery) and `get_subscription_usage` (usage fetches) wait on the network:
- * on the tail, a dead network held every later command, the composer's
- * `get_available_commands` and the next `prompt` included, for their timeouts.
- * They are not ordered after earlier queued commands (`login`, `logout`); a client
- * that needs that order awaits the earlier response first, as Borg does.
+ * the `navigate_tree` whose summary it stops.
  * A Set, not a Record: `type` is untrusted input and must not hit prototype keys.
  */
 const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
@@ -499,14 +494,13 @@ const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
 	"live_connect",
 	"btw_cancel",
 	"abort_branch_summary",
-	"get_available_models",
-	"get_subscription_usage",
 ]);
 
 /**
  * Dispatch a single parsed frame from the RPC input stream.
  *
- * {@link BACKGROUND_COMMANDS}, `prompt`, `steer_subagent`, `message_subagent`, and `handoff` are dispatched in the
+ * {@link BACKGROUND_COMMANDS}, `prompt`, `steer_subagent`, `message_subagent`, `handoff`, `get_available_models`
+ * and `get_subscription_usage` are dispatched in the
  * background so the caller can keep reading subsequent frames while one is
  * still settling: a `bash` command can run for a long time, and a `prompt`
  * command's response is held until the message is admitted, which can span
@@ -521,6 +515,9 @@ const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
  * connected or recording, so they are backgrounded and their stop commands can cancel them.
  * `handoff` leaves the queue free for steering and `abort` while its compaction is preparing.
  * `resume` and `abort_and_deliver_queue` wait behind earlier user input, so they run in the background like `prompt`.
+ * `get_available_models` (model discovery) and `get_subscription_usage` (usage fetches) wait on the network: on the
+ * tail, a dead network held every later command, the composer's `get_available_commands` and the next `prompt`
+ * included, for their timeouts. They start in queue order (after an earlier `login` or `logout`) and answer beside it.
  * Response correlation is preserved via each command's `id`; ordering across
  * concurrent commands is not guaranteed and clients MUST match on `id`.
  *
@@ -559,7 +556,9 @@ export function dispatchRpcInputFrame(parsed: unknown, deps: RpcInputFrameDeps):
 		command.type === "follow_up" ||
 		command.type === "steer_subagent" ||
 		command.type === "message_subagent" ||
-		command.type === "handoff"
+		command.type === "handoff" ||
+		command.type === "get_available_models" ||
+		command.type === "get_subscription_usage"
 	) {
 		const task = (async () => {
 			try {
@@ -677,9 +676,9 @@ export class RpcInputDispatcher {
 			if (dispatchRpcControlFrame(parsed, this.#deps)) return;
 			const command = parsed as RpcCommand;
 			this.#acceptInput?.(command);
-			// BACKGROUND_COMMANDS (bash, predict_word, the network-bound model and usage reads) skip the queue. Prompts,
-			// steers, follow-ups, steer_subagent, message_subagent and handoff start through the serial tail,
-			// but dispatchRpcInputFrame doesn't await their responses.
+			// Bash and predict_word retain their immediate side channel. Prompts, steers, follow-ups,
+			// steer_subagent, message_subagent, handoff and the network-bound model and usage reads start
+			// through the serial tail, but dispatchRpcInputFrame doesn't await their responses.
 			if (BACKGROUND_COMMANDS.has(command.type)) {
 				dispatchRpcInputFrame(command, this.#deps);
 				return;

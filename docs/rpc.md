@@ -178,7 +178,7 @@ Important edge behavior from runtime:
 - `{ id?, type: "get_available_models", waitForDiscovery?: boolean }`
 - `{ id?, type: "get_model_picker", query?: string, limit?: number }`
 
-`get_available_models` waits for background model discovery before returning, unless `waitForDiscovery` is `false`, which answers from the current catalog; it runs beside the serialized queue (see "Prompt/Queue Concurrency and Ordering"), so the wait holds no later command. `set_model` also waits when the requested model is not already in the available catalog; it returns the selected `Model` or a `Model not found: <provider>/<modelId>` failure. An optional `role` records the model role the switch belongs to (a quick-role pick passes its role); nothing is persisted either way.
+`get_available_models` waits for background model discovery before returning, unless `waitForDiscovery` is `false`, which answers from the current catalog; it starts in queue order and answers beside it (see "Prompt/Queue Concurrency and Ordering"), so the wait holds no later command. `set_model` also waits when the requested model is not already in the available catalog; it returns the selected `Model` or a `Model not found: <provider>/<modelId>` failure. An optional `role` records the model role the switch belongs to (a quick-role pick passes its role); nothing is persisted either way.
 
 `get_model_picker` returns `{ rows, recent, total }`: omp's session model picker (alt+p) served to any client, so a remote picker lists and ranks models exactly as the TUI does. A blank `query` browses with the Recent block first (`recent` counts its leading rows; role-held and recently used models), `provider/` limits matches to a provider, and a query starting with `@` lists the ctrl+p quick roles. A row carries the roles the model holds (`roles`), the steps of its thinking slider (`thinking`) with the level the session would run it at (`thinkingLevel`), `overContext`, and `current`; a quick-role row carries `role`, which `set_model` takes back.
 
@@ -1380,13 +1380,10 @@ Ordinary commands run on a serialized queue. Extension UI responses and host
 tool/URI updates/results bypass that queue, so they can complete a request
 while its command handler is waiting. `bash` also bypasses the serial queue and
 is tracked as background command work; its response may arrive out of order.
-So do the commands that wait on the network, `get_available_models` (model
-discovery) and `get_subscription_usage`: with the network down they would
-otherwise hold every later command, `prompt` included, for their timeouts. They
-are not ordered after earlier queued commands such as `login` or `logout`; await
-those responses first when the order matters.
-`prompt` and `steer_subagent` start in queue order but await admission in the
-background, so their responses may also arrive after later commands'.
+The commands that wait on the network, `get_available_models` (model
+discovery) and `get_subscription_usage`, start in queue order like `prompt`
+(after an earlier `login` or `logout`) and answer in the background, so with
+the network down they no longer hold every later command for their timeouts.
 
 ### Immediate ack vs completion
 
