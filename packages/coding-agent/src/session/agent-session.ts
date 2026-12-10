@@ -11241,10 +11241,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				);
 			}
 
-			// Validate API key; a provider without one walks the retry fallback chain first.
-			const apiKey = await logger.time("prompt:apiKey", () => this.#modelRegistry.getApiKey(model, this.sessionId));
-			if (!apiKey && !(await this.#recovery.applyMissingCredentialFallback(setupAbort.signal))) {
+			// Validate the credential; a provider without one walks the retry fallback chain first. A saved
+			// login whose refresh failed for a transient reason (network down, a 5xx) is reported as that,
+			// never as "No API key found" for a login that was there all along.
+			let apiKey: string | undefined;
+			let refreshFailure: AIError.OAuthRefreshUnavailableError | undefined;
+			try {
+				apiKey = await logger.time("prompt:apiKey", () =>
+					this.#modelRegistry.getApiKey(model, this.sessionId, { surfaceRefreshFailure: true }),
+				);
+			} catch (error) {
+				if (!(error instanceof AIError.OAuthRefreshUnavailableError)) throw error;
+				refreshFailure = error;
+			}
+			const missingReason = refreshFailure
+				? `could not refresh the ${model.provider} login`
+				: `no credential for ${model.provider}`;
+			if (!apiKey && !(await this.#recovery.applyMissingCredentialFallback(setupAbort.signal, missingReason))) {
 				if (setupAbort.signal.aborted) return false;
+				if (refreshFailure) {
+					const cause =
+						refreshFailure.cause instanceof Error ? refreshFailure.cause.message : refreshFailure.message;
+					throw new PromptPreflightError(
+						`Could not refresh the ${model.provider} login: ${cause}\n\n` +
+							"The login is still saved. Send again once the provider can be reached.",
+					);
+				}
 				throw new PromptPreflightError(
 					`No API key found for ${model.provider}.\n\n` +
 						`Use /login, ${credentialSourceHint()}, or create ${getAgentDbPath()}`,

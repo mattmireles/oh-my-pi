@@ -484,7 +484,12 @@ export function dispatchRpcControlFrame(parsed: unknown, deps: RpcInputFrameDeps
  * (`prompt`, `steer_subagent`, `message_subagent`, and `handoff` also run in the background, but start through
  * the serial tail.) `btw_cancel` is synchronous and must overtake a `btw` still
  * starting or a long serial command; `abort_branch_summary` likewise overtakes
- * the `navigate_tree` whose summary it stops.
+ * the `navigate_tree` whose summary it stops. `get_available_models` (model
+ * discovery) and `get_subscription_usage` (usage fetches) wait on the network:
+ * on the tail, a dead network held every later command, the composer's
+ * `get_available_commands` and the next `prompt` included, for their timeouts.
+ * They are not ordered after earlier queued commands (`login`, `logout`); a client
+ * that needs that order awaits the earlier response first, as Borg does.
  * A Set, not a Record: `type` is untrusted input and must not hit prototype keys.
  */
 const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
@@ -494,6 +499,8 @@ const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
 	"live_connect",
 	"btw_cancel",
 	"abort_branch_summary",
+	"get_available_models",
+	"get_subscription_usage",
 ]);
 
 /**
@@ -644,8 +651,8 @@ export class RpcUserInputGate {
 }
 
 /** Starts prompts, steers, follow-ups, `steer_subagent`, `message_subagent` and `handoff` after earlier ordinary commands, without
- * awaiting admission. Control frames, `bash` and `predict_word` dispatch immediately (see
- * dispatchRpcInputFrame). `acceptInput` runs synchronously in {@link dispatch}, before the
+ * awaiting admission. Control frames and {@link BACKGROUND_COMMANDS} (`bash`, `predict_word`, the
+ * network-bound model and usage reads) dispatch immediately (see dispatchRpcInputFrame). `acceptInput` runs synchronously in {@link dispatch}, before the
  * handler is queued, so an abort can invalidate a frame that has not started yet. */
 export class RpcInputDispatcher {
 	#tail: Promise<void> = Promise.resolve();

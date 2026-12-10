@@ -526,6 +526,12 @@ export type AuthApiKeyOptions = {
 	 */
 	signal?: AbortSignal;
 	/**
+	 * Reject with `OAuthRefreshUnavailableError` instead of resolving `undefined`
+	 * when a saved OAuth login could not be refreshed for a transient reason, so
+	 * the caller can tell it from no login at all. Only `KeyCascade.get` reads it.
+	 */
+	surfaceRefreshFailure?: boolean;
+	/**
 	 * Force a re-mint of the session-preferred OAuth credential's access token,
 	 * bypassing the not-yet-expired short-circuit. Powers step (b) of the
 	 * auth-retry policy ("refresh the SAME account") so a locally-cached token

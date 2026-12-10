@@ -2317,9 +2317,10 @@ export class TurnRecovery {
 	/**
 	 * Switches off a model whose provider has no usable credential onto the first
 	 * keyed fallback candidate. Unpinned, so the primary is restored once its
-	 * credential returns.
+	 * credential returns. `reason` is recorded on the switch ("no credential for
+	 * anthropic", "could not refresh the anthropic login").
 	 */
-	async applyMissingCredentialFallback(signal: AbortSignal): Promise<boolean> {
+	async applyMissingCredentialFallback(signal: AbortSignal, reason: string): Promise<boolean> {
 		if (!cfgRetryModelFallback.get(this.#host.settings) || this.#host.modelFallbackDisabled?.()) return false;
 		const currentModel = this.#host.model();
 		if (!currentModel) return false;
@@ -2329,7 +2330,7 @@ export class TurnRecovery {
 		return this.applyRetryFallbackCandidate(fallback.role, fallback.selector, currentSelector, {
 			apiKey: fallback.apiKey,
 			signal,
-			cause: { trigger: "missing-credential", reason: `no credential for ${currentModel.provider}` },
+			cause: { trigger: "missing-credential", reason },
 		});
 	}
 

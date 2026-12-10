@@ -196,6 +196,8 @@ describe("RpcInputDispatcher", () => {
 		],
 		["a pending handoff", { id: "slow", type: "handoff" }],
 		["a pending predict_word", { id: "slow", type: "predict_word", text: "The weath", cursor: 9 }],
+		["a model list waiting on discovery", { id: "slow", type: "get_available_models" }],
+		["a usage read waiting on the network", { id: "slow", type: "get_subscription_usage" }],
 	])("%s does not block a later abort", async (_name, slow) => {
 		const release = Promise.withResolvers<void>();
 		const { ids, dispatcher } = makeDeps({ [slow.type]: () => release.promise, abort: () => undefined });

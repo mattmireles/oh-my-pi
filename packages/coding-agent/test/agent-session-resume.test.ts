@@ -3,6 +3,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import * as compactionModule from "@oh-my-pi/pi-agent-core/compaction";
+import * as AIError from "@oh-my-pi/pi-ai/error";
 import type { MockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { convertToLlm, SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
@@ -120,6 +121,24 @@ describe("AgentSession.resume", () => {
 		await session.prompt(dropped[0]);
 		await session.waitForIdle();
 		expect(transcript(session)).toEqual(["user: finish this request", "assistant: answer"]);
+	});
+
+	it("names a saved login it could not refresh instead of reporting no API key", async () => {
+		const cause = new Error("getaddrinfo ENOTFOUND platform.claude.com");
+		// The probe default reads the failed refresh as no key; the preflight asks for it surfaced.
+		const resolve = spyOn(harness.modelRegistry.authStorage.keys, "get").mockImplementation(
+			(_provider, _session, options) =>
+				options?.surfaceRefreshFailure
+					? Promise.reject(new AIError.OAuthRefreshUnavailableError("anthropic", cause))
+					: Promise.resolve(undefined),
+		);
+		const { session, mock } = createSession();
+
+		await expect(session.prompt("over a dead network")).rejects.toThrow(
+			"Could not refresh the anthropic login: getaddrinfo ENOTFOUND platform.claude.com",
+		);
+		expect(mock.calls).toHaveLength(0);
+		resolve.mockRestore();
 	});
 
 	it.each<[string, string, (session: AgentSession) => Promise<void>]>([
