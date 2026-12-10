@@ -649,9 +649,9 @@ export class RpcUserInputGate {
 	}
 }
 
-/** Starts prompts, steers, follow-ups, `steer_subagent`, `message_subagent` and `handoff` after earlier ordinary commands, without
- * awaiting admission. Control frames and {@link BACKGROUND_COMMANDS} (`bash`, `predict_word`, the
- * network-bound model and usage reads) dispatch immediately (see dispatchRpcInputFrame). `acceptInput` runs synchronously in {@link dispatch}, before the
+/** Starts prompts, steers, follow-ups, `steer_subagent`, `message_subagent`, `handoff` and the network-bound model and
+ * usage reads after earlier ordinary commands, without awaiting them. Control frames and {@link BACKGROUND_COMMANDS}
+ * (`bash`, `predict_word`) dispatch immediately (see dispatchRpcInputFrame). `acceptInput` runs synchronously in {@link dispatch}, before the
  * handler is queued, so an abort can invalidate a frame that has not started yet. */
 export class RpcInputDispatcher {
 	#tail: Promise<void> = Promise.resolve();
