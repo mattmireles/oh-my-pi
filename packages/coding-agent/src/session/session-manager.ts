@@ -40,6 +40,7 @@ import { hasAnnotationDraftsSync } from "../extensibility/custom-commands/bundle
 import { resolveLocalRoot } from "../internal-urls/local-root";
 import { ArtifactManager, type ArtifactManagerApi } from "./artifacts";
 import { type BlobPutOptions, type BlobPutResult, BlobStore, lazyImageDataSync } from "./blob-store";
+import { ColdStore, readColdTransiently } from "./cold-store";
 import type { CompactionMethod } from "./compaction";
 import {
 	type BashExecutionMessage,
@@ -1203,6 +1204,11 @@ export class SessionManager {
 	#hasTitleSlot = true;
 	#entries: SessionEntry[] = [];
 	#index = new SessionEntryIndex();
+	/**
+	 * Spill space for the bulky fields of messages outside the model's context ({@link #stowColdEntries});
+	 * `undefined` until first needed, `null` when it could not be created.
+	 */
+	#cold: ColdStore | null | undefined;
 
 	/** File reflects all current entries; appends can go incrementally. */
 	#fileIsCurrent = false;
@@ -1929,13 +1935,15 @@ export class SessionManager {
 		const entries = this.#entries;
 		const lines = [titleLine, headerLine];
 		let bytes = Buffer.byteLength(titleLine, "utf8") + Buffer.byteLength(headerLine, "utf8");
-		withLoopPhase("session.rewrite", () => {
-			for (const entry of entries) {
-				const line = this.#lineFor(entry);
-				bytes += Buffer.byteLength(line, "utf8");
-				lines.push(line);
-			}
-		});
+		withLoopPhase("session.rewrite", () =>
+			readColdTransiently(() => {
+				for (const entry of entries) {
+					const line = this.#lineFor(entry);
+					bytes += Buffer.byteLength(line, "utf8");
+					lines.push(line);
+				}
+			}),
+		);
 		const stamp: SessionBodyStamp = {
 			entries,
 			entryCount: entries.length,
@@ -2505,6 +2513,7 @@ export class SessionManager {
 		this.#imageSpill?.cancelDeferred();
 		this.#imageSpill = createImageSpillStore();
 		this.#index.clear();
+		this.#cold = undefined;
 		this.#fileIsCurrent = false;
 		this.#rewriteRequired = false;
 		this.#loadedMalformedRecords = 0;
@@ -2534,6 +2543,7 @@ export class SessionManager {
 	#applyEntries(header: SessionHeader, entries: SessionEntry[]): void {
 		this.#header = header;
 		this.#entries = entries;
+		this.#cold = undefined;
 		this.#sessionId = header.id;
 		this.#sessionName = header.title;
 		this.#titleSource = header.titleSource;
@@ -3057,6 +3067,7 @@ export class SessionManager {
 		this.#artifactManagerLocalRoot = null;
 
 		if (this.sanitizeLoadedOpenAIResponsesReplayMetadata()) this.#rewriteRequired = true;
+		this.#stowColdEntries();
 	}
 
 	/**
@@ -3472,7 +3483,7 @@ export class SessionManager {
 		manager.#header.additionalDirectories =
 			manager.#additionalDirectories.length > 0 ? [...manager.#additionalDirectories] : undefined;
 		manager.#header.inheritedThroughEntryId = inheritedPrefixEnd(this.#header.inheritedThroughEntryId, this.#entries);
-		manager.#entries = structuredClone(this.#entries);
+		manager.#entries = readColdTransiently(() => structuredClone(this.#entries));
 		for (const entry of manager.#entries) manager.#spillImages(entry);
 		manager.#index.rebuild(manager.#entries);
 		manager.#forceFileCreation = true;
@@ -3765,6 +3776,7 @@ export class SessionManager {
 		this.#imageSpill?.cancelDeferred();
 		this.#imageSpill = undefined;
 		this.#index.clear();
+		this.#cold = undefined;
 		this.#unsavedWaitingEntry = undefined;
 		this.#landedRewrite = undefined;
 		this.#closeWriterEventually();
@@ -4512,6 +4524,7 @@ export class SessionManager {
 			preserveData: options.preserveData,
 		};
 		this.#recordEntry(entry);
+		this.#stowColdEntries();
 		return entry.id;
 	}
 
@@ -4541,6 +4554,51 @@ export class SessionManager {
 		this.#bodyRevision++;
 		if (!this.#persist || !this.#sessionFile) return;
 		await this.#rewriteAtomically();
+		// A history rewrite (shake, image drop) reads and loads back the fields it walks.
+		this.#stowColdEntries();
+	}
+
+	/**
+	 * Stow the bulky fields of messages outside the model's context (before the kept point of the active
+	 * branch's latest compaction, or off the branch) in {@link ColdStore} spill space next to the session
+	 * file. Compaction shrinks the context, never the journal: without this a long session's memory grows
+	 * with its whole history. Reading a stowed field loads it back. File-backed sessions only.
+	 */
+	#stowColdEntries(): void {
+		const sessionFile = this.#sessionFile;
+		if (this.#released || !this.#persist || !sessionFile || !(this.#storage instanceof FileSessionStorage)) return;
+		if (this.#cold === null) return;
+		const branch = this.#index.branchView();
+		const compactionAt = branch.findLastIndex(entry => entry.type === "compaction");
+		let contextStart = 0;
+		if (compactionAt >= 0) {
+			const compaction = branch[compactionAt] as CompactionEntry;
+			const keptAt = branch.findIndex(entry => entry.id === compaction.firstKeptEntryId);
+			// A kept point off the branch: leave the branch whole rather than guess the context.
+			contextStart = keptAt === -1 ? 0 : Math.min(keptAt, compactionAt);
+		}
+		const context = new Set<string>();
+		for (let index = contextStart; index < branch.length; index++) context.add(branch[index].id);
+		for (const entry of this.#entries) {
+			if (entry.type !== "message" || context.has(entry.id)) continue;
+			this.#cold ??= ColdStore.open(path.dirname(sessionFile)) ?? null;
+			if (!this.#cold) return;
+			const message = entry.message;
+			switch (message.role) {
+				case "assistant":
+					this.#cold.stow(message, "content");
+					this.#cold.stow(message, "providerPayload");
+					break;
+				case "toolResult":
+					this.#cold.stow(message, "content");
+					// Task results stay: the usage index reads their details on every rebuild.
+					if (message.toolName !== "task") this.#cold.stow(message, "details");
+					break;
+				case "user":
+					this.#cold.stow(message, "content");
+					break;
+			}
+		}
 	}
 
 	/**
@@ -5686,6 +5744,7 @@ export function extractSessionInit(entries: readonly FileEntry[]): PersistedSess
 			advisor: entry.advisor,
 			isolated: entry.isolated,
 			...(entry.compactionThreshold !== undefined ? { compactionThreshold: entry.compactionThreshold } : undefined),
+			...(entry.cacheRetention !== undefined ? { cacheRetention: entry.cacheRetention } : undefined),
 			...(entry.workPoolYieldItems !== undefined ? { workPoolYieldItems: entry.workPoolYieldItems } : undefined),
 			...(entry.parentToolCallId !== undefined ? { parentToolCallId: entry.parentToolCallId } : undefined),
 		};

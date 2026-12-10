@@ -4898,6 +4898,56 @@ func (v AdvisorYieldedEvent) MarshalJSON() ([]byte, error) {
 	return encodeObject(plain(v), `"type":"advisor_yielded"`, nil)
 }
 
+// The primary loop is parked at a turn boundary until its advisors catch up on review.
+type AdvisorCatchupStartEvent struct {
+	// Named advisors being waited on; the default advisor is not listed.
+	Advisors []string `json:"advisors"`
+}
+
+func (v *AdvisorCatchupStartEvent) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "AdvisorCatchupStartEvent", v.decodeFrom)
+}
+
+func (v *AdvisorCatchupStartEvent) decodeFrom(raw map[string]json.RawMessage) error {
+	var out AdvisorCatchupStartEvent
+	d := fieldDecoder{raw: raw, owner: "AdvisorCatchupStartEvent"}
+	d.constant("type", "advisor_catchup_start")
+	d.required("advisors", &out.Advisors)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+func (v AdvisorCatchupStartEvent) MarshalJSON() ([]byte, error) {
+	type plain AdvisorCatchupStartEvent
+	return encodeObject(plain(v), `"type":"advisor_catchup_start"`, nil)
+}
+
+// The wait announced by the matching `advisor_catchup_start` ended.
+type AdvisorCatchupEndEvent struct{}
+
+func (v *AdvisorCatchupEndEvent) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "AdvisorCatchupEndEvent", v.decodeFrom)
+}
+
+func (v *AdvisorCatchupEndEvent) decodeFrom(raw map[string]json.RawMessage) error {
+	var out AdvisorCatchupEndEvent
+	d := fieldDecoder{raw: raw, owner: "AdvisorCatchupEndEvent"}
+	d.constant("type", "advisor_catchup_end")
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+func (v AdvisorCatchupEndEvent) MarshalJSON() ([]byte, error) {
+	type plain AdvisorCatchupEndEvent
+	return encodeObject(plain(v), `"type":"advisor_catchup_end"`, nil)
+}
+
 // Rule injection: a TTSR rule matched the stream and its text was injected. Each rule carries at least `name`, `path`, and `content`.
 type TtsrTriggeredEvent struct {
 	Rules []map[string]json.RawMessage `json:"rules"`
@@ -5157,6 +5207,8 @@ func (ModelChangedEvent) isRpcAgentEvent()           {}
 func (ConfigWarningsChangedEvent) isRpcAgentEvent()  {}
 func (AdvisorCostChangedEvent) isRpcAgentEvent()     {}
 func (AdvisorYieldedEvent) isRpcAgentEvent()         {}
+func (AdvisorCatchupStartEvent) isRpcAgentEvent()    {}
+func (AdvisorCatchupEndEvent) isRpcAgentEvent()      {}
 func (TtsrTriggeredEvent) isRpcAgentEvent()          {}
 func (TodoReminderEvent) isRpcAgentEvent()           {}
 func (TodoAutoClearEvent) isRpcAgentEvent()          {}
@@ -5236,6 +5288,10 @@ func (v *RpcAgentEvent) decodeFrom(raw map[string]json.RawMessage) error {
 		value, err = decodeVariant[AdvisorCostChangedEvent](raw)
 	case "advisor_yielded":
 		value, err = decodeVariant[AdvisorYieldedEvent](raw)
+	case "advisor_catchup_start":
+		value, err = decodeVariant[AdvisorCatchupStartEvent](raw)
+	case "advisor_catchup_end":
+		value, err = decodeVariant[AdvisorCatchupEndEvent](raw)
 	case "ttsr_triggered":
 		value, err = decodeVariant[TtsrTriggeredEvent](raw)
 	case "todo_reminder":
@@ -7467,6 +7523,8 @@ func (ModelChangedEvent) isRpcNotification()            {}
 func (ConfigWarningsChangedEvent) isRpcNotification()   {}
 func (AdvisorCostChangedEvent) isRpcNotification()      {}
 func (AdvisorYieldedEvent) isRpcNotification()          {}
+func (AdvisorCatchupStartEvent) isRpcNotification()     {}
+func (AdvisorCatchupEndEvent) isRpcNotification()       {}
 func (TtsrTriggeredEvent) isRpcNotification()           {}
 func (TodoReminderEvent) isRpcNotification()            {}
 func (TodoAutoClearEvent) isRpcNotification()           {}
@@ -7583,6 +7641,10 @@ func (v *RpcNotification) UnmarshalJSON(data []byte) error {
 		value, err = decodeVariant[AdvisorCostChangedEvent](raw)
 	case "advisor_yielded":
 		value, err = decodeVariant[AdvisorYieldedEvent](raw)
+	case "advisor_catchup_start":
+		value, err = decodeVariant[AdvisorCatchupStartEvent](raw)
+	case "advisor_catchup_end":
+		value, err = decodeVariant[AdvisorCatchupEndEvent](raw)
 	case "ttsr_triggered":
 		value, err = decodeVariant[TtsrTriggeredEvent](raw)
 	case "todo_reminder":
@@ -7672,6 +7734,8 @@ func (ModelChangedEvent) isRpcServerFrame()            {}
 func (ConfigWarningsChangedEvent) isRpcServerFrame()   {}
 func (AdvisorCostChangedEvent) isRpcServerFrame()      {}
 func (AdvisorYieldedEvent) isRpcServerFrame()          {}
+func (AdvisorCatchupStartEvent) isRpcServerFrame()     {}
+func (AdvisorCatchupEndEvent) isRpcServerFrame()       {}
 func (TtsrTriggeredEvent) isRpcServerFrame()           {}
 func (TodoReminderEvent) isRpcServerFrame()            {}
 func (TodoAutoClearEvent) isRpcServerFrame()           {}
@@ -7798,6 +7862,10 @@ func (v *RpcServerFrame) UnmarshalJSON(data []byte) error {
 		value, err = decodeVariant[AdvisorCostChangedEvent](raw)
 	case "advisor_yielded":
 		value, err = decodeVariant[AdvisorYieldedEvent](raw)
+	case "advisor_catchup_start":
+		value, err = decodeVariant[AdvisorCatchupStartEvent](raw)
+	case "advisor_catchup_end":
+		value, err = decodeVariant[AdvisorCatchupEndEvent](raw)
 	case "ttsr_triggered":
 		value, err = decodeVariant[TtsrTriggeredEvent](raw)
 	case "todo_reminder":
