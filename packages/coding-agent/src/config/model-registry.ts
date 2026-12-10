@@ -5569,8 +5569,8 @@ export class ModelRegistry {
 	/**
 	 * Resolve a provider's credential or the no-auth sentinel, for availability
 	 * checks. A transient OAuth refresh failure resolves `undefined` (like
-	 * `authStorage.keys.get`); request paths use
-	 * {@link getApiKeyWithCredentialForProvider}, which surfaces it.
+	 * `authStorage.keys.get`) unless `options.surfaceRefreshFailure`; request
+	 * paths use {@link getApiKeyWithCredentialForProvider}, which surfaces it.
 	 *
 	 * `options.forceRefresh` re-mints the session-sticky OAuth token even when
 	 * the cached copy still looks valid. `options.signal` is threaded into any
@@ -5584,7 +5584,7 @@ export class ModelRegistry {
 		try {
 			return (await this.getApiKeyWithCredentialForProvider(provider, sessionId, options))?.apiKey;
 		} catch (error) {
-			if (error instanceof OAuthRefreshUnavailableError) return undefined;
+			if (error instanceof OAuthRefreshUnavailableError && !options?.surfaceRefreshFailure) return undefined;
 			throw error;
 		}
 	}

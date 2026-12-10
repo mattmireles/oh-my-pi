@@ -11286,7 +11286,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				if (setupAbort.signal.aborted) return false;
 				if (refreshFailure) {
 					const cause =
-						refreshFailure.cause instanceof Error ? refreshFailure.cause.message : refreshFailure.message;
+						(refreshFailure.cause instanceof Error && refreshFailure.cause.message) || refreshFailure.message;
 					throw new PromptPreflightError(
 						`Could not refresh the ${model.provider} login: ${cause}\n\n` +
 							"The login is still saved. Send again once the provider can be reached.",

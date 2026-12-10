@@ -28,6 +28,7 @@
 ### Fixed
 
 - A prompt sent while a saved OAuth login cannot be refreshed (network down, a provider 5xx) fails with `Could not refresh the <provider> login: <cause>` after the retry fallback chain, not `No API key found`, and a fallback it takes records that reason.
+- `get_available_models` takes `waitForDiscovery: false` to answer from the current catalog without waiting for model discovery.
 - `get_available_models` and `get_subscription_usage` run beside the RPC command queue, so their network waits no longer hold later commands (`get_available_commands`, `prompt`) for their timeouts.
 - omp no longer asks for the macOS login keychain password on its own: a fresh credential store and the user-secrets store stay unencrypted unless `auth.encrypt` is `true`. Stores already holding encrypted credentials keep encrypting.
 - `get_branch_messages` lists user-invoked `/skill:` prompts, so Edit, Rewind and Fork find a chat that started with a skill.

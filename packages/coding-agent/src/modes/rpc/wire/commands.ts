@@ -269,6 +269,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{
 		name: "get_available_models",
 		doc: "List available models.",
+		params: {
+			"waitForDiscovery?": doc(
+				"boolean",
+				"`false` answers from the current catalog instead of waiting for background model discovery, which waits on the network; default `true`.",
+			),
+		},
 		result: { models: "ModelInfo[]" },
 		unwrap: "models",
 	},

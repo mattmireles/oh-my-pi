@@ -528,7 +528,8 @@ export type AuthApiKeyOptions = {
 	/**
 	 * Reject with `OAuthRefreshUnavailableError` instead of resolving `undefined`
 	 * when a saved OAuth login could not be refreshed for a transient reason, so
-	 * the caller can tell it from no login at all. Only `KeyCascade.get` reads it.
+	 * the caller can tell it from no login at all. `KeyCascade.get` and
+	 * `ModelRegistry.getApiKeyForProvider` honor it; `getWithCredential` always surfaces it.
 	 */
 	surfaceRefreshFailure?: boolean;
 	/**

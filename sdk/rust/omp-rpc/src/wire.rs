@@ -5966,6 +5966,13 @@ pub struct SetModelParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetAvailableModelsParams {
+	/// `false` answers from the current catalog instead of waiting for background model discovery, which waits on the network; default `true`.
+	#[serde(rename = "waitForDiscovery", default, skip_serializing_if = "Option::is_none")]
+	pub wait_for_discovery: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetAvailableModelsResult {
 	pub models: Vec<ModelInfo>,
 }
@@ -7478,7 +7485,11 @@ impl Command for CycleModelCommand {
 
 /// List available models.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct GetAvailableModelsCommand {}
+pub struct GetAvailableModelsCommand {
+	/// `false` answers from the current catalog instead of waiting for background model discovery, which waits on the network; default `true`.
+	#[serde(rename = "waitForDiscovery", default, skip_serializing_if = "Option::is_none")]
+	pub wait_for_discovery: Option<bool>,
+}
 
 impl Command for GetAvailableModelsCommand {
 	const NAME: &'static str = "get_available_models";

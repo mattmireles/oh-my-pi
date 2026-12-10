@@ -1085,10 +1085,11 @@ export class RpcClient {
 	}
 
 	/**
-	 * Get list of available models.
+	 * Get list of available models. `waitForDiscovery: false` answers from the
+	 * current catalog instead of waiting for background model discovery.
 	 */
-	async getAvailableModels(): Promise<ModelInfo[]> {
-		const response = await this.#send({ type: "get_available_models" });
+	async getAvailableModels(options?: { waitForDiscovery?: boolean }): Promise<ModelInfo[]> {
+		const response = await this.#send({ type: "get_available_models", ...options });
 		return this.#getData<{ models: ModelInfo[] }>(response).models;
 	}
 

@@ -4091,9 +4091,11 @@ class WireClient:
         data = self._command("cycle_model", params)
         return None if data is None else parse_model_cycle_result(data, "cycle_model")
 
-    def get_available_models(self) -> tuple[ModelInfo, ...]:
+    def get_available_models(self, wait_for_discovery: bool | None = None) -> tuple[ModelInfo, ...]:
         """List available models."""
         params: dict[str, object] = {}
+        if wait_for_discovery is not None:
+            params["waitForDiscovery"] = wait_for_discovery
         return required(expect_object(self._command("get_available_models", params), "get_available_models"), "models", array(parse_model_info), "get_available_models")
 
     def get_model_picker(self, *, query: str | None = None, limit: int | None = None) -> ModelPickerResult:

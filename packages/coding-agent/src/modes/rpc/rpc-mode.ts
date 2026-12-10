@@ -506,7 +506,7 @@ const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
 /**
  * Dispatch a single parsed frame from the RPC input stream.
  *
- * `bash`, `predict_word`, `prompt`, `steer_subagent`, `message_subagent`, and `handoff` are dispatched in the
+ * {@link BACKGROUND_COMMANDS}, `prompt`, `steer_subagent`, `message_subagent`, and `handoff` are dispatched in the
  * background so the caller can keep reading subsequent frames while one is
  * still settling: a `bash` command can run for a long time, and a `prompt`
  * command's response is held until the message is admitted, which can span
@@ -677,7 +677,7 @@ export class RpcInputDispatcher {
 			if (dispatchRpcControlFrame(parsed, this.#deps)) return;
 			const command = parsed as RpcCommand;
 			this.#acceptInput?.(command);
-			// Bash and predict_word retain their immediate side channel. Prompts,
+			// BACKGROUND_COMMANDS (bash, predict_word, the network-bound model and usage reads) skip the queue. Prompts,
 			// steers, follow-ups, steer_subagent, message_subagent and handoff start through the serial tail,
 			// but dispatchRpcInputFrame doesn't await their responses.
 			if (BACKGROUND_COMMANDS.has(command.type)) {
@@ -3286,7 +3286,7 @@ async function serveRpcSessionFlow(
 			}
 
 			case "get_available_models": {
-				await session.modelRegistry.awaitBackgroundRefresh();
+				if (command.waitForDiscovery !== false) await session.modelRegistry.awaitBackgroundRefresh();
 				const models = session.getAvailableModels();
 				return success(id, "get_available_models", { models });
 			}

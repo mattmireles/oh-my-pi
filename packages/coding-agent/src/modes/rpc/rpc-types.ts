@@ -124,7 +124,7 @@ export type RpcCommand =
 			role?: string;
 	  }
 	| { id?: string; type: "cycle_model" }
-	| { id?: string; type: "get_available_models" }
+	| { id?: string; type: "get_available_models"; waitForDiscovery?: boolean }
 	| { id?: string; type: "get_model_picker"; query?: string; limit?: number }
 
 	// Thinking
@@ -171,7 +171,15 @@ export type RpcCommand =
 	| { id?: string; type: "set_label"; entryId: string; label?: string }
 	| { id?: string; type: "get_branch_messages" }
 	| { id?: string; type: "get_subscription_usage" }
-	| { id?: string; type: "get_file_changes"; sinceMs: number; untilMs?: number; agent?: string; path?: string; includeText?: boolean }
+	| {
+			id?: string;
+			type: "get_file_changes";
+			sinceMs: number;
+			untilMs?: number;
+			agent?: string;
+			path?: string;
+			includeText?: boolean;
+	  }
 	| { id?: string; type: "revert_file_changes"; sinceMs: number; untilMs?: number; agent?: string; dryRun?: boolean }
 	| { id?: string; type: "get_last_assistant_text" }
 	| { id?: string; type: "set_session_name"; name: string }

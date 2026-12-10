@@ -9032,10 +9032,16 @@ func (c Commands) CycleModel(ctx context.Context) (*ModelCycleResult, error) {
 	return out, err
 }
 
+// GetAvailableModelsCommand holds the parameters of "get_available_models".
+type GetAvailableModelsCommand struct {
+	// `false` answers from the current catalog instead of waiting for background model discovery, which waits on the network; default `true`.
+	WaitForDiscovery *bool `json:"waitForDiscovery,omitempty"`
+}
+
 // GetAvailableModels sends "get_available_models": List available models.
-func (c Commands) GetAvailableModels(ctx context.Context) ([]ModelInfo, error) {
+func (c Commands) GetAvailableModels(ctx context.Context, p GetAvailableModelsCommand) ([]ModelInfo, error) {
 	var out GetAvailableModelsResult
-	err := c.call(ctx, "get_available_models", nil, 0, &out)
+	err := c.call(ctx, "get_available_models", p, 0, &out)
 	return out.Models, err
 }
 

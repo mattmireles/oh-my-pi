@@ -103,6 +103,18 @@ describe("AuthStorage transient OAuth refresh failure", () => {
 		expect(auth.credentials.has("anthropic")).toBe(true);
 	});
 
+	it("surfaces the refresh failure to a probe that asks for it, so a saved login is not reported missing", async () => {
+		const auth = await open();
+		await auth.credentials.set("anthropic", [expiredOAuth()]);
+		vi.spyOn(oauthUtils, "refreshOAuthToken").mockRejectedValue(new Error("fetch failed: ECONNRESET"));
+
+		const error = await auth.keys
+			.get("anthropic", "session", { surfaceRefreshFailure: true })
+			.catch((err: unknown) => err);
+		expect(error).toBeInstanceOf(AIError.OAuthRefreshUnavailableError);
+		expect(auth.credentials.has("anthropic")).toBe(true);
+	});
+
 	it("surfaces the refresh failure for a session restricted to its account pool", async () => {
 		const auth = await open();
 		await auth.credentials.set("anthropic", [{ ...expiredOAuth(), accountId: "acc-a" }]);

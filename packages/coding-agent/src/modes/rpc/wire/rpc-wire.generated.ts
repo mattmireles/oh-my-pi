@@ -1995,6 +1995,11 @@ export interface SetModelParams {
 	role?: string;
 }
 
+export interface GetAvailableModelsParams {
+	/** `false` answers from the current catalog instead of waiting for background model discovery, which waits on the network; default `true`. */
+	waitForDiscovery?: boolean;
+}
+
 export interface GetAvailableModelsResult {
 	models: ModelInfo[];
 }
@@ -2263,7 +2268,7 @@ export interface RpcWireCommands {
 	dictation_stop: { params: undefined; result: DictationStopResult };
 	set_model: { params: SetModelParams; result: ModelInfo };
 	cycle_model: { params: undefined; result: ModelCycleResult | null };
-	get_available_models: { params: undefined; result: GetAvailableModelsResult };
+	get_available_models: { params: GetAvailableModelsParams; result: GetAvailableModelsResult };
 	get_model_picker: { params: GetModelPickerParams; result: ModelPickerResult };
 	set_thinking_level: { params: SetThinkingLevelParams; result: undefined };
 	cycle_thinking_level: { params: undefined; result: ThinkingLevelCycleResult | null };

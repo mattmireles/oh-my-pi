@@ -476,7 +476,7 @@
 			{
 				"name": "get_available_models",
 				"doc": "List available models.",
-				"params": null,
+				"params": "GetAvailableModelsParams",
 				"result": "GetAvailableModelsResult",
 				"nullable": false,
 				"unwrap": "models",
@@ -7550,6 +7550,15 @@
 				"provider",
 				"modelId"
 			]
+		},
+		"GetAvailableModelsParams": {
+			"type": "object",
+			"properties": {
+				"waitForDiscovery": {
+					"type": "boolean",
+					"description": "`false` answers from the current catalog instead of waiting for background model discovery, which waits on the network; default `true`."
+				}
+			}
 		},
 		"GetAvailableModelsResult": {
 			"type": "object",
