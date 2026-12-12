@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Start an RPC host (`--mode rpc` or `rpc-ui`) without `--model` even when no model is usable, so a signed-out client can sign in over the protocol; the reason is a stderr warning and prompts fail with "No model selected" until a model is set. An explicit `--model` that does not resolve still exits 1.
+
 ## [19.5.0] - 2026-12-11
 
 ### Breaking Changes

@@ -2849,7 +2849,15 @@ export async function runRootCommand(
 		for (const warning of modelRegistry.drainConfigWarnings()) startupWarning(warning);
 		if (modelRegistryError) notifs.push({ kind: "error", message: modelRegistryError.message });
 
-		if (!isInteractive && !session.model) {
+		// An RPC host that asked for no particular model stays up without one: its client signs in and picks
+		// one over the protocol, and a prompt before that fails its own preflight ("No model selected").
+		// Exiting here left a fresh, signed-out Mac unable to install the engine its sign-in runs on
+		// (Borg, 2026-12-11). An explicit --model that did not resolve still fails fast below. Shard
+		// sessions are opened later per `shard_open` and still require a model there.
+		if (isRpcMode(mode) && !parsedArgs.model && !session.model) {
+			if (modelRegistryError) writeStartupWarning(modelRegistryError.message);
+			writeStartupWarning(modelFallbackMessage || "No models available.");
+		} else if (!isInteractive && !session.model) {
 			if (modelRegistryError) process.stderr.write(`${chalk.red(modelRegistryError.message)}\n\n`);
 			process.stderr.write(`${chalk.red(modelFallbackMessage || "No models available.")}\n`);
 			const availableModels = modelRegistry.getAvailable();

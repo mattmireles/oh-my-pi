@@ -14,6 +14,7 @@ const NOT_A_TTY = `Error: ${TTY_ERROR}, but stdin is not a TTY.`;
 const BAD_MODE = 'Error: Invalid --mode value: "bogus"';
 const BAD_THINKING = 'Error: Invalid --thinking value: "bogus"';
 const NO_UI = "--no-ui requires --mode rpc";
+const NO_MODEL = "No default model selected";
 const NO_API_KEY = "No API key found for anthropic.";
 const MODEL_ARGS = ["--provider", "anthropic", "--model", "claude-sonnet-4-5"];
 
@@ -26,7 +27,7 @@ interface LaunchRun {
 async function launchWithoutTerminal(
 	tempDir: TempDir,
 	args: string[],
-	{ extensionDiscovery = false }: { extensionDiscovery?: boolean } = {},
+	{ extensionDiscovery = false, signedOut = false }: { extensionDiscovery?: boolean; signedOut?: boolean } = {},
 ): Promise<LaunchRun> {
 	const home = tempDir.join("home");
 	fs.mkdirSync(home, { recursive: true });
@@ -48,13 +49,16 @@ async function launchWithoutTerminal(
 		PI_TEST_RUNTIME: "1",
 	};
 	const discoveryArgs = extensionDiscovery ? [] : ["--no-extensions"];
-	const proc = Bun.spawn([process.execPath, cliEntry, "--no-session", ...discoveryArgs, ...MODEL_ARGS, ...args], {
-		cwd: tempDir.path(),
-		env,
-		stdin: "ignore",
-		stdout: "pipe",
-		stderr: "pipe",
-	});
+	const proc = Bun.spawn(
+		[process.execPath, cliEntry, "--no-session", ...discoveryArgs, ...(signedOut ? [] : MODEL_ARGS), ...args],
+		{
+			cwd: tempDir.path(),
+			env,
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
 	const [exitCode, stdout, stderr] = await Promise.all([
 		proc.exited,
 		new Response(proc.stdout).text(),
@@ -99,6 +103,8 @@ interface LaunchCase {
 	extension?: [string, ("string" | "boolean")?];
 	flagReport?: string;
 	discovery?: boolean;
+	// No model and no credentials: a fresh, signed-out machine.
+	signedOut?: boolean;
 	stdout?: "empty" | "ready" | "no export";
 }
 
@@ -156,6 +162,22 @@ const cases: LaunchCase[] = [
 		includes: [BAD_MODE],
 		excludes: [NO_UI],
 	},
+	{
+		name: "signed-out RPC host starts and waits for sign-in",
+		args: ["--mode", "rpc-ui"],
+		signedOut: true,
+		code: 0,
+		includes: [`Warning: ${NO_MODEL}`],
+		stdout: "ready",
+	},
+	{
+		name: "RPC host with an unknown --model fails fast",
+		args: ["--mode", "rpc-ui", "--model", "no-such-model"],
+		signedOut: true,
+		code: 1,
+		includes: ['Model "no-such-model" not found'],
+	},
+	{ name: "signed-out print run fails fast", args: ["-p", "say ok"], signedOut: true, code: 1, includes: [NO_MODEL] },
 	{ name: "JSON mode rejects --no-ui", args: ["--mode", "json", "--no-ui"], code: 1, includes: [NO_UI] },
 	{
 		name: "ACP rejects invalid thinking with discovery off",
@@ -196,6 +218,7 @@ for (const fixture of cases) {
 			const extension = fixture.extension ? ["-e", await writeFlagExtension(tmp, ...fixture.extension)] : [];
 			const { exitCode, stdout, stderr } = await launchWithoutTerminal(tmp, [...extension, ...fixture.args], {
 				extensionDiscovery: fixture.discovery,
+				signedOut: fixture.signedOut,
 			});
 			expect(exitCode, stderr).toBe(fixture.code);
 			for (const text of fixture.includes ?? []) expect(stderr).toContain(text);
