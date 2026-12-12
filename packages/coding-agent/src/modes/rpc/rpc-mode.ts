@@ -1961,10 +1961,15 @@ async function serveRpcSessionFlow(
 	const frameEncoder = new RpcFrameEncoder(transport?.reserveBytes ?? 0);
 	// The writer can fail before the bridge is constructed.
 	let dictationBridge: RpcDictationBridge | undefined = undefined;
-	let outputWriter: Pick<RpcOutputWriter, "write" | "close">;
+	let outputWriter: Pick<RpcOutputWriter, "write" | "writeDelta" | "close">;
 	if (transport) {
 		// The host's channel outlives this session: it reports its own failures and is closed by the host.
-		outputWriter = { write: lines => transport.output.write(lines), close: async () => {} };
+		// It applies its own backpressure, so an increment goes out as its own frame, never merged.
+		outputWriter = {
+			write: lines => transport.output.write(lines),
+			writeDelta: update => transport.output.write(update.encode(update.delta)),
+			close: async () => {},
+		};
 	} else {
 		// Bun on Windows writes a piped process.stdout with a blocking WriteFile on the
 		// JS thread and never reports backpressure, so a client that stops reading

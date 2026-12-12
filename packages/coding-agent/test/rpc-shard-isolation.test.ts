@@ -151,6 +151,17 @@ describe("rpc-shard: two sessions in one engine", () => {
 		expect(readyA?.capabilities).toEqual({ durableMessageIds: true, pendingInteractions: true });
 	});
 
+	test("a session's streamed text reaches the host as text deltas", async () => {
+		const reply = "streamed through the shard in several chunks";
+		const frames = await client.prompt("a", `SAY ${reply}`);
+		const deltas = frames
+			.filter(frame => frame.type === "message_update")
+			.map(frame => frame.assistantMessageEvent as { type?: string; delta?: string } | undefined)
+			.filter(event => event?.type === "text_delta");
+		expect(deltas.length).toBeGreaterThan(1);
+		expect(deltas.map(event => event?.delta).join("")).toBe(reply);
+	});
+
 	test("get_state reports each session's own model, cwd, transcript and settings", async () => {
 		const [stateA, stateB] = await Promise.all([state(client, "a"), state(client, "b")]);
 		expect(stateA.model.id).toBe("mock-1");
