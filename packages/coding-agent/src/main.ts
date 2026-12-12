@@ -862,15 +862,15 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 				},
 				() => Math.trunc(Number(cfgTaskAgentIdleTtlMs.get(nextSettings)) || 0),
 			);
+			const noModelMessage =
+				created.modelFallbackMessage ??
+				args.modelRegistry.getError()?.message ??
+				"No models available. Sign in to a provider or configure a model.";
 			try {
 				const requestedTools = reparsedArgs?.tools ?? args.parsedArgs.tools;
 				if (requestedTools) validateToolNames(requestedTools, session.getAllToolNames());
-				if (!session.model) {
-					throw new Error(
-						created.modelFallbackMessage ??
-							args.modelRegistry.getError()?.message ??
-							"No models available. Sign in to a provider or configure a model.",
-					);
+				if (!session.model && (spec.model || args.parsedArgs.model)) {
+					throw new Error(noModelMessage);
 				}
 				session.validateRetryFallbackChains();
 				session.setScopedModelsRefresher(async () => {
@@ -893,7 +893,7 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 				setToolUIContext: created.setToolUIContext,
 				subagentEventBus,
 				mcpManager: created.mcpManager,
-				modelFallbackMessage: created.modelFallbackMessage,
+				modelFallbackMessage: created.modelFallbackMessage ?? (!session.model ? noModelMessage : undefined),
 			};
 		}).catch(error => {
 			sessionBase.stopWatching();
@@ -2913,7 +2913,7 @@ export async function runRootCommand(
 		// one over the protocol, and a prompt before that fails its own preflight ("No model selected").
 		// Exiting here left a fresh, signed-out Mac unable to install the engine its sign-in runs on
 		// (Borg, 2026-12-11). An explicit --model that did not resolve still fails fast below. Shard
-		// sessions are opened later per `shard_open` and still require a model there.
+		// sessions opened via `shard_open` follow the same rule.
 		if (isRpcMode(mode) && !parsedArgs.model && !session.model) {
 			if (modelRegistryError) writeStartupWarning(modelRegistryError.message);
 			writeStartupWarning(modelFallbackMessage || "No models available.");

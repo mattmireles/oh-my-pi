@@ -966,3 +966,47 @@ describe("rpc-shard: debug sessions are per session", () => {
 		}
 	}, 180_000);
 });
+
+describe("rpc-shard: signed-out session open without a model", () => {
+	test("opens a shard session without a model, rejects prompts cleanly, and still rejects explicit unknown models", async () => {
+		const model = startMockModel();
+		const home = createShardHome(model.url);
+		fs.rmSync(path.join(home.agentDir, "models.yml"), { force: true });
+		fs.writeFileSync(home.overlayPath, "models:\n  offline: true\nmcp:\n  ambientDiscovery: false\n");
+		const client = new ShardClient(home, { extraArgs: ["--oauth-only"] });
+		try {
+			await client.ready();
+			const folder = mkdir(home.root, "signed-out");
+			const opened = await client.open("s0", { cwd: folder });
+			expect(opened.success, JSON.stringify(opened)).toBe(true);
+			const s0 = await state(client, "s0");
+			expect(s0.model).toBeUndefined();
+			expect(s0.ambientKeysBlocked).toBe(true);
+
+			const prompted = await client.command("s0", { type: "prompt", message: "hello" });
+			expect(prompted.success).toBe(true);
+			const failure = await client.waitFor(
+				frame =>
+					frame.session === "s0" &&
+					((frame.type === "response" && frame.command === "prompt" && frame.success === false) ||
+						(frame.type === "error" && typeof frame.error === "string") ||
+						(frame.type === "notice" && frame.level === "error")),
+				10_000,
+			);
+			expect(JSON.stringify(failure)).toContain("No model selected");
+
+			const badModel = await client.request({
+				type: "shard_open",
+				session: "s1",
+				cwd: folder,
+				model: { provider: "nonexistent", modelId: "does-not-exist" },
+			});
+			expect(badModel.success).toBe(false);
+			expect(badModel.code).toBe("open_failed");
+		} finally {
+			await client.stop();
+			model.stop();
+			home.cleanup();
+		}
+	});
+});

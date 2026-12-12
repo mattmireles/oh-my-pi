@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Allow `shard_open` without an explicit `model` when signed out (`--mode rpc-shard`), matching `rpc`/`rpc-ui`: returns `modelFallbackMessage`, rejects prompts with "No model selected" until a model is set, and still fails fast on an explicit unknown model.
 - Stream text, thinking and tool-call deltas from `--mode rpc-shard` sessions: every `message_update` delta was dropped there.
 - Start an RPC host (`--mode rpc` or `rpc-ui`) without `--model` even when no model is usable, so a signed-out client can sign in over the protocol; the reason is a stderr warning and prompts fail with "No model selected" until a model is set. An explicit `--model` that does not resolve still exits 1.
 ### Added
