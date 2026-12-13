@@ -111,6 +111,7 @@ import { SKILL_PROMPT_MESSAGE_TYPE, usageContextTokens } from "../session/messag
 import type { CompletionJournal } from "../session/model-usage-journal";
 import { canArmPrewalkHandoff } from "../session/prewalk";
 import { hasConversationalHistory, SessionManager } from "../session/session-manager";
+import { EMPTY_SKILL_VISIBILITY, type SkillVisibilitySnapshot } from "../session/session-tools";
 import { remapMovePath } from "../session/move-control";
 import type { SessionStorage } from "../session/session-storage";
 import { truncateTail } from "../tools/streaming-output";
@@ -156,13 +157,7 @@ import { formatTaskResultSummary } from "./result-summary";
 import { subprocessToolRegistry } from "./subprocess-tool-registry";
 import { recordStepsSent, type StepProgress, type StepReportRoute, sendStepReport } from "./steps";
 import type { WorkPoolYieldItem } from "./workpool-yield";
-import {
-	endsRunOnYield,
-	MAX_YIELD_TOOL_ERRORS,
-	remindUntilYield,
-	supersedesYield,
-	toolResultText,
-} from "./yield-driver";
+import { MAX_YIELD_TOOL_ERRORS, remindUntilYield, supersedesYield, toolResultText } from "./yield-driver";
 import {
 	type AgentDefinition,
 	MAX_OUTPUT_BYTES,
@@ -190,7 +185,7 @@ import {
 	type PerCallModelGrants,
 	resolveOfflineSubagentAllowedProvider,
 } from "./model-approval";
-import { assembleYieldResult } from "./yield-sections";
+import { assembleYieldResult, endsRunOnYield, yieldItem } from "./yield-sections";
 import {
 	cfgTaskPrewalk,
 	cfgTaskAgentMcp,
@@ -2516,33 +2511,20 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 						}
 					}
 
-					// Check if the handler wants to terminate the session. A forced
-					// final yield terminates too: it was accepted as terminal above,
-					// and leaving the turn running would let the pinned model answer
-					// with another incremental section instead of finishing.
-					const wantsTerminate =
-						handler.shouldTerminate?.({
-							toolName: event.toolName,
-							toolCallId: event.toolCallId,
-							args: eventArgs,
-							result: event.result,
-							isError: event.isError,
-						}) === true;
-					const forcedFinalYield =
-						event.toolName === "yield" && yieldCalled && activeSession !== null && activeSession.forcedFinalYield;
-					endsRun = wantsTerminate || forcedFinalYield;
+					// A forced final yield ends the run too: leaving the turn running would let the
+					// pinned model answer with another incremental section instead of finishing.
+					const forcedFinalYield = activeSession !== null && activeSession.forcedFinalYield;
+					const acceptedYield = event.toolName === "yield" && !event.isError;
+					// Details with no item (an extension rewrote them) end the run without recording a yield.
+					const item = acceptedYield ? yieldItem(event.result?.details) : undefined;
+					endsRun = acceptedYield && endsRunOnYield(item, forcedFinalYield);
 					if (
 						endsRun &&
-						event.toolName === "yield" &&
-						!forcedFinalYield &&
+						!(yieldCalled && forcedFinalYield) &&
 						// An aborting run injects nothing more: keep the yield it already delivered.
 						!abortSignal.aborted &&
 						// A completed work pool has no item left to submit after a steer.
-						!(
-							isRecord(event.result) &&
-							isRecord(event.result.details) &&
-							event.result.details.complete === true
-						) &&
+						!(item?.complete === true) &&
 						activeSession?.hasQueuedSteering() === true
 					) {
 						// A steer queued behind this yield is input the model has not seen. Ending the run would
@@ -5182,6 +5164,7 @@ interface WarmReviveCapture {
 	 * fresh manager the reviver opens from disk.
 	 */
 	pendingCacheCandidate: string | undefined;
+	skillVisibility?: SkillVisibilitySnapshot;
 }
 
 /** Keeps `capture.pendingCacheCandidate` current with `session`'s manager stash until it is disposed. */
@@ -5193,6 +5176,12 @@ function trackSubagentPendingCandidate(session: AgentSession, capture: WarmReviv
 		// (a deliberate drop of persisted affinity) cannot resurrect it.
 		capture.pendingCacheCandidate =
 			manager.getHeader()?.taskPromptCacheKey === undefined ? manager.getTaskSiblingCandidate() : undefined;
+	});
+}
+
+function trackSubagentSkillVisibility(session: AgentSession, capture: WarmReviveCapture): void {
+	session.addDisposer(() => {
+		capture.skillVisibility = session.snapshotSkillVisibility();
 	});
 }
 
@@ -5351,6 +5340,7 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
 				);
 				({ session: revived } = await createAgentSession({
 					...options,
+					initialSkillVisibility: capture.skillVisibility ?? EMPTY_SKILL_VISIBILITY,
 					...(sessionLocalModel
 						? {
 								model: undefined,
@@ -5379,6 +5369,7 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
 			trackSubagentSettings(revived, capture);
 			trackSubagentPendingCandidate(revived, capture);
 			trackSubagentIrcRoster(revived, capture.spec.prompt);
+			trackSubagentSkillVisibility(revived, capture);
 			const withoutParentOwnedTools = (toolNames: string[]): string[] =>
 				capture.keepTodo ? toolNames : toolNames.filter(name => name !== "todo");
 			// Strip what the spawn stripped, before extensions start: the rebuilt session enables its defaults again.
@@ -6304,6 +6295,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				trackSubagentSettings(session, reviveCapture);
 				trackSubagentPendingCandidate(session, reviveCapture);
 				trackSubagentIrcRoster(session, sessionSpec.prompt);
+				trackSubagentSkillVisibility(session, reviveCapture);
 				reviveSession = createWarmSubagentReviver(reviveCapture);
 			}
 
