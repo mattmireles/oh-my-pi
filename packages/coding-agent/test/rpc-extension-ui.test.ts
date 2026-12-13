@@ -262,7 +262,7 @@ describe("RPC extension UI over a live process", () => {
 
 	it("recovers the original startup interaction and forgets it once answered", async () => {
 		await using temp = await TempDir.create("@rpc-reconnect-dialog-");
-		const child = await spawnStartupDialogRuntime(temp);
+		const child = await startupDialogRuntime(temp);
 		const stderr = new Response(child.stderr).text();
 		let original: unknown;
 		let answered = false;
@@ -298,7 +298,7 @@ describe("RPC extension UI over a live process", () => {
 
 	it("recovers a form blocking a serialized new-session command after startup", async () => {
 		await using temp = await TempDir.create("@rpc-switch-reconnect-");
-		const child = await spawnStartupDialogRuntime(temp, "session_before_switch");
+		const child = await startupDialogRuntime(temp, "session_before_switch");
 		const stderr = new Response(child.stderr).text();
 		const send = async (frame: object) => {
 			child.stdin.write(JSON.stringify(frame) + "\n");

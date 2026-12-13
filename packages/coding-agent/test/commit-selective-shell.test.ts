@@ -170,7 +170,10 @@ describe.skipIf(process.platform === "win32")("selective commit of shell changes
 				"zz.end",
 			);
 
-			const records = (await journal.read()).filter(entry => entry.path === file);
+			const records = (await journal.read()).filter(
+				(entry): entry is Extract<typeof entry, { type: "change" }> =>
+					entry.type === "change" && entry.path === file,
+			);
 			expect(await journal.snapshots(records)).toEqual([
 				{ agent: "Main", before: "user\nmiddle\nlast\n", after: "user\nlocal\ndaemon\n" },
 			]);
@@ -378,7 +381,9 @@ describe.skipIf(process.platform === "win32")("selective commit of shell changes
 			journal,
 			"zz.end",
 		);
-		const records = await journal.read();
+		const records = (await journal.read()).filter(
+			(entry): entry is Extract<typeof entry, { type: "change" }> => entry.type === "change",
+		);
 		expect(records.map(record => record.path).sort()).toEqual(
 			[path.join(main, "zz.end"), path.join(sibling, "result.csv")].sort(),
 		);

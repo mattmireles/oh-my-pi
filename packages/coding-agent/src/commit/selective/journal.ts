@@ -415,7 +415,7 @@ export class ChangeJournal {
 		});
 	}
 
-	async #append(record: ChangeRecord): Promise<void> {
+	async #append(record: JournalRecord): Promise<void> {
 		await this.#ensureDir();
 		await fs.appendFile(path.join(this.dir, CHANGE_JOURNAL_FILE), `${JSON.stringify(record)}\n`);
 	}

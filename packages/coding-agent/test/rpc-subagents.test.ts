@@ -350,6 +350,8 @@ describe("subagent session linkage", () => {
 				recentOutput: [],
 				toolCount: 0,
 				tokens: 0,
+				requests: 0,
+				cost: 0,
 				durationMs: 100,
 			},
 		} satisfies SubagentProgressPayload);

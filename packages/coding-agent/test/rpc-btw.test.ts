@@ -98,7 +98,7 @@ describe("RPC /btw", () => {
 		await check();
 		const file = (await rpc.getState()).sessionFile!;
 		await rpc.newSession();
-		await rpc.switchSession(file);
+		await rpc.switchSession({ sessionPath: file });
 		await check();
 	}, 30_000);
 
@@ -116,7 +116,7 @@ describe("RPC /btw", () => {
 		const users = store.getBranch().filter(entry => entry.type === "message" && entry.message.role === "user");
 		store.appendCompaction("synthetic summary", undefined, users[1].id, 200);
 		await store.close();
-		await rpc.switchSession(file);
+		await rpc.switchSession({ sessionPath: file });
 		expect((await rpc.getMessagesPage()).messages).not.toContainEqual(fullBefore[0]);
 		const first = await rpc.getMessagesPage({ transcript: true, limit: 1 });
 		expect(first.messages).toEqual([fullBefore[0]]);

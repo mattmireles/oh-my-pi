@@ -114,7 +114,7 @@ describe("AgentSession branching", () => {
 
 describe("AgentSession branch targets", () => {
 	it("lists typed and user-invoked skill prompts with their durable identities", async () => {
-		const { session, sessionManager } = await harness.create({ inMemory: true });
+		const { session, sessionManager } = harness.create();
 		const typed = sessionManager.appendMessage(userMessage("fix it"));
 		sessionManager.appendMessage(assistantMessage("Fixed."));
 		const skill = sessionManager.appendCustomMessageEntry(

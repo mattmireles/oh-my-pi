@@ -13,7 +13,6 @@ import {
 	loadAllMCPConfigs,
 	MCPManager,
 	OAuthIssuerMismatchError,
-	reloadSessionMCPServers,
 	resolveMCPTransformContext,
 } from "../../mcp";
 import {
@@ -31,6 +30,7 @@ import {
 	type OAuthFlowResult,
 } from "../../mcp/oauth-reauth";
 import { connectToServer, disconnectServer, listTools } from "../../mcp/client";
+import { reconnectMCPServers } from "../../mcp/reload";
 import type { McpUpstreamStatus } from "../../mcp/host/contract";
 import {
 	addMCPServer,

@@ -153,6 +153,7 @@ export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefini
 				return { text: `${message}\n${draft.summary()}`, details: undefined };
 			}
 			case "commit": {
+				const shellEnv = sessionShellEnv({ id: owningSessionId(session), file: session.getSessionFile() });
 				const outcome = await commitSelection(
 					draft,
 					{
@@ -165,7 +166,9 @@ export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefini
 					},
 					{
 						hookSession: {
-							...sessionShellEnv({ id: owningSessionId(session), file: session.getSessionFile() }),
+							...shellEnv,
+							PI_SESSION_ID: shellEnv.PI_SESSION_ID ?? "",
+							PI_SESSION_FILE: shellEnv.PI_SESSION_FILE ?? "",
 							PI_TOOL_CALL_ID: toolCallId,
 						},
 						signal,
