@@ -1342,6 +1342,20 @@ export interface OAuthApi {
  */
 export type SessionRestrictionLease = symbol;
 
+/** Options of one {@link SessionsApi.restrict} call. */
+export interface SessionRestrictionOptions {
+	/** Serve only listed accounts the strict selection pass admits; no blocked/exhausted/in-reserve last resort. */
+	strict?: boolean;
+}
+
+/** One stored OAuth login of a provider: its restriction identity key and, when provable, its pool key. */
+export interface UsageCredentialPool {
+	/** Identity key {@link SessionsApi.restrict} accepts; null when the login has none. */
+	identityKey: string | null;
+	/** Opaque pool key of the login's subscription ({@link UsageApi.pools}); absent when unprovable. */
+	pool?: string;
+}
+
 /** Session credential affinity operations. */
 export interface SessionsApi {
 	/**
@@ -1385,8 +1399,16 @@ export interface SessionsApi {
 	 * copy restrictions. Restrictions are never evicted, because that would
 	 * widen a live session; the owner passes the returned lease to
 	 * {@link unrestrict} when the session ends.
+	 *
+	 * `options.strict` also drops the last-resort passes: a blocked, exhausted or
+	 * in-reserve listed account is never tried, so key resolution fails instead.
 	 */
-	restrict(provider: string, sessionId: string, identityKeys: readonly string[]): SessionRestrictionLease;
+	restrict(
+		provider: string,
+		sessionId: string,
+		identityKeys: readonly string[],
+		options?: SessionRestrictionOptions,
+	): SessionRestrictionLease;
 	/**
 	 * Lift the restriction that `lease` installed. Once a later {@link restrict}
 	 * call has replaced it for the same provider and session, this does nothing,
@@ -1451,6 +1473,12 @@ export interface UsageApi {
 	 * quota is unknown, never a pool of its own.
 	 */
 	pools(reports: readonly UsageReport[], options?: UsagePoolsOptions): Array<UsagePoolBinding | undefined>;
+	/**
+	 * Every stored OAuth login of `provider` with the pool key its usage reports bind to (the same
+	 * stable identity and installation secret as {@link pools}) and the identity key that restricts a
+	 * session to it, so a host can bind a request to exactly the subscription it scheduled.
+	 */
+	credentialPools(provider: string): UsageCredentialPool[];
 	/**
 	 * Forward one completed request's usage to the store's observer hook.
 	 * Broker-backed stores batch these into per-install reports so the broker

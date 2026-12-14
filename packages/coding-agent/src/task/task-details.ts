@@ -98,6 +98,8 @@ export interface TaskItem {
 	tools?: string[];
 	/** Run this spawn in an isolated worktree (batch form; flat form carries it top-level). */
 	isolated?: boolean;
+	/** One-based rows of the bound plan phase this item implements (managed root sessions only). */
+	rows?: number[];
 }
 
 /**
@@ -133,6 +135,8 @@ export interface TaskParams {
 	context?: string;
 	/** Run in an isolated worktree (flat form; per-item in batch form). */
 	isolated?: boolean;
+	/** See {@link TaskItem.rows} (flat form). */
+	rows?: number[];
 }
 
 /**

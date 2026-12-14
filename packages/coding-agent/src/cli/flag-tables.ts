@@ -11,6 +11,7 @@ import { isServiceTierOpenAISettingValue, SERVICE_TIER_OPENAI_VALUES } from "../
 import { parseMaxFps } from "../config/frame-rate";
 import { parseMotionMode } from "../config/motion-presets";
 import { parseSpinnerInterval } from "../config/spinner-interval";
+import { parseSubagentPolicyArgv } from "../task/managed/policy-argv";
 import type { StructuredSubagentSchemaMode } from "../task/task-details";
 import type { ApprovalMode } from "../tools/approval";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
@@ -246,6 +247,8 @@ export const STRING_SETTERS: Record<string, StringSetter> = {
 	"--only-mcp": assign("onlyMcp", value => commaList(value).filter(Boolean)),
 	"--approval-mode": oneOf("approvalMode", APPROVAL_MODES),
 	"--output-schema-mode": oneOf("outputSchemaMode", OUTPUT_SCHEMA_MODES),
+	/** Trusted host routing policy: a JSON argv array (absolute executable first); see `task/managed`. */
+	"--subagent-policy": assign("subagentPolicy", withFlagError(parseSubagentPolicyArgv)),
 };
 
 const setResume: OptionalFlagConfig["set"] = (result, value) => {

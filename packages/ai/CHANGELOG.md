@@ -7,6 +7,7 @@
 - `usage.pools(reports, { modelIds })` gives each usage report an opaque, installation-local subscription key, the limits that gate it with the models each gates (per the provider's credential strategy), the account's selection reserve and its recorded history, for hosts that schedule work across subscriptions; a report no stored login with a stable identity verifiably speaks for gets none
 - Usage limits carried into a merged report keep the time they were measured (`measuredAt`), and rolling windows mark their next regeneration step as incremental (`incremental`)
 - Usage limits mark a cap the provider states is unlimited (`uncapped`, GitHub Copilot)
+- `sessions.restrict(provider, sessionId, keys, { strict: true })` serves only listed accounts that pass the strict selection pass (no blocked, exhausted or in-reserve last resort), and `usage.credentialPools(provider)` maps each stored login to its pool key and restriction identity key
 
 ### Fixed
 

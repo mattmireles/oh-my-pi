@@ -10,6 +10,7 @@ import { resolveOutputMaxColumns } from "../../tools/output-meta";
 import { resolveToCwd } from "../../tools/path-utils";
 import { owningSessionId } from "../../tools/session-id";
 import { cfgCommitEnabled } from "../../tools/settings";
+import { managedRootFor } from "../../task/managed/roots";
 import { commitSelection } from "./apply";
 import { createDraft, type Draft, type ScopeSpec } from "./draft";
 import { ChangeJournal } from "./journal";
@@ -153,6 +154,13 @@ export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefini
 				return { text: `${message}\n${draft.summary()}`, details: undefined };
 			}
 			case "commit": {
+				// An armed managed root commits a plan phase only once that phase is bound.
+				const managedRoot = managedRootFor(session);
+				if (managedRoot?.armed && !managedRoot.bindings.has(session.cwd)) {
+					throw new ToolError(
+						"Plan execution is armed but no phase is bound in this worktree. Call begin_plan_phase(path, phase) before committing phase work.",
+					);
+				}
 				const shellEnv = sessionShellEnv({ id: owningSessionId(session), file: session.getSessionFile() });
 				const outcome = await commitSelection(
 					draft,

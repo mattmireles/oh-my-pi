@@ -59,12 +59,15 @@ import { repairTaskParams } from "./repair-args";
 import {
 	invalidModelSelectorReason,
 	normalizeModelSelector,
+	prepareManagedSubagents,
 	renderSubagentUserPrompt,
 	resolveEffectiveSubagentPolicy,
 	runStructuredSubagent,
 	StructuredSubagentError,
 	type StructuredSubagentRequest,
 } from "./structured-subagent";
+import { type PreparedManagedSpawn, settleHolds } from "./managed/dispatch";
+import { managedRootFor } from "./managed/roots";
 import { type SpawnPermit, SpawnRun } from "./spawn-run";
 import { type TaskLauncher, TaskLaunchSession } from "./speculative-launch";
 import type { TextTap } from "../job-widgets/text-tap";
@@ -422,6 +425,7 @@ function resolveSpawnItems(params: TaskParams): TaskItem[] {
 	if ("effort" in params) item.effort = params.effort;
 	if ("isolated" in params) item.isolated = params.isolated;
 	if ("model" in params) item.model = params.model;
+	if (params.rows !== undefined) item.rows = params.rows;
 	return [item];
 }
 
@@ -446,6 +450,7 @@ function spawnParamsFor(params: TaskParams, item: TaskItem, defaultAgent: string
 	if ("tools" in item) spawn.tools = item.tools;
 	if ("effort" in item) spawn.effort = item.effort;
 	if ("model" in item) spawn.model = item.model;
+	if (item.rows !== undefined) spawn.rows = item.rows;
 	if (item.isolated !== undefined) {
 		spawn.isolated = item.isolated;
 	} else if ("isolated" in params) {
@@ -845,6 +850,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	};
 	/** Streamed calls' speculative launches, keyed by tool-call id until dispatch adopts or discards them. */
 	readonly #launchSessions = new Map<string, TaskLaunchSession>();
+	/** Managed items the batch barrier released, keyed `<toolCallId>:<index>` until their run takes them. */
+	readonly #managedSpawns = new Map<string, PreparedManagedSpawn>();
 	/**
 	 * Report sinks of async calls, keyed by the agent each spawned: a later turn
 	 * of that agent (a message after its run ended) reports its job on the call
@@ -876,6 +883,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		stream: {
 			open: async context => {
 				if (!cfgTaskSpeculativeLaunch.get(this.session.settings) || !this.#isBatchEnabled()) return undefined;
+				// A managed batch starts nothing before its one dispatch decided every item.
+				if (managedRootFor(this.session)) return undefined;
 				const id = context.parentToolCallId;
 				const session = new TaskLaunchSession({
 					authorizer: context.coordinator,
@@ -902,6 +911,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			structured: this.#isStructured(),
 			steps: cfgTaskSteps.get(this.session.settings),
 			perCallModel: perCallModelEnabled(this.session.settings, "task"),
+			rows: (this.session.taskDepth ?? 0) === 0 && managedRootFor(this.session) !== undefined,
 			defaultAgent: this.#defaultAgent(),
 		});
 	}
@@ -1120,7 +1130,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	 * task wire contract.
 	 */
 	#resolveSpawnPreflight(params: TaskParams) {
-		return resolveEffectiveSubagentPolicy({
+		return resolveEffectiveSubagentPolicy(this.#preflightRequest(params));
+	}
+
+	#preflightRequest(params: TaskParams): StructuredSubagentRequest {
+		return {
 			session: this.session,
 			invocationKind: "task",
 			assignment: spawnAssignment(params),
@@ -1130,7 +1144,21 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			...this.#resultParams(params),
 			...this.#effortParams(params),
 			...this.#sessionRunParams(params),
-		});
+		};
+	}
+
+	/** Take the barrier-released managed item of a spawn; each is consumed by exactly one run. */
+	#takeManagedSpawn(toolCallId: string, index: number): PreparedManagedSpawn | undefined {
+		const key = `${toolCallId}:${index}`;
+		const prepared = this.#managedSpawns.get(key);
+		this.#managedSpawns.delete(key);
+		return prepared;
+	}
+
+	/** A released managed item that will never run: settle its holds as refused before any spend. */
+	#discardManagedSpawn(toolCallId: string, index: number): void {
+		const prepared = this.#takeManagedSpawn(toolCallId, index);
+		if (prepared) void settleHolds(prepared.root, prepared.authorization, "refused-pre-spend");
 	}
 
 	/** Start or reuse discovery of the agents a TaskTool will offer for this session scope. */
@@ -1235,6 +1263,29 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			);
 		}
 		const policies = preflights.map(preflight => preflight.policy!);
+		// Managed: one dispatch decides every item, and every hook ran, before any item starts.
+		const managedRoot = managedRootFor(this.session);
+		if (managedRoot) {
+			try {
+				const prepared = await prepareManagedSubagents({
+					root: managedRoot,
+					session: this.session,
+					call: toolCallId,
+					specs: normalizedSpawnParams.map((spawn, index) => ({
+						item: String(index),
+						request: { ...this.#preflightRequest(spawn), parentToolCallId: toolCallId, index },
+						policy: policies[index],
+						...(spawn.rows !== undefined ? { rows: spawn.rows } : {}),
+					})),
+					signal,
+				});
+				for (const [index, spawn] of prepared.entries()) this.#managedSpawns.set(`${toolCallId}:${index}`, spawn);
+			} catch (error) {
+				return createTaskModeError(
+					`Task execution failed: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		}
 		const itemBlocking = policies.map(policy => policy.effectiveAgent.blocking === true);
 
 		// Execution mode is per item: an item whose agent type declares
@@ -1409,6 +1460,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				const message = error instanceof Error ? error.message : String(error);
 				// An adopted run already executes; without its job nothing would own it.
 				spawn.run?.discard(`background job registration failed: ${message}`);
+				this.#discardManagedSpawn(toolCallId, spawn.index);
 				failedSchedules.push(`${spawn.agentId}: ${message}`);
 				spawn.progress.status = "failed";
 			}
@@ -1720,6 +1772,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				);
 				if (!permitHeld || runSignal.aborted) {
 					progress.status = "aborted";
+					this.#discardManagedSpawn(toolCallId, progress.index);
 					// Publish the aborted card before throwing: nothing else settles a run that never started.
 					await reportProgress(
 						`Aborted background task ${agentId} before execution`,
@@ -1953,7 +2006,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		);
 		// A worker never invoked (call aborted first) never attached its adopted run.
 		spawns.forEach((spawn, position) => {
-			if (!results[position]) spawn.run?.discard("task call aborted before the spawn started");
+			if (results[position]) return;
+			spawn.run?.discard("task call aborted before the spawn started");
+			this.#discardManagedSpawn(toolCallId, spawn.index);
 		});
 		return results.map((settled, position) => {
 			if (!settled) return undefined;
@@ -2001,6 +2056,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				...spawnModelFields(params),
 				...this.#resultParams(params),
 				...this.#effortParams(params),
+				managed: this.#takeManagedSpawn(toolCallId, spawnIndex),
 				solutionSpace: params.solutionSpace,
 				...(params.tools?.length
 					? {

@@ -751,7 +751,7 @@
 			{
 				"name": "get_subscription_usage",
 				"doc": "Usage of each signed-in subscription: every quantitative window with the fraction used.",
-				"params": null,
+				"params": "GetSubscriptionUsageParams",
 				"result": "GetSubscriptionUsageResult",
 				"nullable": false,
 				"unwrap": "providers",
@@ -3008,6 +3008,10 @@
 					],
 					"description": "Current goal mode; null when the session has no goal.",
 					"default": null
+				},
+				"managedRouting": {
+					"type": "integer",
+					"description": "Managed subagent routing protocol version; present only when launched with `--subagent-policy`."
 				}
 			},
 			"required": [
@@ -5398,6 +5402,10 @@
 				"supportsBashExcludeFromContext": {
 					"type": "boolean",
 					"description": "`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."
+				},
+				"managedRouting": {
+					"type": "integer",
+					"description": "Managed subagent routing protocol version; present only when launched with `--subagent-policy`."
 				}
 			},
 			"required": [
@@ -7998,6 +8006,15 @@
 			"required": [
 				"messages"
 			]
+		},
+		"GetSubscriptionUsageParams": {
+			"type": "object",
+			"properties": {
+				"includePools": {
+					"type": "boolean",
+					"description": "Also return `sampledAt` and per-subscription `pools` (scheduler input)."
+				}
+			}
 		},
 		"GetSubscriptionUsageResult": {
 			"type": "object",

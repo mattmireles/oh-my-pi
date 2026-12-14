@@ -124,6 +124,8 @@ import {
 } from "./rpc-prompt-results";
 import { rpcSessionMessage } from "../../session/message-identity";
 import { RpcSessionEventForwarder } from "./rpc-session-events";
+import { armManagedRootForSkill, managedRootById } from "../../task/managed/roots";
+import { MANAGED_ROUTING_VERSION } from "../../task/managed/types";
 import { RpcSessionSettleWatcher, watchedScheduledTurnProbe } from "./rpc-session-settle";
 import {
 	RpcSubagentRegistry,
@@ -383,6 +385,8 @@ export async function dispatchRpcSkillPrompt(input: {
 	extensionUserMessageTracker: RpcExtensionUserMessageTracker;
 	images?: ImageContent[];
 	isCurrent?: () => boolean | Promise<boolean>;
+	/** Called once the invocation is admitted (run or queued); a cancelled submission never reaches it. */
+	onSkillAdmitted?: (skill: Skill) => void;
 }): Promise<RpcSkillCommandResult | "cancelled" | null> {
 	const invocation = resolveRpcSkillInvocation(input.session, input.message);
 	if (!invocation) return null;
@@ -404,7 +408,10 @@ export async function dispatchRpcSkillPrompt(input: {
 				invocation,
 				input.streamingBehavior ?? "steer",
 				built,
-				onPromptAdmitted,
+				() => {
+					input.onSkillAdmitted?.(invocation.skill);
+					onPromptAdmitted();
+				},
 				input.images,
 				queued => input.results.queued(input.ticket, queued),
 			),
@@ -1996,6 +2003,7 @@ async function serveRpcSessionFlow(
 			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
 			supportsBashExcludeFromContext: true,
 			capabilities: { durableMessageIds: true, pendingInteractions: true },
+			...(managedRootById(session.sessionId) ? { managedRouting: MANAGED_ROUTING_VERSION } : {}),
 		}),
 	);
 	const encodeFrames = (frame: object) => frameEncoder.encodeFrames(frame);
@@ -2558,6 +2566,7 @@ async function serveRpcSessionFlow(
 					extensionUserMessageTracker,
 					images,
 					isCurrent,
+					onSkillAdmitted: skill => armManagedRootForSkill(managedRootById(session.sessionId), skill.name),
 				});
 				if (skillResult === "cancelled") return "cancelled";
 				if (skillResult) return "admitted";
@@ -3022,6 +3031,7 @@ async function serveRpcSessionFlow(
 					})),
 					contextUsage: session.getContextUsage(),
 					goal: session.getGoalModeState() ?? null,
+					...(managedRootById(session.sessionId) ? { managedRouting: MANAGED_ROUTING_VERSION } : {}),
 				};
 				return success(id, "get_state", state);
 			}
@@ -3443,6 +3453,10 @@ async function serveRpcSessionFlow(
 			// Usage left on each subscription, for a host's model picker and scheduler (rpc-usage.ts).
 			case "get_subscription_usage": {
 				const reports = (await session.fetchUsageReports()) ?? [];
+				// Stock answers stay `{ providers }`; a scheduler asks for pools explicitly.
+				if (command.includePools !== true) {
+					return success(id, "get_subscription_usage", { providers: subscriptionUsage(reports) });
+				}
 				const sampledAt = Date.now();
 				const bindings = session.modelRegistry.authStorage.usage.pools(reports, {
 					historySinceMs: sampledAt - POOL_HISTORY_LOOKBACK_MS,

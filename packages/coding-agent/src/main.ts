@@ -1993,6 +1993,7 @@ export async function buildSessionOptions(
 		options.outputSchemaMode = parsed.outputSchemaMode ?? "strict";
 		options.requireYieldTool = true;
 	}
+	if (parsed.subagentPolicy) options.subagentPolicy = parsed.subagentPolicy;
 	if (parsed.noLsp) options.enableLsp = false;
 	if (parsed.noSkills) {
 		options.skills = [];

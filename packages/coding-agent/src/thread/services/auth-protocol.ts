@@ -66,8 +66,10 @@ import type {
 	ResolvedApiKey,
 	RotateCredentialOptions,
 	ServiceTier,
+	SessionRestrictionOptions,
 	StoredAuthCredential,
 	StoredCredentialBlock,
+	UsageCredentialPool,
 	UsageHistoryEntry,
 	UsageHistoryQuery,
 	UsageLimitMarkResult,
@@ -244,7 +246,10 @@ export type AuthStorageProtocol = {
 		number
 	>;
 	/** Returns the lease id; the main thread holds the lease symbol. */
-	"sessions.restrict": RpcMethod<[provider: string, sessionId: string, identityKeys: readonly string[]], number>;
+	"sessions.restrict": RpcMethod<
+		[provider: string, sessionId: string, identityKeys: readonly string[], options?: SessionRestrictionOptions],
+		number
+	>;
 	"sessions.unrestrict": RpcMethod<[provider: string, sessionId: string, lease: number], void>;
 	"sessions.permits": RpcMethod<[provider: string, sessionId: string, credentialId: number], boolean>;
 	"sessions.release": RpcMethod<[provider: string, sessionId: string], boolean>;
@@ -264,6 +269,7 @@ export type AuthStorageProtocol = {
 		[reports: readonly UsageReport[], options?: UsagePoolsOptions],
 		Array<UsagePoolBinding | undefined>
 	>;
+	"usage.credentialPools": RpcMethod<[provider: string], UsageCredentialPool[]>;
 	"usage.observe": RpcMethod<[entry: ObservedUsageInput], void>;
 	"usage.recordClient": RpcMethod<[report: ClientUsageReport], boolean>;
 	"usage.clientSummary": RpcMethod<[sinceMs: number], ClientUsageSummary>;

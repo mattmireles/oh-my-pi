@@ -1,0 +1,112 @@
+/**
+ * Offers: the routes a managed agent may run on, built inside the engine. A
+ * route is offered only when it is an available chat model the live per-call
+ * grants approve for that agent (operator roles and allowlists, provider
+ * admission), with the exact thinking levels the engine sends for it under the
+ * effective `task.maxEffort` ceiling (an unsupported level is not offered, never
+ * clamped), once per subscription pool of the credentials it would use.
+ */
+import { STANDARD_EFFORTS, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import { modelKind } from "@oh-my-pi/pi-catalog/types";
+import type { Api, Model, UsageCredentialPool } from "@oh-my-pi/pi-ai";
+import { formatModelStringWithRouting, getModelMatchPreferences } from "../../config/model-resolver";
+import { effortCeilingFor } from "../../thinking/levels";
+import type { ToolSession } from "../../tools";
+import { assertPerCallModelApproved, parentModelGrantPattern, type PerCallModelGrants } from "../model-approval";
+import { taskEffortCeiling } from "../settings";
+import type { EffectiveSubagentPolicy } from "../structured-subagent";
+import { ACP_CHILD_APIS, type ManagedCredentials, type ManagedOffer } from "./types";
+
+/** The grants a per-call selector for `policy`'s agent is checked against; the same inputs preflight uses. */
+export function managedGrantsFor(session: ToolSession, policy: EffectiveSubagentPolicy): PerCallModelGrants {
+	const parent = session.getActiveModel?.();
+	return {
+		settings: session.settings,
+		agentName: policy.agent.name,
+		agentModel: policy.agent.model,
+		agentSource: policy.agent.source,
+		parentModelPattern: parent ? parentModelGrantPattern(parent) : session.getActiveModelString?.(),
+		matchPreferences: structuredClone(getModelMatchPreferences(session.settings.grantAuthority())),
+	};
+}
+
+/** Exact levels the engine sends `model` at, at or below the live effort ceiling. */
+export function offeredLevels(model: Model<Api>, session: Pick<ToolSession, "settings">): string[] {
+	const ceiling = effortCeilingFor(taskEffortCeiling(session.settings), model);
+	const maxIndex = ceiling === undefined ? STANDARD_EFFORTS.length - 1 : THINKING_EFFORTS.indexOf(ceiling);
+	// Persistent mode is never a per-spawn level, so only standard depths are offered.
+	return getSupportedEfforts(model).filter(effort => {
+		const index = THINKING_EFFORTS.indexOf(effort);
+		return index < STANDARD_EFFORTS.length && index <= maxIndex;
+	});
+}
+
+/** Credential groups of `provider`: one per proven pool, one for unproven logins, none for a key-only provider. */
+function credentialGroups(
+	provider: string,
+	logins: readonly UsageCredentialPool[],
+	accountPool: readonly string[] | undefined,
+): Array<{ pool: string | null; credentials?: ManagedCredentials }> {
+	if (logins.length === 0) return accountPool ? [] : [{ pool: null }];
+	const groups = new Map<string | null, string[]>();
+	for (const login of logins) {
+		if (login.identityKey === null) continue;
+		if (accountPool && !accountPool.includes(login.identityKey)) continue;
+		const key = login.pool ?? null;
+		const keys = groups.get(key);
+		if (keys) keys.push(login.identityKey);
+		else groups.set(key, [login.identityKey]);
+	}
+	return [...groups].map(([pool, identityKeys]) => ({ pool, credentials: { provider, identityKeys } }));
+}
+
+/**
+ * Every route `policy`'s agent may be dispatched to now. Empty when nothing qualifies; the policy
+ * then refuses with its own corrective action.
+ */
+export async function buildAgentOffers(session: ToolSession, policy: EffectiveSubagentPolicy): Promise<ManagedOffer[]> {
+	const registry = session.modelRegistry;
+	if (!registry) return [];
+	let available = registry.getAvailable("all");
+	if (available.length === 0 && registry.isBackgroundRefreshPending()) {
+		await registry.awaitBackgroundRefresh();
+		available = registry.getAvailable("all");
+	}
+	const grants = managedGrantsFor(session, policy);
+	const loginsByProvider = new Map<string, UsageCredentialPool[]>();
+	const offers: ManagedOffer[] = [];
+	const seen = new Set<string>();
+	for (const model of available) {
+		if (modelKind(model) !== "chat" || Object.hasOwn(ACP_CHILD_APIS, model.api)) continue;
+		try {
+			assertPerCallModelApproved(model, grants, registry);
+		} catch {
+			continue;
+		}
+		const route = formatModelStringWithRouting(model);
+		let logins = loginsByProvider.get(model.provider);
+		if (!logins) {
+			logins = registry.authStorage.usage.credentialPools(model.provider);
+			loginsByProvider.set(model.provider, logins);
+		}
+		const levels = offeredLevels(model, session);
+		// A reasoning model with nothing at or below the ceiling has no level the engine may send.
+		if (levels.length === 0 && getSupportedEfforts(model).length > 0) continue;
+		for (const group of credentialGroups(model.provider, logins, policy.oauthAccountPools?.[model.provider])) {
+			const dedupe = `${route}\0${group.pool ?? ""}`;
+			if (seen.has(dedupe)) continue;
+			seen.add(dedupe);
+			offers.push({
+				offer: crypto.randomUUID(),
+				harness: "omp",
+				route,
+				displayName: model.name,
+				levels,
+				pool: group.pool,
+				...(group.credentials ? { credentials: group.credentials } : {}),
+			});
+		}
+	}
+	return offers;
+}

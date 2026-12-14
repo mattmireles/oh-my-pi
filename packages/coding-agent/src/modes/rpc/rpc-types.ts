@@ -170,7 +170,7 @@ export type RpcCommand =
 	| { id?: string; type: "abort_branch_summary" }
 	| { id?: string; type: "set_label"; entryId: string; label?: string }
 	| { id?: string; type: "get_branch_messages" }
-	| { id?: string; type: "get_subscription_usage" }
+	| { id?: string; type: "get_subscription_usage"; includePools?: boolean }
 	| {
 			id?: string;
 			type: "get_file_changes";
@@ -284,6 +284,8 @@ export interface RpcSessionState {
 	contextUsage?: ContextUsage;
 	/** Current goal-mode state; `null` when the session has no goal. */
 	goal: GoalModeState | null;
+	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
+	managedRouting?: number;
 }
 
 export interface RpcAvailableSlashCommand {

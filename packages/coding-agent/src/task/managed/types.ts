@@ -1,0 +1,104 @@
+/**
+ * Plan 079 managed subagent routing: wire and authorization types shared by the
+ * policy client, the batch barrier, the executor and the send gate.
+ *
+ * A session launched with `--subagent-policy` (or the SDK `subagentPolicy`
+ * option) is **managed**: every ordinary child it spawns runs on a route the
+ * host policy (`borg model policy`) chose for that exact item, recorded here as
+ * an authorization the engine itself generated. Authorizations are plain data
+ * so they cross the subagent worker bridge and live in revived session specs.
+ */
+
+/** Version reported as `managedRouting` in the RPC `ready` frame and `get_state`. */
+export const MANAGED_ROUTING_VERSION = 1;
+
+/** Version of the engine ↔ policy JSON protocol, sent as `protocol` on every operation. */
+export const POLICY_PROTOCOL_VERSION = 1;
+
+/**
+ * Agents that keep their own model chains even in a managed session (the plan's
+ * Mode table): host-shipped specialists, never a project-level definition.
+ */
+export const UNMANAGED_SPECIALIST_AGENTS: Readonly<Record<string, true>> = {
+	"computer-use": true,
+	"research-browser": true,
+};
+
+/**
+ * Model APIs that are another harness's ACP session, which an OMP caller cannot
+ * enforce or verify without a native ACP child adapter: never offered.
+ */
+export const ACP_CHILD_APIS: Readonly<Record<string, true>> = { "antigravity-cli": true };
+
+/** OAuth logins of one provider a managed child may use, as `sessions.restrict` identity keys. */
+export interface ManagedCredentials {
+	provider: string;
+	identityKeys: string[];
+}
+
+/**
+ * The engine's record of one route a policy decision selected. The policy
+ * names it only by the opaque `offer` id; every other field is the engine's
+ * own offer, so a policy answer can never widen what the child may use.
+ */
+export interface ManagedRouteAuthorization {
+	kind: "route";
+	/** Engine-generated opaque offer id the decision referenced. */
+	offer: string;
+	/** Root session id of the spawn tree. */
+	root: string;
+	/** Worktree the dispatch ran in. */
+	cwd: string;
+	/** Parent tool call (or workpool batch) id. */
+	call: string;
+	/** Item id within the call. */
+	item: string;
+	attempt: number;
+	agent: string;
+	/** Exact `provider/id[@upstream]` identity. */
+	route: string;
+	/** Exact engine thinking level; absent only for a model without an effort surface. */
+	level?: string;
+	/** Opaque subscription pool key; null when unproven. */
+	pool: string | null;
+	/** Holds the policy reserved for this item (one per claimed row of a multi-row item). */
+	holds: string[];
+	/** Strict credential binding; absent for a key-only provider. */
+	credentials?: ManagedCredentials;
+	/** One-based plan rows this item claimed. */
+	rows?: number[];
+}
+
+/** A specialist that keeps its own chain (see {@link UNMANAGED_SPECIALIST_AGENTS}). */
+export interface ManagedSpecialistAuthorization {
+	kind: "specialist";
+	agent: string;
+}
+
+export type ManagedAuthorization = ManagedRouteAuthorization | ManagedSpecialistAuthorization;
+
+/** One route offered to the policy for an agent. `credentials` stays inside the engine. */
+export interface ManagedOffer {
+	offer: string;
+	harness: "omp";
+	route: string;
+	displayName: string;
+	levels: string[];
+	pool: string | null;
+	credentials?: ManagedCredentials;
+}
+
+/** A tracked plan phase bound by `begin_plan_phase`. */
+export interface ManagedPhaseBinding {
+	cwd: string;
+	path: string;
+	phase: number;
+	digest: string;
+	generation: number;
+	difficulty?: string;
+	/** One-based ordinals of the phase's assignment rows, in plan order. */
+	ordinals: number[];
+}
+
+/** Hold settlement outcomes (`op: "settle"`). */
+export type HoldOutcome = "live" | "refused-pre-spend" | "spent" | "abandoned";

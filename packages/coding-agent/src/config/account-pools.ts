@@ -75,11 +75,19 @@ export class SessionAccountPoolScope {
 	/** Provider id → restriction lease, by restricted provider session id. */
 	readonly #leases = new Map<string, Map<string, SessionRestrictionLease>>();
 	#primarySessionId: string;
+	/** Strict pools never fall back to a blocked, exhausted or in-reserve listed account ({@link SessionsApi.restrict}). */
+	readonly #strict: boolean;
 
-	constructor(authStorage: Pick<AuthStorage, "sessions">, pools: OAuthAccountPools, primarySessionId: string) {
+	constructor(
+		authStorage: Pick<AuthStorage, "sessions">,
+		pools: OAuthAccountPools,
+		primarySessionId: string,
+		options?: { strict?: boolean },
+	) {
 		this.#authStorage = authStorage;
 		this.#pools = pools;
 		this.#primarySessionId = primarySessionId;
+		this.#strict = options?.strict === true;
 		this.restrict(primarySessionId);
 	}
 
@@ -88,7 +96,15 @@ export class SessionAccountPoolScope {
 		if (this.#leases.has(sessionId)) return;
 		const leases = new Map<string, SessionRestrictionLease>();
 		for (const [provider, identityKeys] of Object.entries(this.#pools)) {
-			leases.set(provider, this.#authStorage.sessions.restrict(provider, sessionId, identityKeys));
+			leases.set(
+				provider,
+				this.#authStorage.sessions.restrict(
+					provider,
+					sessionId,
+					identityKeys,
+					this.#strict ? { strict: true } : undefined,
+				),
+			);
 		}
 		this.#leases.set(sessionId, leases);
 	}

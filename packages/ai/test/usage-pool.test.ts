@@ -100,6 +100,24 @@ describe("usage pools", () => {
 		}
 	});
 
+	it("binds each stored login's pool key to the identity key that restricts a session to it", async () => {
+		const storage = await storageWith([
+			oauth({ accountId: "acct-alpha-1234", email: "alpha@example.com" }),
+			oauth({ accountId: "acct-beta-5678", email: "beta@example.com" }),
+		]);
+		const reports = (await storage.usage.reports()) ?? [];
+		const reported = new Set(storage.usage.pools(reports).map(binding => binding?.pool));
+		const logins = storage.usage.credentialPools("anthropic");
+
+		// The pool a request is scheduled on is the pool its usage reports carry, and names one login.
+		expect(new Set(logins.map(login => login.pool))).toEqual(reported);
+		expect(logins.map(login => login.identityKey).sort()).toEqual([
+			"email:alpha@example.com",
+			"email:beta@example.com",
+		]);
+		expect(storage.usage.credentialPools("openai-codex")).toEqual([]);
+	});
+
 	it("keeps an account's pool across processes sharing the installation key, and only there", async () => {
 		const credential = oauth({ accountId: "acct-alpha-1234", email: "alpha@example.com" });
 		const first = await storageWith([credential]);

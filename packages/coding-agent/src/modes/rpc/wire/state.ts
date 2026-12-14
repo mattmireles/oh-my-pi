@@ -166,6 +166,10 @@ export const stateDefs = {
 		dumpTools: absentAs("ToolDescriptor[]", []),
 		"contextUsage?": "ContextUsage",
 		goal: absentAs(doc("GoalModeState | null", "Current goal mode; null when the session has no goal."), null),
+		"managedRouting?": doc(
+			"number.integer",
+			"Managed subagent routing protocol version; present only when launched with `--subagent-policy`.",
+		),
 	},
 
 	PublishedShellJob: {

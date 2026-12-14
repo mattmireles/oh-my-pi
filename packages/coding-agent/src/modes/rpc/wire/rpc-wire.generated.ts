@@ -568,6 +568,8 @@ export interface SessionState {
 	contextUsage?: ContextUsage;
 	/** Current goal mode; null when the session has no goal. */
 	goal?: GoalModeState | null;
+	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
+	managedRouting?: number;
 }
 
 export interface PublishedShellJob {
@@ -1323,6 +1325,8 @@ export interface ReadyEvent {
 	maxReassembledFrameBytes?: number;
 	/** `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands. */
 	supportsBashExcludeFromContext?: boolean;
+	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
+	managedRouting?: number;
 }
 
 export type PromptStatus = "completed" | "aborted" | "error";
@@ -2158,6 +2162,11 @@ export interface GetBranchMessagesResult {
 	messages: BranchMessage[];
 }
 
+export interface GetSubscriptionUsageParams {
+	/** Also return `sampledAt` and per-subscription `pools` (scheduler input). */
+	includePools?: boolean;
+}
+
 export interface GetSubscriptionUsageResult {
 	providers: SubscriptionUsage[];
 	/** When the server answered, epoch ms. */
@@ -2349,7 +2358,7 @@ export interface RpcWireCommands {
 	abort_branch_summary: { params: undefined; result: undefined };
 	set_label: { params: SetLabelParams; result: undefined };
 	get_branch_messages: { params: undefined; result: GetBranchMessagesResult };
-	get_subscription_usage: { params: undefined; result: GetSubscriptionUsageResult };
+	get_subscription_usage: { params: GetSubscriptionUsageParams; result: GetSubscriptionUsageResult };
 	get_file_changes: { params: GetFileChangesParams; result: GetFileChangesResult };
 	revert_file_changes: { params: RevertFileChangesParams; result: RevertResult };
 	get_last_assistant_text: { params: undefined; result: GetLastAssistantTextResult };

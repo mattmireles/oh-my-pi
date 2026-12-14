@@ -100,6 +100,17 @@ import {
 	PerCallModelError,
 	type PerCallModelGrants,
 } from "./model-approval";
+import {
+	type ManagedSpawnSpec,
+	type PreparedManagedSpawn,
+	prepareManagedSpawns,
+	reauthorizeManagedChild,
+	renewHoldsWhileLive,
+	settleHolds,
+} from "./managed/dispatch";
+import { ManagedRoutingError } from "./managed/policy";
+import { type ManagedRoot, managedRootFor } from "./managed/roots";
+import type { ManagedRouteAuthorization } from "./managed/types";
 
 /** A selected schema paired with its source and enforcement mode. */
 export interface StructuredSubagentSchemaResolution {
@@ -199,6 +210,13 @@ export interface StructuredSubagentRequest {
 	onToolResult?: (result: SubagentToolResult) => void;
 	/** See {@link ExecutorOptions.onWakeJob}. */
 	onWakeJob?: (update: WakeJobUpdate) => void;
+	/**
+	 * A managed item the batch barrier already released (`./managed/dispatch`): its authorization,
+	 * selector and hook-applied policy. Absent in a managed tree = this call dispatches alone.
+	 */
+	managed?: PreparedManagedSpawn;
+	/** `perCallModel` is the routing policy's decision, which may equal the owner's tagged model and level. */
+	managedSelector?: boolean;
 }
 
 /** A normalized preflight result, reusable by tests and adapters. */
@@ -415,7 +433,7 @@ function preflightPerCallModel(
 			`Per-call model conflicts with task.agentModelOverrides for agent "${agent.name}". Omit model to use the configured override.`,
 		);
 	}
-	if (userTaggedEffort) {
+	if (userTaggedEffort && !(request.managedSelector && (selector as string).trim() === agent.model?.[0])) {
 		fail(
 			`Per-call model conflicts with the user's \`^model:level\` tag for agent "${agent.name}". Omit model to use the tagged model and effort.`,
 		);
@@ -643,11 +661,13 @@ export async function resolveEffectiveSubagentPolicy(
  * Fire `before_subagent_spawn` for an actual child dispatch. Kept out of
  * {@link resolveEffectiveSubagentPolicy} because frontends run that as a
  * side-effect-free preflight too; stateful routing handlers must see exactly
- * one event per spawned child.
+ * one event per spawned child. A managed route refuses a model substitution:
+ * the routing policy's decision is the only model the child may run.
  */
 async function applySpawnHook(
 	request: StructuredSubagentRequest,
 	policy: EffectiveSubagentPolicy,
+	refuseSubstitution = false,
 ): Promise<EffectiveSubagentPolicy> {
 	const emit = request.session.emitBeforeSubagentSpawn;
 	if (!emit) return policy;
@@ -675,7 +695,47 @@ async function applySpawnHook(
 	if (spawnResult?.model === undefined) return policy;
 	const replacement = resolveConfiguredModelPatterns(spawnResult.model, request.session.settings);
 	if (replacement.length === 0) return policy;
+	if (refuseSubstitution) {
+		throw new StructuredSubagentError(
+			"preflight",
+			`Managed routing refused this subagent: a before_subagent_spawn hook substituted ${JSON.stringify(spawnResult.model)} for the routing policy's choice.`,
+		);
+	}
 	return { ...policy, modelOverride: replacement, modelRoute: spawnResult.note };
+}
+
+/**
+ * Run the managed batch barrier for one call (see `./managed/dispatch`). Throws a
+ * {@link StructuredSubagentError} of kind `preflight` when the call is refused; nothing was released.
+ */
+export async function prepareManagedSubagents(args: {
+	root: ManagedRoot;
+	session: ToolSession;
+	call: string;
+	specs: readonly ManagedSpawnSpec[];
+	signal?: AbortSignal;
+}): Promise<PreparedManagedSpawn[]> {
+	try {
+		return await prepareManagedSpawns({
+			...args,
+			deps: { resolve: resolveEffectiveSubagentPolicy, runHook: applySpawnHook },
+		});
+	} catch (error) {
+		if (error instanceof ManagedRoutingError) throw new StructuredSubagentError("preflight", error.message);
+		throw error;
+	}
+}
+
+/** A fresh authorization for a follow-up turn of managed child `childId` (see {@link reauthorizeManagedChild}). */
+export async function reauthorizeManagedSubagent(args: {
+	root: ManagedRoot;
+	session: ToolSession;
+	childId: string;
+	call: string;
+	item: string;
+	signal?: AbortSignal;
+}): Promise<ManagedRouteAuthorization> {
+	return reauthorizeManagedChild({ ...args, deps: { resolve: resolveEffectiveSubagentPolicy } });
 }
 
 /** Reserve a session-global agent id only after preflight has succeeded. */
@@ -1015,8 +1075,48 @@ function describeSalvagedWork(result: SingleResult): string {
  * Execute a validated subagent. Preflight errors occur before any artifact
  * lease or child dispatch; callers keep responsibility for their result text.
  */
-export async function runStructuredSubagent(request: StructuredSubagentRequest): Promise<StructuredSubagentResult> {
-	const policy = await applySpawnHook(request, await resolveEffectiveSubagentPolicy(request));
+export async function runStructuredSubagent(
+	spawnRequest: StructuredSubagentRequest,
+): Promise<StructuredSubagentResult> {
+	// In a managed tree every child runs on an authorization: the caller's batch barrier
+	// prepared it, or this call dispatches alone before anything is leased.
+	const managedRoot = managedRootFor(spawnRequest.session);
+	let managed = spawnRequest.managed;
+	if (managedRoot && !managed) {
+		[managed] = await prepareManagedSubagents({
+			root: managedRoot,
+			session: spawnRequest.session,
+			call: spawnRequest.parentToolCallId ?? `${spawnRequest.invocationKind}:${Snowflake.next()}`,
+			specs: [{ item: String(spawnRequest.index ?? 0), request: spawnRequest }],
+			signal: spawnRequest.signal,
+		});
+	}
+	const request: StructuredSubagentRequest = managed?.selector
+		? { ...spawnRequest, perCallModel: managed.selector, effort: undefined, managedSelector: true }
+		: spawnRequest;
+	let spendPossible = false;
+	let stopRenewal: (() => void) | undefined;
+	try {
+		return await runPreparedSubagent(request, managed, {
+			onDispatch: () => {
+				spendPossible = true;
+				if (managed) stopRenewal = renewHoldsWhileLive(managed.root, managed.authorization);
+			},
+		});
+	} finally {
+		stopRenewal?.();
+		if (managed) void settleHolds(managed.root, managed.authorization, spendPossible ? "spent" : "refused-pre-spend");
+	}
+}
+
+async function runPreparedSubagent(
+	request: StructuredSubagentRequest,
+	managed: PreparedManagedSpawn | undefined,
+	hooks: { onDispatch: () => void },
+): Promise<StructuredSubagentResult> {
+	const policy = managed
+		? managed.policy
+		: await applySpawnHook(request, await resolveEffectiveSubagentPolicy(request));
 	const lease = await leaseArtifacts(request.session, request.invocationKind);
 	let changesApplied: boolean | null = null;
 	let mergeSummary = "";
@@ -1040,6 +1140,10 @@ export async function runStructuredSubagent(request: StructuredSubagentRequest):
 		});
 		await refreshSkillsForAutoload(request.session, policy.agent);
 		const baseOptions = buildExecutorOptions(request, policy, lease, id);
+		if (managed) {
+			baseOptions.managedAuthorization = managed.authorization;
+			if (managed.authorization.kind === "route") managed.root.children.set(id, managed.authorization);
+		}
 		baseOptions.onCleanupDeferred = completion => {
 			deferredCleanup = completion;
 		};
@@ -1069,6 +1173,7 @@ export async function runStructuredSubagent(request: StructuredSubagentRequest):
 				: undefined;
 		let result: SingleResult;
 		try {
+			hooks.onDispatch();
 			if (!isolationContext) {
 				result = await runSubprocess(baseOptions);
 				onSubprocessResult?.(result);

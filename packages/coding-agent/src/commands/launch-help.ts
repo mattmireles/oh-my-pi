@@ -176,6 +176,10 @@ export const launchHelp = {
 			description:
 				"With --output-schema: strict (default) fails a result that violates the schema (exit 4); permissive accepts data the yield tool let through after its retries, and warns",
 		}),
+		"subagent-policy": Flags.string({
+			description:
+				"Route every subagent through this host policy command: a JSON argv array with an absolute executable first",
+		}),
 		"warn-cost": Flags.string({
 			description: "Warn once when the session's spend, subagents included, reaches this many USD",
 		}),

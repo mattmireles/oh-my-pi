@@ -185,6 +185,10 @@ import {
 	type PerCallModelGrants,
 	resolveOfflineSubagentAllowedProvider,
 } from "./model-approval";
+import { managedGateOf } from "./managed/authorization";
+import { ManagedRoutingError } from "./managed/policy";
+import { adoptManagedRoot, managedRootById, type ManagedRootSnapshot, managedRootSnapshot } from "./managed/roots";
+import type { ManagedAuthorization } from "./managed/types";
 import { assembleYieldResult, endsRunOnYield, yieldItem } from "./yield-sections";
 import {
 	cfgTaskPrewalk,
@@ -750,6 +754,12 @@ export interface ExecutorOptions {
 	 * and the agent's transcript places it.
 	 */
 	rootSessionId?: string;
+	/**
+	 * Managed routing authorization of this spawn (`./managed`). In a managed tree a spawn without one is
+	 * refused before any session or request exists; with one, the resolved model and thinking level must
+	 * equal it exactly and the child session enforces it on every request.
+	 */
+	managedAuthorization?: ManagedAuthorization;
 	/** Same-type siblings share a cache route without sharing conversation state. */
 	parentPromptCacheKey?: string;
 	/**
@@ -4691,6 +4701,11 @@ export interface FollowUpTurnOptions {
 	softRequestBudgetNotice?: boolean;
 	/** Workpool items accepted by the child yield tool during this turn. */
 	workPoolYieldItems?: WorkPoolYieldItem[];
+	/**
+	 * Fresh managed routing authorization for this turn's new work. A managed child refuses a turn
+	 * without one (Vibe, restore and other continuations carry none), before any request.
+	 */
+	managedAuthorization?: ManagedAuthorization;
 }
 
 /**
@@ -4774,6 +4789,16 @@ async function driveFollowUpTurn(
 ): Promise<SingleResult> {
 	const { id, agent, message, signal } = options;
 	const index = options.index ?? 0;
+	// New work on a managed child needs its own authorization, for this child's unchanged route.
+	const managedGate = managedGateOf(live);
+	if (managedGate) {
+		if (!options.managedAuthorization) {
+			throw new ManagedRoutingError(
+				`Managed routing refused a follow-up turn of subagent ${id}: it carries no routing authorization. Start a fresh task instead.`,
+			);
+		}
+		managedGate.reauthorize(options.managedAuthorization);
+	}
 	let session = live;
 	// Acquire turn ownership before mutating the shared yield contract: installing
 	// pooled items under a running ordinary wake would reject its in-flight tool
@@ -5421,18 +5446,22 @@ export interface SubagentRunRequest {
 	readonly options: ExecutorOptions;
 	/** Chain root values tagged on `options.settings` (a symbol property, which never crosses). */
 	readonly chainRoot: SubagentChainRoot | undefined;
+	/** The managed root of the spawn tree, so the worker treats the tree (and its nested spawns) as managed. */
+	readonly managedRoot?: ManagedRootSnapshot;
 }
 
 /** Package `options` for a worker, carrying what the settings' symbol tag holds explicitly. */
 export function subagentRunRequest(options: ExecutorOptions): SubagentRunRequest {
 	const settings: SubagentChainSettings | undefined = options.settings;
-	return { options, chainRoot: settings?.[kChainRoot] };
+	const managedRoot = managedRootSnapshot(options.rootSessionId);
+	return { options, chainRoot: settings?.[kChainRoot], ...(managedRoot ? { managedRoot } : {}) };
 }
 
 /** Worker entry of a routed run: re-tag the settings mirror, then run here. */
 export function runSubagentRunRequest(request: SubagentRunRequest): Promise<SingleResult> {
 	const settings: SubagentChainSettings | undefined = request.options.settings;
 	if (settings && request.chainRoot) settings[kChainRoot] = request.chainRoot;
+	if (request.managedRoot) adoptManagedRoot(request.managedRoot);
 	return runSubprocessOnThisThread(request.options);
 }
 
@@ -5515,6 +5544,31 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			error: "Cancelled before start",
 			aborted: true,
 			abortReason: "Cancelled before start",
+		};
+	}
+
+	// A managed tree runs no child without an authorization, whichever entry spawned it.
+	if (!options.managedAuthorization && managedRootById(options.rootSessionId)) {
+		const refusal =
+			"Managed routing refused this subagent: it carries no routing authorization. Spawn it through task, eval agent() or workpool() so the routing policy can authorize it.";
+		return {
+			index,
+			id,
+			agent: agent.name,
+			agentSource: agent.source,
+			task,
+			assignment,
+			description: options.description,
+			exitCode: 1,
+			output: "",
+			stderr: refusal,
+			truncated: false,
+			durationMs: 0,
+			tokens: 0,
+			requests: 0,
+			modelOverride,
+			modelRole,
+			error: refusal,
 		};
 	}
 
@@ -5892,6 +5946,17 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// (e.g. task's `auto`) > pattern-derived level.
 			const effectiveThinkingLevel =
 				effortLevel ?? (explicitThinkingLevel ? explicitLevel : (thinkingLevel ?? resolvedThinkingLevel));
+			// A managed route starts exactly as authorized: no clamp, substitution or fallback level.
+			const managedRoute = options.managedAuthorization;
+			if (managedRoute?.kind === "route") {
+				const route = model ? formatModelStringWithRouting(model) : undefined;
+				const level = managedRoute.level === undefined ? undefined : effectiveThinkingLevel;
+				if (route !== managedRoute.route || level !== managedRoute.level) {
+					throw new ManagedRoutingError(
+						`Managed routing refused this subagent: it resolved to ${route ?? "no model"}${level ? `:${level}` : ""}, not the authorized ${managedRoute.route}${managedRoute.level ? `:${managedRoute.level}` : ""}.`,
+					);
+				}
+			}
 			resolvedAt = performance.now();
 			const effectiveCwd = worktree ?? cwd;
 			// This launch is a fresh spawn (it passes `expectedAgentRef: null`). Before the transcript opens (opening
@@ -6058,6 +6123,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					getApiKey: options.getApiKey,
 					credentialSourceSessionId: options.credentialSourceSessionId,
 					oauthAccountPools: options.oauthAccountPools,
+					managedAuthorization: options.managedAuthorization,
 					backgroundLifecycle: options.backgroundLifecycle,
 					strictJobScope: pendingJobs?.mode !== "handoff",
 					timedPromotion: options.timedPromotion,

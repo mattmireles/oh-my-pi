@@ -2683,6 +2683,8 @@ type SessionState struct {
 	ContextUsage *ContextUsage    `json:"contextUsage,omitempty"`
 	// Current goal mode; null when the session has no goal.
 	Goal *GoalModeState `json:"goal"`
+	// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
+	ManagedRouting *int64 `json:"managedRouting,omitempty"`
 }
 
 func (v *SessionState) UnmarshalJSON(data []byte) error {
@@ -2726,6 +2728,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.defaulted("dumpTools", &out.DumpTools, `[]`)
 	d.optional("contextUsage", &out.ContextUsage)
 	d.defaulted("goal", &out.Goal, `null`)
+	d.optional("managedRouting", &out.ManagedRouting)
 	if d.err != nil {
 		return d.err
 	}
@@ -5501,6 +5504,8 @@ type ReadyEvent struct {
 	MaxReassembledFrameBytes  *int64                    `json:"maxReassembledFrameBytes,omitempty"`
 	// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
 	SupportsBashExcludeFromContext *bool `json:"supportsBashExcludeFromContext,omitempty"`
+	// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
+	ManagedRouting *int64 `json:"managedRouting,omitempty"`
 }
 
 func (v *ReadyEvent) UnmarshalJSON(data []byte) error {
@@ -5517,6 +5522,7 @@ func (v *ReadyEvent) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("maxFrameBytes", &out.MaxFrameBytes)
 	d.optional("maxReassembledFrameBytes", &out.MaxReassembledFrameBytes)
 	d.optional("supportsBashExcludeFromContext", &out.SupportsBashExcludeFromContext)
+	d.optional("managedRouting", &out.ManagedRouting)
 	if d.err != nil {
 		return d.err
 	}
@@ -9453,10 +9459,16 @@ func (c Commands) GetBranchMessages(ctx context.Context) ([]BranchMessage, error
 	return out.Messages, err
 }
 
+// GetSubscriptionUsageCommand holds the parameters of "get_subscription_usage".
+type GetSubscriptionUsageCommand struct {
+	// Also return `sampledAt` and per-subscription `pools` (scheduler input).
+	IncludePools *bool `json:"includePools,omitempty"`
+}
+
 // GetSubscriptionUsage sends "get_subscription_usage": Usage of each signed-in subscription: every quantitative window with the fraction used.
-func (c Commands) GetSubscriptionUsage(ctx context.Context) ([]SubscriptionUsage, error) {
+func (c Commands) GetSubscriptionUsage(ctx context.Context, p GetSubscriptionUsageCommand) ([]SubscriptionUsage, error) {
 	var out GetSubscriptionUsageResult
-	err := c.call(ctx, "get_subscription_usage", nil, 0, &out)
+	err := c.call(ctx, "get_subscription_usage", p, 0, &out)
 	return out.Providers, err
 }
 

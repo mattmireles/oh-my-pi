@@ -114,6 +114,19 @@ describe("AuthStorage session account restrictions", () => {
 		expect(allowedKeys).toContain((await fixture.auth.keys.get(PROVIDER, "session")) ?? "");
 	});
 
+	test("a strict restriction never falls back to its blocked account", async () => {
+		await fixture.auth.credentials.set(PROVIDER, [account("a"), account("b")]);
+		fixture.auth.sessions.restrict(PROVIDER, "strict", ["account:acc-a"], { strict: true });
+		fixture.auth.sessions.restrict(PROVIDER, "lenient", ["account:acc-a"]);
+
+		expect(await fixture.auth.keys.get(PROVIDER, "strict")).toBe("access-a");
+		await fixture.auth.limits.markReached(PROVIDER, "strict", { retryAfterMs: 60_000 });
+
+		// The lenient pool retries the blocked account as a last resort; the strict one sends nothing.
+		expect(await fixture.auth.keys.get(PROVIDER, "lenient")).toBe("access-a");
+		await expect(fixture.auth.keys.get(PROVIDER, "strict")).rejects.toThrow("restricted to its OAuth account pool");
+	});
+
 	test("permits only allowed accounts for a restricted session", async () => {
 		await fixture.auth.credentials.set(PROVIDER, [account("a"), account("b")]);
 		const [accountA, accountB] = fixture.auth.oauth.accounts(PROVIDER);

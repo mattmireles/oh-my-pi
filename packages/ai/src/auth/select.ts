@@ -1132,12 +1132,23 @@ export class CredentialSelector {
 		}
 
 		const passes = [{ allowBlocked: false, enforcePlanRequirement, enforceAccounts }];
+		// A strict restriction (a scheduled subscription) admits only the strict pass: no
+		// blocked, exhausted or in-reserve last resort and no relaxed account or plan gate.
+		const strict = this.#deps.affinity.isStrict(provider, sessionId);
 		// Discovery may have observed only part of the pool. Try other unblocked
 		// accounts before reusing a blocked discovery match, without relaxing plan gates.
-		if (enforceAccounts) passes.push({ allowBlocked: false, enforcePlanRequirement, enforceAccounts: false });
-		passes.push({ allowBlocked: true, enforcePlanRequirement, enforceAccounts });
-		if (enforcePlanRequirement) passes.push({ allowBlocked: true, enforcePlanRequirement: false, enforceAccounts });
-		if (enforceAccounts) passes.push({ allowBlocked: true, enforcePlanRequirement: false, enforceAccounts: false });
+		if (enforceAccounts && !strict) {
+			passes.push({ allowBlocked: false, enforcePlanRequirement, enforceAccounts: false });
+		}
+		if (!strict) {
+			passes.push({ allowBlocked: true, enforcePlanRequirement, enforceAccounts });
+			if (enforcePlanRequirement) {
+				passes.push({ allowBlocked: true, enforcePlanRequirement: false, enforceAccounts });
+			}
+			if (enforceAccounts) {
+				passes.push({ allowBlocked: true, enforcePlanRequirement: false, enforceAccounts: false });
+			}
+		}
 		// Blocked candidates rank earliest-unblock first, which would route a
 		// blocked explicit pin to an equally blocked sibling. Once the strict
 		// pass finds no unblocked account, the user's pin goes first.

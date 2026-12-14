@@ -50,9 +50,9 @@ import type { CredentialPool } from "./pool";
 import type { RankingStrategyResolver } from "../usage/registry";
 import { mergeRefreshedOrganizationScope, oauthRefreshSkewMs } from "./refresh";
 import type { OAuthRefresher } from "./refresh";
-import { USAGE_REPORT_TTL_MS } from "./sqlite-credential-store";
+import { resolveCredentialIdentityKey, USAGE_REPORT_TTL_MS } from "./sqlite-credential-store";
 import type { AuthCredentialStore } from "./store";
-import type { AuthCredential, OAuthCredential, ObservedUsageInput, UsageApi } from "./types";
+import type { AuthCredential, OAuthCredential, ObservedUsageInput, UsageApi, UsageCredentialPool } from "./types";
 import {
 	blockUsageReports,
 	carriedUsageLimit,
@@ -705,6 +705,22 @@ export class UsageService implements UsageApi {
 						...(row.usedFraction === undefined ? {} : { usedFraction: row.usedFraction }),
 						...(row.resetsAt === undefined ? {} : { resetsAt: row.resetsAt }),
 					})),
+			};
+		});
+	}
+
+	credentialPools(provider: string): UsageCredentialPool[] {
+		const logins = this.#deps.pool
+			.entries(provider)
+			.map(entry => entry.credential)
+			.filter((credential): credential is OAuthCredential => credential.type === "oauth");
+		if (logins.length === 0) return [];
+		const secret = usagePoolSecret(this.#deps.poolKeyPath);
+		return logins.map(credential => {
+			const identity = secret ? usageStableIdentity(buildUsageCredential(credential)) : undefined;
+			return {
+				identityKey: resolveCredentialIdentityKey(provider, credential),
+				...(secret && identity !== undefined ? { pool: usagePoolKey(secret, provider, identity) } : {}),
 			};
 		});
 	}

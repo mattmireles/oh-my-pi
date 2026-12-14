@@ -21,6 +21,10 @@ export const frameDefs = {
 				"boolean",
 				"`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.",
 			),
+			"managedRouting?": doc(
+				"number.integer",
+				"Managed subagent routing protocol version; present only when launched with `--subagent-policy`.",
+			),
 		},
 		"First frame after startup; transport fields are absent on servers without protocol v2.",
 	),

@@ -336,6 +336,11 @@ import {
 import type { AgentDefinition } from "./task/types";
 import { refreshAgentDiscovery } from "./task";
 import { modelGrantAdvertisementNeedsCatalog } from "./task/model-approval";
+import { bindManagedGate, ManagedSessionGate } from "./task/managed/authorization";
+import { createBeginPlanPhaseTool } from "./task/managed/begin-plan-phase";
+import { ManagedRoot } from "./task/managed/roots";
+import { managedChildSessionOptions } from "./task/managed/session";
+import type { ManagedAuthorization } from "./task/managed/types";
 import { AgentOutputManager } from "./task/output-manager";
 import { wrapStreamFnWithProviderConcurrency } from "./task/provider-concurrency";
 import { sessionDelegationBias } from "./task/prompt-policy";
@@ -780,6 +785,16 @@ export interface CreateAgentSessionOptions {
 	 * operator did not approve.
 	 */
 	assertDispatchModel?: (model: Model) => void;
+	/**
+	 * Trusted host routing policy (`--subagent-policy`): the absolute argv of the command every ordinary
+	 * child spawn of this main session is authorized through (`task/managed`). Never read from settings,
+	 * project config, environment or extensions; absent = stock behavior.
+	 */
+	subagentPolicy?: readonly string[];
+	/** Managed routing authorization of a subagent session; a managed child without one sends nothing. */
+	managedAuthorization?: ManagedAuthorization;
+	/** {@link oauthAccountPools} admit no blocked, exhausted or in-reserve last resort (a managed route's pool). */
+	strictAccountPools?: boolean;
 	/**
 	 * Disable retry fallback, context promotion and usage-aware fallback: the turn retries on, or fails
 	 * with, its own model instead. Startup model selection, and the return to the primary after a
@@ -2103,6 +2118,17 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	if (options.systemPromptTemplate !== undefined && options.customSystemPrompt !== undefined) {
 		throw new Error("systemPromptTemplate cannot be combined with a literal custom system prompt");
 	}
+	// Managed routing: a child of a managed tree is gated however it was spawned; a main session
+	// launched with a policy becomes a managed root and gets `begin_plan_phase`.
+	const managedChildOptions = managedChildSessionOptions(options);
+	if (managedChildOptions) options = managedChildOptions;
+	const managedRoot =
+		options.subagentPolicy && !managedChildOptions && !(options.taskDepth ?? 0) && !options.parentTaskPrefix
+			? new ManagedRoot(options.subagentPolicy)
+			: undefined;
+	if (managedRoot) {
+		options = { ...options, customTools: [...(options.customTools ?? []), createBeginPlanPhaseTool(managedRoot)] };
+	}
 	const agentRegistry = options.agentRegistry ?? AgentRegistry.global();
 	const resolvedAgentId = options.agentId ?? options.parentTaskPrefix ?? MAIN_AGENT_ID;
 	// A fresh spawn (`expectedAgentRef: null`) refuses an id another agent holds
@@ -2466,7 +2492,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	// From here on the session resolves every key through its pools; see
 	// SessionAccountPoolScope. A startup failure leaves no session to lift them.
 	const accountPoolScope = options.oauthAccountPools
-		? new SessionAccountPoolScope(modelRegistry.authStorage, options.oauthAccountPools, providerSessionId)
+		? new SessionAccountPoolScope(modelRegistry.authStorage, options.oauthAccountPools, providerSessionId, {
+				strict: options.strictAccountPools,
+			})
 		: undefined;
 	if (accountPoolScope) {
 		modelRegistry = accountPoolScope.registry(modelRegistry);
@@ -5416,8 +5444,13 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const transformProviderContext = createTransformProviderContext(
 			createSessionDateCwdReminderJournal(sessionManager),
 		);
+		const managedGate = managedChildOptions
+			? new ManagedSessionGate(options.managedAuthorization, settings)
+			: undefined;
 		const onPayload = async (payload: unknown, model?: Model, signal?: AbortSignal) => {
-			return await extensionRunner.emitBeforeProviderRequest(payload, model, signal);
+			const sent = await extensionRunner.emitBeforeProviderRequest(payload, model, signal);
+			managedGate?.checkPayload(payload, sent);
+			return sent;
 		};
 		const onResponse: SimpleStreamOptions["onResponse"] = async (response, model, signal) => {
 			await extensionRunner.emitAfterProviderResponse(response, model, signal);
@@ -5640,6 +5673,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			streamFn: (streamModel, context, streamOptions) => {
 				mainRequestProvider = undefined;
 				options.assertDispatchModel?.(streamModel);
+				managedGate?.checkRequest(streamModel, streamOptions);
 				// The loop checks the cap before each request, but a side request can finish
 				// in between: refuse here, as this run's refusal, before announcing a dispatch.
 				const refusal = currentCostGate()?.check();
@@ -6180,6 +6214,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			showsTitle: options.showsTitle === true && !isSubagentSession,
 		});
 		hasSession = true;
+		if (managedGate) bindManagedGate(session, managedGate);
+		if (managedRoot) {
+			const rootSession = session;
+			managedRoot.attach(() => rootSession.sessionId);
+			session.addDisposer(() => managedRoot.detach());
+		}
 		session.captureInitialToolSignature();
 		// The session now owns its cost gate; the interactive TUI starts compression after its first frame.
 		if (options.deferHintCompression !== true) session.startHintCompression();

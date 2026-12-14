@@ -735,6 +735,8 @@ class SessionState:
     context_usage: ContextUsage | None = None
     goal: GoalModeState | None = None
     """Current goal mode; null when the session has no goal."""
+    managed_routing: int | None = None
+    """Managed subagent routing protocol version; present only when launched with `--subagent-policy`."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1554,6 +1556,8 @@ class ReadyEvent:
     max_reassembled_frame_bytes: int | None = None
     supports_bash_exclude_from_context: bool | None = None
     """`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."""
+    managed_routing: int | None = None
+    """Managed subagent routing protocol version; present only when launched with `--subagent-policy`."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2401,6 +2405,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         dump_tools=defaulted(payload, "dumpTools", array(parse_tool_descriptor), path, ()),
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
         goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
+        managed_routing=optional(payload, "managedRouting", decode_int, path),
     )
 
 
@@ -3279,6 +3284,7 @@ def parse_ready_event(value: object, path: str = "ReadyEvent") -> ReadyEvent:
         max_frame_bytes=optional(payload, "maxFrameBytes", decode_int, path),
         max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
         supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
+        managed_routing=optional(payload, "managedRouting", decode_int, path),
     )
 
 
@@ -4353,9 +4359,11 @@ class WireClient:
         params: dict[str, object] = {}
         return required(expect_object(self._command("get_branch_messages", params), "get_branch_messages"), "messages", array(parse_branch_message), "get_branch_messages")
 
-    def get_subscription_usage(self) -> tuple[SubscriptionUsage, ...]:
+    def get_subscription_usage(self, include_pools: bool | None = None) -> tuple[SubscriptionUsage, ...]:
         """Usage of each signed-in subscription: every quantitative window with the fraction used."""
         params: dict[str, object] = {}
+        if include_pools is not None:
+            params["includePools"] = include_pools
         return required(expect_object(self._command("get_subscription_usage", params), "get_subscription_usage"), "providers", array(parse_subscription_usage), "get_subscription_usage")
 
     def get_file_changes(self, since_ms: float, *, until_ms: float | None = None, agent: str | None = None, path: str | None = None, include_text: bool | None = None) -> tuple[FileChange, ...]:

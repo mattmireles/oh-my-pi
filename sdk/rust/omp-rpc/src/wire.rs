@@ -3388,6 +3388,9 @@ pub struct SessionState {
 	/// Current goal mode; null when the session has no goal.
 	#[serde(default = "default_session_state_goal")]
 	pub goal: Option<GoalModeState>,
+	/// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
+	#[serde(rename = "managedRouting", default, skip_serializing_if = "Option::is_none")]
+	pub managed_routing: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4707,6 +4710,9 @@ pub struct ReadyEvent {
 	/// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
 	#[serde(rename = "supportsBashExcludeFromContext", default, skip_serializing_if = "Option::is_none")]
 	pub supports_bash_exclude_from_context: Option<bool>,
+	/// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
+	#[serde(rename = "managedRouting", default, skip_serializing_if = "Option::is_none")]
+	pub managed_routing: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -6287,6 +6293,13 @@ pub struct SetLabelParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetBranchMessagesResult {
 	pub messages: Vec<BranchMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetSubscriptionUsageParams {
+	/// Also return `sampledAt` and per-subscription `pools` (scheduler input).
+	#[serde(rename = "includePools", default, skip_serializing_if = "Option::is_none")]
+	pub include_pools: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8114,7 +8127,11 @@ impl Command for GetBranchMessagesCommand {
 
 /// Usage of each signed-in subscription: every quantitative window with the fraction used.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct GetSubscriptionUsageCommand {}
+pub struct GetSubscriptionUsageCommand {
+	/// Also return `sampledAt` and per-subscription `pools` (scheduler input).
+	#[serde(rename = "includePools", default, skip_serializing_if = "Option::is_none")]
+	pub include_pools: Option<bool>,
+}
 
 impl Command for GetSubscriptionUsageCommand {
 	const NAME: &'static str = "get_subscription_usage";

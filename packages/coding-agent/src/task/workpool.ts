@@ -12,9 +12,12 @@ import { isCompletionProbeEnabled } from "./completion-probe";
 import { runSubagentFollowUpTurn, softRequestBudgetFor } from "./executor";
 import {
 	type EffectiveSubagentPolicy,
+	reauthorizeManagedSubagent,
 	reserveStructuredSubagentId,
 	runStructuredSubagent,
 } from "./structured-subagent";
+import { settleHolds } from "./managed/dispatch";
+import { managedRootFor } from "./managed/roots";
 import { type AgentProgress, oneLineLabel, type SingleResult, type TaskToolDetails } from "./task-details";
 import { buildWorkPoolOutputSchema, type WorkPoolYieldItem } from "./workpool-yield";
 
@@ -405,7 +408,20 @@ export class WorkPool {
 						});
 						result = execution.result;
 					} else {
+						// A follow-up batch is new work: a managed worker gets a fresh authorization first.
+						const managedRoot = managedRootFor(this.session);
+						const managedAuthorization = managedRoot
+							? await reauthorizeManagedSubagent({
+									root: managedRoot,
+									session: this.session,
+									childId: agent.id,
+									call: batch.id,
+									item: "0",
+									signal,
+								})
+							: undefined;
 						result = await runSubagentFollowUpTurn({
+							...(managedAuthorization ? { managedAuthorization } : {}),
 							id: agent.id,
 							agent: this.policy.agent,
 							message,
@@ -421,6 +437,9 @@ export class WorkPool {
 							maxRuntimeMs: cfgTaskMaxRuntimeMs.get(this.session.settings),
 							completionProbe: isCompletionProbeEnabled(this.session.settings, this.session.taskDepth ?? 0),
 							...softRequestBudgetFor(this.policy.agent.name, this.session.settings),
+						}).finally(() => {
+							if (managedRoot && managedAuthorization)
+								void settleHolds(managedRoot, managedAuthorization, "spent");
 						});
 					}
 				} catch (error) {

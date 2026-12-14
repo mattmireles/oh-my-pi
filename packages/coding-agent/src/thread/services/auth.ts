@@ -257,12 +257,12 @@ function serveAuthStorage(state: PeerAuthState): RpcServe<AuthStorage, AuthStora
 				target,
 				table ? (provider, explicit) => table[provider]?.[explicit ? 1 : 0] ?? false : undefined,
 			),
-		"sessions.restrict": (storage, provider, sessionId, identityKeys) =>
+		"sessions.restrict": (storage, provider, sessionId, identityKeys, options) =>
 			state.hold({
 				storage,
 				provider,
 				sessionId,
-				lease: storage.sessions.restrict(provider, sessionId, identityKeys),
+				lease: storage.sessions.restrict(provider, sessionId, identityKeys, options),
 			}),
 		"sessions.unrestrict": (storage, provider, sessionId, id) => {
 			const held = state.leases.get(id);
@@ -287,6 +287,7 @@ function serveAuthStorage(state: PeerAuthState): RpcServe<AuthStorage, AuthStora
 		"usage.invalidate": (storage, provider, signal) => storage.usage.invalidate(provider, signal),
 		"usage.history": (storage, query) => storage.usage.history(query),
 		"usage.pools": (storage, reports, options) => storage.usage.pools(reports, options),
+		"usage.credentialPools": (storage, provider) => storage.usage.credentialPools(provider),
 		"usage.observe": (storage, entry) => storage.usage.observe(entry),
 		"usage.recordClient": (storage, report) => storage.usage.recordClient(report),
 		"usage.clientSummary": (storage, sinceMs) => storage.usage.clientSummary(sinceMs),

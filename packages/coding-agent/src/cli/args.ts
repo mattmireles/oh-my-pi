@@ -56,6 +56,8 @@ export interface Args extends TableFlagFields {
 	approvalMode?: ApprovalMode;
 	/** `--output-schema-mode`; with `--output-schema` the session defaults to `strict`. */
 	outputSchemaMode?: StructuredSubagentSchemaMode;
+	/** `--subagent-policy <json argv>`: managed subagent routing through this host policy command. */
+	subagentPolicy?: string[];
 	messages: string[];
 	fileArgs: string[];
 	/** Extension-registered flags this parse recognized — name to value. */

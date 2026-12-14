@@ -1,7 +1,13 @@
 import { logger } from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import { getEnvApiKey } from "../env-api-key";
-import type { AuthCredential, OAuthCredential, SessionRestrictionLease, SessionsApi } from "./types";
+import type {
+	AuthCredential,
+	OAuthCredential,
+	SessionRestrictionLease,
+	SessionRestrictionOptions,
+	SessionsApi,
+} from "./types";
 import type { AuthCredentialStore } from "./store";
 import type { CredentialPool } from "./pool";
 import type { KeyOverrides } from "./cascade";
@@ -44,7 +50,11 @@ export type SessionCredential = {
 };
 
 /** One installed restriction: the allowed OAuth identity keys and the lease that lifts it. */
-type SessionRestriction = { readonly allowed: ReadonlySet<string>; readonly lease: SessionRestrictionLease };
+type SessionRestriction = {
+	readonly allowed: ReadonlySet<string>;
+	readonly lease: SessionRestrictionLease;
+	readonly strict: boolean;
+};
 
 /**
  * Provider → session id → installed restriction. Owned by `AuthStorage` so
@@ -76,11 +86,16 @@ export class SessionAffinity implements SessionsApi {
 		this.#restrictions = restrictions;
 	}
 
-	restrict(provider: string, sessionId: string, identityKeys: readonly string[]): SessionRestrictionLease {
+	restrict(
+		provider: string,
+		sessionId: string,
+		identityKeys: readonly string[],
+		options?: SessionRestrictionOptions,
+	): SessionRestrictionLease {
 		if (!provider || !sessionId) throw new Error("sessions.restrict requires a provider and a session id");
 		const lease = Symbol("sessions.restrict");
 		const sessions = this.#restrictions.get(provider) ?? new Map<string, SessionRestriction>();
-		sessions.set(sessionId, { allowed: new Set(identityKeys), lease });
+		sessions.set(sessionId, { allowed: new Set(identityKeys), lease, strict: options?.strict === true });
 		this.#restrictions.set(provider, sessions);
 		return lease;
 	}
@@ -95,6 +110,11 @@ export class SessionAffinity implements SessionsApi {
 	/** True when {@link restrict} limits `sessionId` for `provider`. */
 	isRestricted(provider: string, sessionId: string | undefined): boolean {
 		return sessionId !== undefined && this.#restrictions.get(provider)?.has(sessionId) === true;
+	}
+
+	/** True when a strict {@link restrict} limits `sessionId` for `provider`: no last-resort selection passes. */
+	isStrict(provider: string, sessionId: string | undefined): boolean {
+		return sessionId !== undefined && this.#restrictions.get(provider)?.get(sessionId)?.strict === true;
 	}
 
 	/**
