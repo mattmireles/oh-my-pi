@@ -22,6 +22,7 @@ import type {
 	UsageHistoryQuery,
 	UsageLimit,
 	UsageLogger,
+	UsagePoolBinding,
 	UsageProvider,
 	UsageReport,
 } from "../usage";
@@ -38,8 +39,10 @@ import {
 	USAGE_HEADER_INGEST_INTERVAL_MS,
 	usageCacheIdentity,
 	usageRequest,
+	usageStableIdentity,
 } from "./usage-cache";
 import type { UsageCache, UsageRequestDescriptor } from "./usage-cache";
+import { usagePoolKey, usagePoolSecret } from "./usage-pool";
 import type { CredentialPool } from "./pool";
 import type { RankingStrategyResolver } from "../usage/registry";
 import { mergeRefreshedOrganizationScope, oauthRefreshSkewMs } from "./refresh";
@@ -52,6 +55,7 @@ import {
 	dedupeUsageReports,
 	isBlockDerivedReport,
 	isUsageLimitExhausted,
+	matchesUsageAccount,
 	scopedUsageLimits,
 	usageReportMetadataValue,
 	usageReportScopeAccountId,
@@ -117,6 +121,8 @@ export interface UsageServiceDeps {
 	/** The key inference would send (the auth cascade); `usesRequestKey` adapters probe with it. */
 	requestKey: (provider: Provider) => Promise<string | undefined>;
 	logger: UsageLogger;
+	/** Pool-key secret file; defaults to the agent dir's (see {@link usagePoolSecret}). */
+	poolKeyPath?: string;
 }
 
 type UsageReportsOptions = NonNullable<Parameters<UsageApi["reports"]>[0]>;
@@ -662,6 +668,63 @@ export class UsageService implements UsageApi {
 	 */
 	history(query?: UsageHistoryQuery): UsageHistoryEntry[] {
 		return this.#deps.store.listUsageHistory?.(query) ?? [];
+	}
+
+	pools(reports: readonly UsageReport[], historySinceMs = 0): Array<UsagePoolBinding | undefined> {
+		const identities = reports.map(report => this.#poolIdentity(report));
+		if (identities.every(identity => identity === undefined)) return identities.map(() => undefined);
+		const secret = usagePoolSecret(this.#deps.poolKeyPath);
+		if (!secret) return identities.map(() => undefined);
+		const historyByProvider = new Map<Provider, UsageHistoryEntry[]>();
+		return reports.map((report, index) => {
+			const identity = identities[index];
+			if (identity === undefined) return undefined;
+			let rows = historyByProvider.get(report.provider);
+			if (!rows) {
+				rows = this.history({ provider: report.provider, sinceMs: historySinceMs });
+				historyByProvider.set(report.provider, rows);
+			}
+			return {
+				pool: usagePoolKey(secret, report.provider, identity),
+				// History rows are keyed by `usageCacheIdentity`, which equals the stable identity here.
+				history: rows
+					.filter(row => row.accountKey === identity)
+					.map(row => ({
+						limitId: row.limitId,
+						recordedAt: row.recordedAt,
+						...(row.usedFraction === undefined ? {} : { usedFraction: row.usedFraction }),
+						...(row.resetsAt === undefined ? {} : { resetsAt: row.resetsAt }),
+					})),
+			};
+		});
+	}
+
+	/**
+	 * The stable identity of the one account `report` speaks for: every stored row it was probed as
+	 * (`metadata.credentialId`, or `credentialIds` after a same-account merge) is an OAuth login with a
+	 * stable identifier, they agree, and the report's own identifiers match them. The provider id is
+	 * the billing authority: its usage endpoint answered for that login.
+	 */
+	#poolIdentity(report: UsageReport): string | undefined {
+		const metadata = report.metadata;
+		const ids = Array.isArray(metadata?.credentialIds)
+			? metadata.credentialIds
+			: typeof metadata?.credentialId === "number"
+				? [metadata.credentialId]
+				: [];
+		if (ids.length === 0) return undefined;
+		const entries = this.#deps.pool.entries(report.provider);
+		let identity: string | undefined;
+		for (const id of ids) {
+			const credential = entries.find(entry => entry.id === id)?.credential;
+			if (credential?.type !== "oauth" || !matchesUsageAccount(report, credential, { allowOrgOnly: true })) {
+				return undefined;
+			}
+			const candidate = usageStableIdentity(buildUsageCredential(credential));
+			if (candidate === undefined || (identity !== undefined && candidate !== identity)) return undefined;
+			identity = candidate;
+		}
+		return identity;
 	}
 
 	/**

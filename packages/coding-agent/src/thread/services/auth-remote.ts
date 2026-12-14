@@ -402,6 +402,7 @@ class RemoteUsage
 		{
 			invalidate: "call",
 			history: "callSync",
+			pools: "callSync",
 			observe: "notify",
 			recordClient: "callSync",
 			clientSummary: "callSync",

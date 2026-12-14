@@ -360,6 +360,7 @@ class LocalAuthStorageBackend implements AuthStorageBackend {
 			fetch: options.usageFetch ?? fetch,
 			requestTimeoutMs: options.usageRequestTimeoutMs ?? DEFAULT_USAGE_REQUEST_TIMEOUT_MS,
 			requestKey: provider => keys.peek(provider),
+			poolKeyPath: options.usagePoolKeyPath,
 			logger:
 				options.usageLogger ??
 				({

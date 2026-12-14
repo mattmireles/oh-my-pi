@@ -3681,6 +3681,78 @@ pub struct SubscriptionUsage {
 	pub plan: Option<String>,
 }
 
+/// `blocked`: a provider refusal holds the account until its reset. `exhausted`: the provider said so or the amounts are used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SubscriptionLimitStatus {
+	#[serde(rename = "ok")]
+	Ok,
+	#[serde(rename = "warning")]
+	Warning,
+	#[serde(rename = "exhausted")]
+	Exhausted,
+	#[serde(rename = "blocked")]
+	Blocked,
+	#[serde(rename = "unknown")]
+	Unknown,
+}
+
+impl SubscriptionLimitStatus {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Ok => "ok",
+			Self::Warning => "warning",
+			Self::Exhausted => "exhausted",
+			Self::Blocked => "blocked",
+			Self::Unknown => "unknown",
+		}
+	}
+}
+
+/// One limit window of a subscription pool. Absent fields are unknown, never zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionPoolLimit {
+	/// The provider's limit id; with `sharedGroup` it names one window.
+	pub id: String,
+	/// When the provider reported this window, epoch ms.
+	#[serde(rename = "fetchedAt")]
+	pub fetched_at: f64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub label: Option<String>,
+	/// The only model the limit applies to; absent, every model the pool serves.
+	#[serde(rename = "modelId", default, skip_serializing_if = "Option::is_none")]
+	pub model_id: Option<String>,
+	/// Routing copies of one upstream quota share this; count the window once.
+	#[serde(rename = "sharedGroup", default, skip_serializing_if = "Option::is_none")]
+	pub shared_group: Option<String>,
+	#[serde(rename = "durationMs", default, skip_serializing_if = "Option::is_none")]
+	pub duration_ms: Option<f64>,
+	#[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
+	pub resets_at: Option<f64>,
+	#[serde(rename = "usedFraction", default, skip_serializing_if = "Option::is_none")]
+	pub used_fraction: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub status: Option<SubscriptionLimitStatus>,
+	/// The provider states the limit has no cap.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub uncapped: Option<bool>,
+	/// Median recent hourly increase of `usedFraction`; absent below three measured intervals.
+	#[serde(rename = "historicalRate", default, skip_serializing_if = "Option::is_none")]
+	pub historical_rate: Option<f64>,
+	#[serde(rename = "rateIntervals", default, skip_serializing_if = "Option::is_none")]
+	pub rate_intervals: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionPool {
+	/// Opaque installation-local key; never an account id, email, selector or secret.
+	pub pool: String,
+	pub provider: String,
+	pub limits: Vec<SubscriptionPoolLimit>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub plan: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RevertResult {
 	pub restored: Vec<String>,
@@ -6214,6 +6286,12 @@ pub struct GetBranchMessagesResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetSubscriptionUsageResult {
 	pub providers: Vec<SubscriptionUsage>,
+	/// When the server answered, epoch ms.
+	#[serde(rename = "sampledAt", default, skip_serializing_if = "Option::is_none")]
+	pub sampled_at: Option<f64>,
+	/// Per subscription, before the per-provider flattening: every limit window it charges, for a scheduler.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub pools: Option<Vec<SubscriptionPool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

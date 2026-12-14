@@ -3373,6 +3373,104 @@ func (v *SubscriptionUsage) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+// `blocked`: a provider refusal holds the account until its reset. `exhausted`: the provider said so or the amounts are used up.
+type SubscriptionLimitStatus string
+
+const (
+	SubscriptionLimitStatusOk        SubscriptionLimitStatus = "ok"
+	SubscriptionLimitStatusWarning   SubscriptionLimitStatus = "warning"
+	SubscriptionLimitStatusExhausted SubscriptionLimitStatus = "exhausted"
+	SubscriptionLimitStatusBlocked   SubscriptionLimitStatus = "blocked"
+	SubscriptionLimitStatusUnknown   SubscriptionLimitStatus = "unknown"
+)
+
+func (v *SubscriptionLimitStatus) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "SubscriptionLimitStatus")
+	if err != nil {
+		return err
+	}
+	switch value := SubscriptionLimitStatus(s); value {
+	case SubscriptionLimitStatusOk, SubscriptionLimitStatusWarning, SubscriptionLimitStatusExhausted, SubscriptionLimitStatusBlocked, SubscriptionLimitStatusUnknown:
+		*v = value
+		return nil
+	}
+	return unknownValue("SubscriptionLimitStatus", s)
+}
+
+// One limit window of a subscription pool. Absent fields are unknown, never zero.
+type SubscriptionPoolLimit struct {
+	// The provider's limit id; with `sharedGroup` it names one window.
+	ID string `json:"id"`
+	// When the provider reported this window, epoch ms.
+	FetchedAt float64 `json:"fetchedAt"`
+	Label     *string `json:"label,omitempty"`
+	// The only model the limit applies to; absent, every model the pool serves.
+	ModelID *string `json:"modelId,omitempty"`
+	// Routing copies of one upstream quota share this; count the window once.
+	SharedGroup  *string                  `json:"sharedGroup,omitempty"`
+	DurationMs   *float64                 `json:"durationMs,omitempty"`
+	ResetsAt     *float64                 `json:"resetsAt,omitempty"`
+	UsedFraction *float64                 `json:"usedFraction,omitempty"`
+	Status       *SubscriptionLimitStatus `json:"status,omitempty"`
+	// The provider states the limit has no cap.
+	Uncapped *bool `json:"uncapped,omitempty"`
+	// Median recent hourly increase of `usedFraction`; absent below three measured intervals.
+	HistoricalRate *float64 `json:"historicalRate,omitempty"`
+	RateIntervals  *int64   `json:"rateIntervals,omitempty"`
+}
+
+func (v *SubscriptionPoolLimit) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SubscriptionPoolLimit", v.decodeFrom)
+}
+
+func (v *SubscriptionPoolLimit) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SubscriptionPoolLimit
+	d := fieldDecoder{raw: raw, owner: "SubscriptionPoolLimit"}
+	d.required("id", &out.ID)
+	d.required("fetchedAt", &out.FetchedAt)
+	d.optional("label", &out.Label)
+	d.optional("modelId", &out.ModelID)
+	d.optional("sharedGroup", &out.SharedGroup)
+	d.optional("durationMs", &out.DurationMs)
+	d.optional("resetsAt", &out.ResetsAt)
+	d.optional("usedFraction", &out.UsedFraction)
+	d.optional("status", &out.Status)
+	d.optional("uncapped", &out.Uncapped)
+	d.optional("historicalRate", &out.HistoricalRate)
+	d.optional("rateIntervals", &out.RateIntervals)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type SubscriptionPool struct {
+	// Opaque installation-local key; never an account id, email, selector or secret.
+	Pool     string                  `json:"pool"`
+	Provider string                  `json:"provider"`
+	Limits   []SubscriptionPoolLimit `json:"limits"`
+	Plan     *string                 `json:"plan,omitempty"`
+}
+
+func (v *SubscriptionPool) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SubscriptionPool", v.decodeFrom)
+}
+
+func (v *SubscriptionPool) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SubscriptionPool
+	d := fieldDecoder{raw: raw, owner: "SubscriptionPool"}
+	d.required("pool", &out.Pool)
+	d.required("provider", &out.Provider)
+	d.required("limits", &out.Limits)
+	d.optional("plan", &out.Plan)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type RevertResult struct {
 	Restored []string         `json:"restored"`
 	Skipped  []FileRevertSkip `json:"skipped"`
@@ -8408,6 +8506,10 @@ func (v *GetBranchMessagesResult) decodeFrom(raw map[string]json.RawMessage) err
 
 type GetSubscriptionUsageResult struct {
 	Providers []SubscriptionUsage `json:"providers"`
+	// When the server answered, epoch ms.
+	SampledAt *float64 `json:"sampledAt,omitempty"`
+	// Per subscription, before the per-provider flattening: every limit window it charges, for a scheduler.
+	Pools []SubscriptionPool `json:"pools,omitempty"`
 }
 
 func (v *GetSubscriptionUsageResult) UnmarshalJSON(data []byte) error {
@@ -8418,6 +8520,8 @@ func (v *GetSubscriptionUsageResult) decodeFrom(raw map[string]json.RawMessage) 
 	var out GetSubscriptionUsageResult
 	d := fieldDecoder{raw: raw, owner: "GetSubscriptionUsageResult"}
 	d.required("providers", &out.Providers)
+	d.optional("sampledAt", &out.SampledAt)
+	d.optional("pools", &out.Pools)
 	if d.err != nil {
 		return d.err
 	}

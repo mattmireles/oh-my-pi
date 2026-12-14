@@ -389,7 +389,14 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{
 		name: "get_subscription_usage",
 		doc: "Usage of each signed-in subscription: every quantitative window with the fraction used.",
-		result: { providers: "SubscriptionUsage[]" },
+		result: {
+			providers: "SubscriptionUsage[]",
+			"sampledAt?": doc("number", "When the server answered, epoch ms."),
+			"pools?": doc(
+				"SubscriptionPool[]",
+				"Per subscription, before the per-provider flattening: every limit window it charges, for a scheduler.",
+			),
+		},
 		unwrap: "providers",
 	},
 	{

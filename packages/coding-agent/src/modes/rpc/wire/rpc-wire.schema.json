@@ -3631,6 +3631,95 @@
 				"windows"
 			]
 		},
+		"SubscriptionLimitStatus": {
+			"enum": [
+				"ok",
+				"warning",
+				"exhausted",
+				"blocked",
+				"unknown"
+			],
+			"type": "string",
+			"description": "`blocked`: a provider refusal holds the account until its reset. `exhausted`: the provider said so or the amounts are used up."
+		},
+		"SubscriptionPoolLimit": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"description": "The provider's limit id; with `sharedGroup` it names one window."
+				},
+				"fetchedAt": {
+					"type": "number",
+					"description": "When the provider reported this window, epoch ms."
+				},
+				"label": {
+					"type": "string"
+				},
+				"modelId": {
+					"type": "string",
+					"description": "The only model the limit applies to; absent, every model the pool serves."
+				},
+				"sharedGroup": {
+					"type": "string",
+					"description": "Routing copies of one upstream quota share this; count the window once."
+				},
+				"durationMs": {
+					"type": "number"
+				},
+				"resetsAt": {
+					"type": "number"
+				},
+				"usedFraction": {
+					"type": "number"
+				},
+				"status": {
+					"$ref": "#/$defs/SubscriptionLimitStatus"
+				},
+				"uncapped": {
+					"type": "boolean",
+					"description": "The provider states the limit has no cap."
+				},
+				"historicalRate": {
+					"type": "number",
+					"description": "Median recent hourly increase of `usedFraction`; absent below three measured intervals."
+				},
+				"rateIntervals": {
+					"type": "integer"
+				}
+			},
+			"required": [
+				"id",
+				"fetchedAt"
+			],
+			"description": "One limit window of a subscription pool. Absent fields are unknown, never zero."
+		},
+		"SubscriptionPool": {
+			"type": "object",
+			"properties": {
+				"pool": {
+					"type": "string",
+					"description": "Opaque installation-local key; never an account id, email, selector or secret."
+				},
+				"provider": {
+					"type": "string"
+				},
+				"limits": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SubscriptionPoolLimit"
+					}
+				},
+				"plan": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"pool",
+				"provider",
+				"limits"
+			]
+		},
 		"RevertResult": {
 			"type": "object",
 			"properties": {
@@ -7907,6 +7996,17 @@
 					"items": {
 						"$ref": "#/$defs/SubscriptionUsage"
 					}
+				},
+				"sampledAt": {
+					"type": "number",
+					"description": "When the server answered, epoch ms."
+				},
+				"pools": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SubscriptionPool"
+					},
+					"description": "Per subscription, before the per-provider flattening: every limit window it charges, for a scheduler."
 				}
 			},
 			"required": [

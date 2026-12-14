@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `usage.pools(reports)` gives each usage report an opaque, installation-local subscription key and that subscription's recorded history, for hosts that schedule work across subscriptions; a report no stored login with a stable identity verifiably speaks for gets none
+- Usage limits mark a cap the provider states is unlimited (`uncapped`, GitHub Copilot)
+
 ### Fixed
 
 - A transient error carrying `x-should-retry: false` now goes straight to the fallback chain (or ends the turn) instead of being retried on the same model ([#22735](https://github.com/can1357/oh-my-pi/issues/22735))

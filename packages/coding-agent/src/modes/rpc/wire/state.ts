@@ -346,6 +346,36 @@ export const stateDefs = {
 	FileRevertSkip: { path: "string", reason: "string" },
 	SubscriptionWindow: { label: "string", usedFraction: "number", "resetsAt?": "number" },
 	SubscriptionUsage: { provider: "string", "plan?": "string", windows: "SubscriptionWindow[]" },
+	SubscriptionLimitStatus: doc(
+		"'ok' | 'warning' | 'exhausted' | 'blocked' | 'unknown'",
+		"`blocked`: a provider refusal holds the account until its reset. `exhausted`: the provider said so or the amounts are used up.",
+	),
+	SubscriptionPoolLimit: doc(
+		{
+			id: doc("string", "The provider's limit id; with `sharedGroup` it names one window."),
+			"label?": "string",
+			"modelId?": doc("string", "The only model the limit applies to; absent, every model the pool serves."),
+			"sharedGroup?": doc("string", "Routing copies of one upstream quota share this; count the window once."),
+			"durationMs?": "number",
+			"resetsAt?": "number",
+			"usedFraction?": "number",
+			"status?": "SubscriptionLimitStatus",
+			"uncapped?": doc("boolean", "The provider states the limit has no cap."),
+			fetchedAt: doc("number", "When the provider reported this window, epoch ms."),
+			"historicalRate?": doc(
+				"number",
+				"Median recent hourly increase of `usedFraction`; absent below three measured intervals.",
+			),
+			"rateIntervals?": "number.integer",
+		},
+		"One limit window of a subscription pool. Absent fields are unknown, never zero.",
+	),
+	SubscriptionPool: {
+		pool: doc("string", "Opaque installation-local key; never an account id, email, selector or secret."),
+		provider: "string",
+		"plan?": "string",
+		limits: "SubscriptionPoolLimit[]",
+	},
 	RevertResult: { restored: "string[]", skipped: "FileRevertSkip[]" },
 	BranchResult: { text: "string", cancelled: "boolean" },
 	NavigateTreeResult: {

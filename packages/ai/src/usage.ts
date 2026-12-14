@@ -84,6 +84,8 @@ export interface UsageLimit {
 	/** Informational breakdown of this limit's consumption, excluded from quota decisions. */
 	modelUsages?: UsageModelShare[];
 	notes?: string[];
+	/** The provider states this limit has no cap, unlike a limit that merely reports no amounts. */
+	uncapped?: boolean;
 }
 
 /**
@@ -235,6 +237,28 @@ export interface UsageHistoryQuery {
 	sinceMs?: number;
 }
 
+/** One recorded snapshot of a limit window in a {@link UsagePoolBinding}'s history. */
+export interface UsagePoolSample {
+	/** {@link UsageLimit.id} of the recorded window. */
+	limitId: string;
+	/** Epoch ms the report was fetched. */
+	recordedAt: number;
+	usedFraction?: number;
+	/** Epoch ms the window resets, when known. */
+	resetsAt?: number;
+}
+
+/**
+ * The subscription a usage report speaks for, safe to hand to a scheduler: an opaque
+ * installation-local key instead of any account identifier, email or credential.
+ */
+export interface UsagePoolBinding {
+	/** HMAC-SHA256 hex of the verified billing authority and stable account/organization identity. */
+	pool: string;
+	/** That account's recorded snapshots since the requested time, oldest first. */
+	history: UsagePoolSample[];
+}
+
 /**
  * Aggregated request usage a client observed for one (provider, model) pair.
  * Clients fold every completed request into per-pair buckets and flush them to
@@ -359,6 +383,7 @@ export const usageLimitSchema = type({
 	"status?": usageStatusSchema,
 	"modelUsages?": usageModelSharesSchema,
 	"notes?": "string[]",
+	"uncapped?": "boolean",
 });
 
 export const usageResetCreditDetailSchema = type({

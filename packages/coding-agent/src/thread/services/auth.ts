@@ -286,6 +286,7 @@ function serveAuthStorage(state: PeerAuthState): RpcServe<AuthStorage, AuthStora
 			storage.usage.ingestHeaders(provider, headers, options),
 		"usage.invalidate": (storage, provider, signal) => storage.usage.invalidate(provider, signal),
 		"usage.history": (storage, query) => storage.usage.history(query),
+		"usage.pools": (storage, reports, historySinceMs) => storage.usage.pools(reports, historySinceMs),
 		"usage.observe": (storage, entry) => storage.usage.observe(entry),
 		"usage.recordClient": (storage, report) => storage.usage.recordClient(report),
 		"usage.clientSummary": (storage, sinceMs) => storage.usage.clientSummary(sinceMs),

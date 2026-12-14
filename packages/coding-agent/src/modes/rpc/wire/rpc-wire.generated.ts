@@ -776,6 +776,39 @@ export interface SubscriptionUsage {
 	plan?: string;
 }
 
+/** `blocked`: a provider refusal holds the account until its reset. `exhausted`: the provider said so or the amounts are used up. */
+export type SubscriptionLimitStatus = "ok" | "warning" | "exhausted" | "blocked" | "unknown";
+
+/** One limit window of a subscription pool. Absent fields are unknown, never zero. */
+export interface SubscriptionPoolLimit {
+	/** The provider's limit id; with `sharedGroup` it names one window. */
+	id: string;
+	/** When the provider reported this window, epoch ms. */
+	fetchedAt: number;
+	label?: string;
+	/** The only model the limit applies to; absent, every model the pool serves. */
+	modelId?: string;
+	/** Routing copies of one upstream quota share this; count the window once. */
+	sharedGroup?: string;
+	durationMs?: number;
+	resetsAt?: number;
+	usedFraction?: number;
+	status?: SubscriptionLimitStatus;
+	/** The provider states the limit has no cap. */
+	uncapped?: boolean;
+	/** Median recent hourly increase of `usedFraction`; absent below three measured intervals. */
+	historicalRate?: number;
+	rateIntervals?: number;
+}
+
+export interface SubscriptionPool {
+	/** Opaque installation-local key; never an account id, email, selector or secret. */
+	pool: string;
+	provider: string;
+	limits: SubscriptionPoolLimit[];
+	plan?: string;
+}
+
 export interface RevertResult {
 	restored: string[];
 	skipped: FileRevertSkip[];
@@ -2123,6 +2156,10 @@ export interface GetBranchMessagesResult {
 
 export interface GetSubscriptionUsageResult {
 	providers: SubscriptionUsage[];
+	/** When the server answered, epoch ms. */
+	sampledAt?: number;
+	/** Per subscription, before the per-provider flattening: every limit window it charges, for a scheduler. */
+	pools?: SubscriptionPool[];
 }
 
 export interface GetFileChangesParams {

@@ -71,6 +71,7 @@ import type {
 	UsageHistoryEntry,
 	UsageHistoryQuery,
 	UsageLimitMarkResult,
+	UsagePoolBinding,
 	UsageProvider,
 	UsageReport,
 	SimpleStreamOptions,
@@ -258,6 +259,10 @@ export type AuthStorageProtocol = {
 	>;
 	"usage.invalidate": RpcMethod<[provider?: string, signal?: AbortSignal], void>;
 	"usage.history": RpcMethod<[query?: UsageHistoryQuery], UsageHistoryEntry[]>;
+	"usage.pools": RpcMethod<
+		[reports: readonly UsageReport[], historySinceMs?: number],
+		Array<UsagePoolBinding | undefined>
+	>;
 	"usage.observe": RpcMethod<[entry: ObservedUsageInput], void>;
 	"usage.recordClient": RpcMethod<[report: ClientUsageReport], boolean>;
 	"usage.clientSummary": RpcMethod<[sinceMs: number], ClientUsageSummary>;

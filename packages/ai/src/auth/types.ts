@@ -16,6 +16,7 @@ import type {
 	UsageHistoryEntry,
 	UsageHistoryQuery,
 	UsageLogger,
+	UsagePoolBinding,
 	UsageProvider,
 	UsageReport,
 	UsageResetCredit,
@@ -358,6 +359,8 @@ export type AuthStorageOptions = {
 	copilotBillingProbe?: boolean;
 	usageRequestTimeoutMs?: number;
 	usageLogger?: UsageLogger;
+	/** Where the installation's subscription pool-key secret lives; defaults to `usage-pool.key` in the agent dir. */
+	usagePoolKeyPath?: string;
 	/**
 	 * Resolve a config value (API key, header value, etc.) to an actual value.
 	 * - coding-agent injects its resolveConfigValue (supports "!command" syntax via omp-natives)
@@ -1439,6 +1442,13 @@ export interface UsageApi {
 	 * store has no durable history (e.g. a broker-backed remote store).
 	 */
 	history(query?: UsageHistoryQuery): UsageHistoryEntry[];
+	/**
+	 * The subscription pool of each report (same order), for a host scheduling work across
+	 * subscriptions, with the pool's history since `historySinceMs`. Undefined for a report that no
+	 * single stored OAuth login with a stable account, email or organization identifier verifiably
+	 * speaks for — its quota is unknown, never a pool of its own.
+	 */
+	pools(reports: readonly UsageReport[], historySinceMs?: number): Array<UsagePoolBinding | undefined>;
 	/**
 	 * Forward one completed request's usage to the store's observer hook.
 	 * Broker-backed stores batch these into per-install reports so the broker

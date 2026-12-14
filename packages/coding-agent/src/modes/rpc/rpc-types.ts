@@ -4,7 +4,7 @@
  * Commands are sent as JSON lines on stdin.
  * Responses and events are emitted as JSON lines on stdout.
  */
-import type { SubscriptionUsage } from "./rpc-usage";
+import type { SubscriptionPool, SubscriptionUsage } from "./rpc-usage";
 import type { FileChange, RevertResult } from "../../commit/selective/file-history";
 import type { AgentMessage, AgentToolResult, ThinkingLevel, ToolLoadMode } from "@oh-my-pi/pi-agent-core";
 import type { CompactionResult } from "@oh-my-pi/pi-agent-core/compaction";
@@ -710,7 +710,7 @@ export type RpcResponse =
 			type: "response";
 			command: "get_subscription_usage";
 			success: true;
-			data: { providers: SubscriptionUsage[] };
+			data: { providers: SubscriptionUsage[]; sampledAt?: number; pools?: SubscriptionPool[] };
 	  }
 	| {
 			id?: string;

@@ -141,6 +141,12 @@ _SLOW_MODE_SCOPE_VALUES: Final[frozenset[str]] = frozenset({"session", "global"}
 _decode_slow_mode_scope = cast("Decoder[SlowModeScope]", literal(_SLOW_MODE_SCOPE_VALUES))
 
 
+SubscriptionLimitStatus: TypeAlias = Literal["ok", "warning", "exhausted", "blocked", "unknown"]
+"""`blocked`: a provider refusal holds the account until its reset. `exhausted`: the provider said so or the amounts are used up."""
+_SUBSCRIPTION_LIMIT_STATUS_VALUES: Final[frozenset[str]] = frozenset({"ok", "warning", "exhausted", "blocked", "unknown"})
+_decode_subscription_limit_status = cast("Decoder[SubscriptionLimitStatus]", literal(_SUBSCRIPTION_LIMIT_STATUS_VALUES))
+
+
 BtwStatus: TypeAlias = Literal["running", "complete", "cancelled", "error", "interrupted"]
 """Side-question turn lifecycle; `interrupted` marks a turn whose process died while it ran."""
 _BTW_STATUS_VALUES: Final[frozenset[str]] = frozenset({"running", "complete", "cancelled", "error", "interrupted"})
@@ -956,6 +962,38 @@ class SubscriptionWindow:
 class SubscriptionUsage:
     provider: str
     windows: tuple[SubscriptionWindow, ...]
+    plan: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class SubscriptionPoolLimit:
+    """One limit window of a subscription pool. Absent fields are unknown, never zero."""
+    id: str
+    """The provider's limit id; with `sharedGroup` it names one window."""
+    fetched_at: float
+    """When the provider reported this window, epoch ms."""
+    label: str | None = None
+    model_id: str | None = None
+    """The only model the limit applies to; absent, every model the pool serves."""
+    shared_group: str | None = None
+    """Routing copies of one upstream quota share this; count the window once."""
+    duration_ms: float | None = None
+    resets_at: float | None = None
+    used_fraction: float | None = None
+    status: SubscriptionLimitStatus | None = None
+    uncapped: bool | None = None
+    """The provider states the limit has no cap."""
+    historical_rate: float | None = None
+    """Median recent hourly increase of `usedFraction`; absent below three measured intervals."""
+    rate_intervals: int | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class SubscriptionPool:
+    pool: str
+    """Opaque installation-local key; never an account id, email, selector or secret."""
+    provider: str
+    limits: tuple[SubscriptionPoolLimit, ...]
     plan: str | None = None
 
 
@@ -2595,6 +2633,34 @@ def parse_subscription_usage(value: object, path: str = "SubscriptionUsage") -> 
     return SubscriptionUsage(
         provider=required(payload, "provider", decode_str, path),
         windows=required(payload, "windows", array(parse_subscription_window), path),
+        plan=optional(payload, "plan", decode_str, path),
+    )
+
+
+def parse_subscription_pool_limit(value: object, path: str = "SubscriptionPoolLimit") -> SubscriptionPoolLimit:
+    payload = expect_object(value, path)
+    return SubscriptionPoolLimit(
+        id=required(payload, "id", decode_str, path),
+        fetched_at=required(payload, "fetchedAt", decode_float, path),
+        label=optional(payload, "label", decode_str, path),
+        model_id=optional(payload, "modelId", decode_str, path),
+        shared_group=optional(payload, "sharedGroup", decode_str, path),
+        duration_ms=optional(payload, "durationMs", decode_float, path),
+        resets_at=optional(payload, "resetsAt", decode_float, path),
+        used_fraction=optional(payload, "usedFraction", decode_float, path),
+        status=optional(payload, "status", _decode_subscription_limit_status, path),
+        uncapped=optional(payload, "uncapped", decode_bool, path),
+        historical_rate=optional(payload, "historicalRate", decode_float, path),
+        rate_intervals=optional(payload, "rateIntervals", decode_int, path),
+    )
+
+
+def parse_subscription_pool(value: object, path: str = "SubscriptionPool") -> SubscriptionPool:
+    payload = expect_object(value, path)
+    return SubscriptionPool(
+        pool=required(payload, "pool", decode_str, path),
+        provider=required(payload, "provider", decode_str, path),
+        limits=required(payload, "limits", array(parse_subscription_pool_limit), path),
         plan=optional(payload, "plan", decode_str, path),
     )
 
@@ -4827,6 +4893,9 @@ __all__ = [
     "SubagentSnapshot",
     "SubagentStatus",
     "SubagentSubscriptionLevel",
+    "SubscriptionLimitStatus",
+    "SubscriptionPool",
+    "SubscriptionPoolLimit",
     "SubscriptionUsage",
     "SubscriptionWindow",
     "TextContent",
@@ -5022,6 +5091,8 @@ __all__ = [
     "parse_subagent_progress_event",
     "parse_subagent_progress_payload",
     "parse_subagent_snapshot",
+    "parse_subscription_pool",
+    "parse_subscription_pool_limit",
     "parse_subscription_usage",
     "parse_subscription_window",
     "parse_text_content",

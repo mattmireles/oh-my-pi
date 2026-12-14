@@ -132,6 +132,36 @@ export function buildUsageCredential(credential: AuthCredential): UsageCredentia
 
 /** Build a stable usage account key; used by cache and usage probes. */
 export function usageCacheIdentity(credential: UsageCredential): string {
+	const parts = usageIdentityParts(credential);
+	// Only fall back to a secret-derived key when a stable account identifier is
+	// unavailable. Including the token hash when accountId/email/orgId are present
+	// causes cache misses on every OAuth refresh — usage data is per-account (or
+	// per-org for org-only OAuth rows), not per-token.
+	if (!hasStableUsageIdentifier(credential)) {
+		const secret = credential.apiKey?.trim() || credential.refreshToken?.trim() || credential.accessToken?.trim();
+		if (secret) {
+			parts.push(`secret:${Bun.hash(secret).toString(16)}`);
+		} else {
+			parts.push("anonymous");
+		}
+	}
+	return parts.join("|");
+}
+
+/**
+ * {@link usageCacheIdentity} of a credential with a stable account, email or organization identifier;
+ * undefined when only a secret-derived fallback could key it. Equal to the `accountKey` usage history
+ * records for that credential. Account-identifying: never leaves the process.
+ */
+export function usageStableIdentity(credential: UsageCredential): string | undefined {
+	return hasStableUsageIdentifier(credential) ? usageIdentityParts(credential).join("|") : undefined;
+}
+
+function hasStableUsageIdentifier(credential: UsageCredential): boolean {
+	return Boolean(credential.accountId?.trim() || credential.email?.trim() || credential.orgId?.trim());
+}
+
+function usageIdentityParts(credential: UsageCredential): string[] {
 	const parts: string[] = [credential.type];
 	const accountId = credential.accountId?.trim();
 	if (accountId) parts.push(`account:${accountId}`);
@@ -146,20 +176,7 @@ export function usageCacheIdentity(credential: UsageCredential): string {
 	if (credential.region) parts.push(`region:${credential.region}`);
 	if (credential.inferenceRegion) parts.push(`inference:${credential.inferenceRegion}`);
 	if (credential.activeOrganizationId) parts.push(`selected-org:${credential.activeOrganizationId}`);
-	// Only fall back to a secret-derived key when a stable account identifier is
-	// unavailable. Including the token hash when accountId/email/orgId are present
-	// causes cache misses on every OAuth refresh — usage data is per-account (or
-	// per-org for org-only OAuth rows), not per-token.
-	const hasStableIdentifier = Boolean(accountId || email || orgId);
-	if (!hasStableIdentifier) {
-		const secret = credential.apiKey?.trim() || credential.refreshToken?.trim() || credential.accessToken?.trim();
-		if (secret) {
-			parts.push(`secret:${Bun.hash(secret).toString(16)}`);
-		} else {
-			parts.push("anonymous");
-		}
-	}
-	return parts.join("|");
+	return parts;
 }
 
 /** Build one provider usage request; used by usage and health services. */

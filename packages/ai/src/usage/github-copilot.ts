@@ -248,6 +248,7 @@ function buildLimitFromQuota(
 		amount,
 		status: deriveStatus(amount, quota.unlimited),
 		notes: notes.length > 0 ? notes : undefined,
+		...(quota.unlimited ? { uncapped: true } : {}),
 	};
 }
 
