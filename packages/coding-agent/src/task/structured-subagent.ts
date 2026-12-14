@@ -452,7 +452,7 @@ function preflightPerCallModel(
 		agentSource: agent.source,
 		parentModelPattern,
 		matchPreferences: structuredClone(getModelMatchPreferences(settings.grantAuthority())),
-		// A managed child is granted only through the operator's task.managedGrants (amendment C1).
+		// A managed child is approved as managed: the host policy chose its route.
 		...(managedRootFor(request.session) && !managedExemption(request.session, { agent }) ? { managed: true } : {}),
 	};
 	// A cold registry is checked again in the executor once models are loaded.

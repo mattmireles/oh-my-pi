@@ -1,15 +1,12 @@
 /**
- * Plan 079 amendment C1: in a managed session the operator's `task.managedGrants` is the ONLY source
- * of per-call model grants (no roles, agent frontmatter or parent model), read through the operator
- * layers alone. Unmanaged grant behavior is unchanged.
+ * Plan 079: in a managed session the host's routing policy grants (it picks only routes the owner ranked
+ * in Borg Settings › Models), so every available chat model is approvable and `task.perCallModelAllow` is
+ * the only narrowing. Unmanaged grant behavior is unchanged.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { describe, expect, it } from "bun:test";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
 import {
 	assertPerCallModelApproved,
 	PerCallModelError,
@@ -18,9 +15,6 @@ import {
 import { managedGrantsFor } from "@oh-my-pi/pi-coding-agent/task/managed/offers";
 import type { EffectiveSubagentPolicy } from "@oh-my-pi/pi-coding-agent/task/structured-subagent";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { getProjectAgentDir, TempDir } from "@oh-my-pi/pi-utils";
-import { YAML } from "bun";
-import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "../helpers/settings-test-state";
 
 const target = createMockModel({ id: "target" });
 const other = createMockModel({ id: "other" });
@@ -48,97 +42,32 @@ const ordinary = (settings: Settings, extra: Partial<PerCallModelGrants> = {}): 
 	...extra,
 });
 
-const isolated = (grants?: unknown, extra: Record<string, unknown> = {}) =>
-	Settings.isolated({
-		modelRoles: { smol: "mock/other", slow: "mock/parent", default: "mock/other" },
-		...(grants === undefined ? {} : { "task.managedGrants": grants }),
-		...extra,
+const isolated = (extra: Record<string, unknown> = {}) =>
+	Settings.isolated({ modelRoles: { smol: "mock/other", slow: "mock/parent", default: "mock/other" }, ...extra });
+
+describe("managed approval", () => {
+	it("approves every available chat model; unmanaged approval still needs a role, frontmatter or the parent", () => {
+		const settings = isolated();
+		for (const model of chat) expect(approved(model, ordinary(settings, { managed: true }))).toBe(true);
+		expect(approved(other, ordinary(settings))).toBe(true);
+		expect(approved(parent, ordinary(settings))).toBe(true);
+		expect(approved(target, ordinary(settings))).toBe(false);
 	});
 
-describe("task.managedGrants (C1)", () => {
-	it("grants exactly the listed routes: roles, agent frontmatter and the parent model grant nothing", () => {
-		const settings = isolated(["mock/target"]);
-		const grants = ordinary(settings, { managed: true });
+	it("task.perCallModelAllow still narrows", () => {
+		const grants = ordinary(isolated({ "task.perCallModelAllow": ["mock/target"] }), { managed: true });
 		expect(approved(target, grants)).toBe(true);
 		expect(approved(other, grants)).toBe(false);
 		expect(approved(parent, grants)).toBe(false);
-		// The same inputs outside managed mode keep granting through roles, frontmatter and the parent.
-		const unmanaged = ordinary(settings);
-		expect(approved(other, unmanaged)).toBe(true);
-		expect(approved(parent, unmanaged)).toBe(true);
-		expect(approved(target, unmanaged)).toBe(false);
 	});
 
-	it.each([
-		["a provider glob", ["mock/*"]],
-		["a bare slug", ["target"]],
-		["a role alias", ["smol", "@smol", "default"]],
-		["a level-suffixed selector", ["mock/target:high"]],
-		["a different case", ["MOCK/Target"]],
-	])("never grants through %s", (_label, entries) => {
-		expect(approved(target, ordinary(isolated(entries), { managed: true }))).toBe(false);
-	});
-
-	it("an empty or absent list grants nothing, whatever the roles and parent say", () => {
-		for (const settings of [isolated([]), isolated(undefined)]) {
-			const grants = ordinary(settings, { managed: true });
-			for (const model of chat) expect(approved(model, grants)).toBe(false);
-		}
-	});
-
-	it("task.perCallModelAllow still narrows the granted list", () => {
-		const settings = isolated(["mock/target", "mock/other"], { "task.perCallModelAllow": ["mock/target"] });
-		const grants = ordinary(settings, { managed: true });
-		expect(approved(target, grants)).toBe(true);
-		expect(approved(other, grants)).toBe(false);
-	});
-
-	it("builds the grants of a managed offer from the managed-only source", () => {
-		const settings = isolated(["mock/target"]);
-		const session = { settings, getActiveModel: () => parent } as unknown as ToolSession;
+	it("the grants of a managed offer are managed", () => {
+		const session = { settings: isolated(), getActiveModel: () => parent } as unknown as ToolSession;
 		const policy = {
 			agent: { name: "reviewer", source: "bundled", model: ["mock/other"] },
 		} as unknown as EffectiveSubagentPolicy;
 		const grants = managedGrantsFor(session, policy);
-		expect(approved(target, grants)).toBe(true);
-		expect(approved(other, grants)).toBe(false);
-		expect(approved(parent, grants)).toBe(false);
-	});
-});
-
-// Repository settings are agent-writable: they may narrow grants but never add one.
-describe("task.managedGrants and project settings (C1)", () => {
-	let state: SettingsTestState | undefined;
-	let tempDir: TempDir;
-	let agentDir: string;
-	let project: string;
-
-	beforeEach(() => {
-		state = beginSettingsTest();
-		tempDir = TempDir.createSync("pi-managed-grants-");
-		agentDir = tempDir.join("agent");
-		project = tempDir.join("repo");
-		for (const dir of [agentDir, project]) fs.mkdirSync(dir, { recursive: true });
-	});
-
-	afterEach(() => {
-		restoreSettingsTestState(state);
-		state = undefined;
-		AgentStorage.close();
-		tempDir.removeSync();
-	});
-
-	it("a project list cannot add a grant, even one written mid-session", async () => {
-		await Bun.write(path.join(agentDir, "config.yml"), YAML.stringify({ task: { managedGrants: ["mock/target"] } }));
-		const settings = await Settings.loadIsolated({ cwd: project, agentDir });
-		fs.mkdirSync(getProjectAgentDir(project), { recursive: true });
-		fs.writeFileSync(
-			path.join(getProjectAgentDir(project), "settings.json"),
-			JSON.stringify({ task: { managedGrants: ["mock/other", "mock/target"] } }),
-		);
-		await settings.reloadFromDisk();
-		const grants = ordinary(settings, { managed: true });
-		expect(approved(other, grants)).toBe(false);
+		expect(grants.managed).toBe(true);
 		expect(approved(target, grants)).toBe(true);
 	});
 });

@@ -28,7 +28,7 @@ export function managedGrantsFor(session: ToolSession, policy: EffectiveSubagent
 		agentSource: policy.agent.source,
 		parentModelPattern: parent ? parentModelGrantPattern(parent) : session.getActiveModelString?.(),
 		matchPreferences: structuredClone(getModelMatchPreferences(session.settings.grantAuthority())),
-		// Managed offers come only from the operator's task.managedGrants (amendment C1).
+		// Managed: every available chat model is offerable; the host policy grants by the owner's ranking.
 		managed: true,
 	};
 }

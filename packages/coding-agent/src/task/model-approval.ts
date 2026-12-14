@@ -32,7 +32,7 @@ import {
 } from "../config/model-resolver";
 import { isKindRole } from "../config/model-roles";
 import type { Settings } from "../config/settings";
-import { cfgTaskDisabledAgents, cfgTaskManagedGrants, cfgTaskPerCallModelAllow } from "./settings";
+import { cfgTaskDisabledAgents, cfgTaskPerCallModelAllow } from "./settings";
 
 /** A per-call model request could not be dispatched or restored. */
 export class PerCallModelError extends Error {
@@ -70,9 +70,9 @@ export interface PerCallModelGrants {
 	/** Spawn-time selector preferences; unrelated later model usage cannot change a grant. */
 	matchPreferences?: ModelMatchPreferences;
 	/**
-	 * Managed routing (Plan 079 C1): grant only the exact routes of the operator's `task.managedGrants`.
-	 * Role values, agent frontmatter and the parent model grant nothing, and globs, role aliases, bare ids
-	 * and level suffixes never match; `task.perCallModelAllow` still narrows.
+	 * Managed routing (Plan 079): the host's routing policy grants. It picks only routes the owner ranked in the
+	 * row's tier (Borg Settings › Models) from the offers this engine builds, so every available chat model is
+	 * offerable here; role values and agent frontmatter add nothing, and `task.perCallModelAllow` still narrows.
 	 */
 	managed?: boolean;
 }
@@ -310,11 +310,8 @@ function computeGranted(
 	catalog: Model<Api>[],
 ): boolean {
 	if (!allowlistsAdmitIdentity(perCallAllowlists(grants.settings), target)) return false;
-	if (grants.managed) {
-		// `target` is the model's canonical identity, so only an entry spelling exactly that grants it: no
-		// glob, role alias, bare id, level suffix or other spelling can match.
-		return cfgTaskManagedGrants.get(grants.settings.grantAuthority()).some(entry => entry.trim() === target);
-	}
+	// Managed: the host policy chose `target` from this engine's offers, or will; the allowlist above is the only narrowing.
+	if (grants.managed) return true;
 	return perCallModelGrantPatterns(grants).some(pattern => {
 		// Full-catalog literals win even when unavailable, so :low and [1m] never broaden a grant.
 		const exact = exactIdentity(pattern, catalog);

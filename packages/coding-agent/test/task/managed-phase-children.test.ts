@@ -106,7 +106,7 @@ async function harness(options: {
 		"task.workerThreads": 0,
 		"compaction.enabled": false,
 		"retry.enabled": false,
-		"task.managedGrants": options.models.map(model => `${model.provider}/${model.id}`),
+		"task.perCallModelAllow": options.models.map(model => `${model.provider}/${model.id}`),
 	});
 	const script = dir.join("fake-policy.js");
 	const configPath = dir.join("policy-config.json");

@@ -187,7 +187,7 @@ async function harness(options: {
 		"task.workerThreads": 0,
 		"compaction.enabled": false,
 		"retry.enabled": false,
-		"task.managedGrants": options.grants ?? options.models.map(model => `${model.provider}/${model.id}`),
+		"task.perCallModelAllow": options.grants ?? options.models.map(model => `${model.provider}/${model.id}`),
 		...options.settings,
 	});
 	const script = dir.join("fake-policy.js");
@@ -565,8 +565,8 @@ describe("end_plan_phase (contract §4)", () => {
 	});
 });
 
-describe("managed offers come only from task.managedGrants (C1)", () => {
-	it("offers exactly the granted routes, not role, frontmatter or parent grants", async () => {
+describe("managed offers: every available chat model, narrowed only by task.perCallModelAllow", () => {
+	it("offers the allowed routes, whatever the roles, frontmatter or parent say", async () => {
 		const parent = routeModel(OPUS);
 		const sonnet = routeModel(SONNET);
 		const sol = routeModel(SOL);
@@ -588,14 +588,14 @@ describe("managed offers come only from task.managedGrants (C1)", () => {
 		}
 	});
 
-	it("an empty list pauses every managed call with the remedy, and nothing is sent", async () => {
+	it("an allowlist that admits nothing pauses every managed call with the remedy, and nothing is sent", async () => {
 		const parent = routeModel(OPUS);
 		const sonnet = routeModel(SONNET);
-		const h = await harness({ parent, models: [sonnet], grants: [] });
+		const h = await harness({ parent, models: [sonnet], grants: ["mock/none"] });
 		const result = await h.runTask([{ name: "Ordinary" }]);
 		expect(result.isError).toBe(true);
 		expect(result.text).toMatch(/no-grant/);
-		expect(result.text).toContain("task.managedGrants");
+		expect(result.text).toContain("task.perCallModelAllow");
 		const dispatch = (await h.ops("dispatch"))[0]!;
 		expect((dispatch.agents as Record<string, { offers: unknown[] }>).task!.offers).toEqual([]);
 		expect(sends(parent, sonnet)).toBe(0);
