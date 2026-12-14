@@ -3399,21 +3399,25 @@ func (v *SubscriptionLimitStatus) UnmarshalJSON(data []byte) error {
 
 // One limit window of a subscription pool. Absent fields are unknown, never zero.
 type SubscriptionPoolLimit struct {
-	// The provider's limit id; with `sharedGroup` it names one window.
+	// The provider's limit id; `(pool, sharedGroup ?? "", id)` names one window.
 	ID string `json:"id"`
-	// When the provider reported this window, epoch ms.
+	// When the provider last measured this window, epoch ms; older than the report for a carried-over limit.
 	FetchedAt float64 `json:"fetchedAt"`
 	Label     *string `json:"label,omitempty"`
-	// The only model the limit applies to; absent, every model the pool serves.
-	ModelID *string `json:"modelId,omitempty"`
-	// Routing copies of one upstream quota share this; count the window once.
-	SharedGroup  *string                  `json:"sharedGroup,omitempty"`
-	DurationMs   *float64                 `json:"durationMs,omitempty"`
-	ResetsAt     *float64                 `json:"resetsAt,omitempty"`
+	// The model slugs the limit gates; absent, every model the pool serves.
+	ModelIds []string `json:"modelIds,omitempty"`
+	// Routing copies of one upstream quota share this; count each id once.
+	SharedGroup *string  `json:"sharedGroup,omitempty"`
+	DurationMs  *float64 `json:"durationMs,omitempty"`
+	ResetsAt    *float64 `json:"resetsAt,omitempty"`
+	// `true`: `resetsAt` is only the next incremental regeneration step, not a full renewal. Never sent `false`.
+	Incremental  *bool                    `json:"incremental,omitempty"`
 	UsedFraction *float64                 `json:"usedFraction,omitempty"`
 	Status       *SubscriptionLimitStatus `json:"status,omitempty"`
 	// The provider states the limit has no cap.
 	Uncapped *bool `json:"uncapped,omitempty"`
+	// Fraction (0..1) of the window credential selection keeps in reserve on this account; absent, none.
+	ReserveFraction *float64 `json:"reserveFraction,omitempty"`
 	// Median recent hourly increase of `usedFraction`; absent below three measured intervals.
 	HistoricalRate *float64 `json:"historicalRate,omitempty"`
 	RateIntervals  *int64   `json:"rateIntervals,omitempty"`
@@ -3429,13 +3433,15 @@ func (v *SubscriptionPoolLimit) decodeFrom(raw map[string]json.RawMessage) error
 	d.required("id", &out.ID)
 	d.required("fetchedAt", &out.FetchedAt)
 	d.optional("label", &out.Label)
-	d.optional("modelId", &out.ModelID)
+	d.optional("modelIds", &out.ModelIds)
 	d.optional("sharedGroup", &out.SharedGroup)
 	d.optional("durationMs", &out.DurationMs)
 	d.optional("resetsAt", &out.ResetsAt)
+	d.optional("incremental", &out.Incremental)
 	d.optional("usedFraction", &out.UsedFraction)
 	d.optional("status", &out.Status)
 	d.optional("uncapped", &out.Uncapped)
+	d.optional("reserveFraction", &out.ReserveFraction)
 	d.optional("historicalRate", &out.HistoricalRate)
 	d.optional("rateIntervals", &out.RateIntervals)
 	if d.err != nil {

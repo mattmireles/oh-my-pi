@@ -88,7 +88,7 @@ function buildRequestsLimits(payload: UmansUsagePayload, provider: string): Usag
 		id: "5h",
 		label: "rolling 5h",
 		durationMs: windowSeconds ? windowSeconds * 1000 : 5 * HOUR_MS,
-		...(resetsAt !== undefined ? { resetsAt, resetLabel: "tick" } : {}),
+		...(resetsAt !== undefined ? { resetsAt, resetLabel: "tick", incremental: true } : {}),
 	};
 
 	// Single row: either payloads without weighted counters (legacy) or payloads

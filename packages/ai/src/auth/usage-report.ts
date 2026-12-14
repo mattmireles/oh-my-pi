@@ -125,6 +125,15 @@ function usageReportIdentifiers(report: UsageReport): string[] {
 	return identifiers.map(identifier => `${report.provider}:${identifier.toLowerCase()}`);
 }
 
+/**
+ * `limit` from a report fetched at `sourceFetchedAt`, carried into a merged report fetched at
+ * `mergedFetchedAt`: an older measurement keeps its own time ({@link UsageLimit.measuredAt}).
+ */
+export function carriedUsageLimit(limit: UsageLimit, sourceFetchedAt: number, mergedFetchedAt: number): UsageLimit {
+	if (limit.measuredAt !== undefined || sourceFetchedAt === mergedFetchedAt) return limit;
+	return { ...limit, measuredAt: sourceFetchedAt };
+}
+
 function mergeUsageReportGroup(reports: UsageReport[]): UsageReport {
 	if (reports.length === 1) return reports[0];
 	const sorted = [...reports].sort((a, b) => {
@@ -133,17 +142,16 @@ function mergeUsageReportGroup(reports: UsageReport[]): UsageReport {
 		return (b.fetchedAt ?? 0) - (a.fetchedAt ?? 0);
 	});
 	const base = sorted[0];
-	const mergedLimits = [...base.limits];
+	const fetchedAt = Math.max(...sorted.map(report => report.fetchedAt));
+	const mergedLimits = base.limits.map(limit => carriedUsageLimit(limit, base.fetchedAt, fetchedAt));
 	const limitIds = new Set(mergedLimits.map(limit => limit.id));
 	const mergedMetadata: Record<string, unknown> = { ...base.metadata };
-	let fetchedAt = base.fetchedAt;
 
 	for (const report of sorted.slice(1)) {
-		fetchedAt = Math.max(fetchedAt, report.fetchedAt);
 		for (const limit of report.limits) {
 			if (!limitIds.has(limit.id)) {
 				limitIds.add(limit.id);
-				mergedLimits.push(limit);
+				mergedLimits.push(carriedUsageLimit(limit, report.fetchedAt, fetchedAt));
 			}
 		}
 		if (report.metadata) {

@@ -232,6 +232,7 @@ const usageWindowSchema = type({
 	label: "string",
 	"durationMs?": "number",
 	"resetsAt?": "number",
+	"incremental?": "boolean",
 });
 
 const usageAmountSchema = type({
@@ -265,6 +266,7 @@ const usageLimitSchema = type({
 	"modelUsages?": usageModelSharesSchema,
 	"notes?": "string[]",
 	"uncapped?": "boolean",
+	"measuredAt?": "number",
 });
 
 const usageResetCreditsSchema = type({

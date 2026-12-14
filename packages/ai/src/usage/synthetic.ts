@@ -29,7 +29,7 @@ function parsePlanWeeklyLimit(raw: unknown, provider: UsageFetchParams["provider
 		id: "7d",
 		label: nextRegenPercent !== undefined ? `7d · regen ${nextRegenPercent}%/tick` : "7d",
 		durationMs: WEEK_MS,
-		...(nextRegenAt !== undefined ? { resetsAt: nextRegenAt, resetLabel: "regen" } : {}),
+		...(nextRegenAt !== undefined ? { resetsAt: nextRegenAt, resetLabel: "regen", incremental: true } : {}),
 	};
 	const amount = buildUsageAmount({
 		used: undefined,

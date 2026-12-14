@@ -11,6 +11,7 @@ import * as os from "node:os";
 import { getAppName, getInstallId, logger, postmortem } from "@oh-my-pi/pi-utils";
 import { credentialDataMatches } from "../auth/sqlite-credential-store";
 import type { AuthCredentialStore } from "../auth/store";
+import { carriedUsageLimit } from "../auth/usage-report";
 import {
 	type AuthCredential,
 	type AuthCredentialSnapshotEntry,
@@ -255,22 +256,23 @@ function usageOverlayKey(
 }
 
 function mergeUsageReports(base: UsageReport, overlay: UsageReport): UsageReport {
+	const fetchedAt = Math.max(base.fetchedAt, overlay.fetchedAt);
 	const overlayLimitsById = new Map(overlay.limits.map(limit => [limit.id, limit]));
 	const limits = [];
 	for (const limit of base.limits) {
 		const replacement = overlayLimitsById.get(limit.id);
 		if (replacement) {
-			limits.push(replacement);
+			limits.push(carriedUsageLimit(replacement, overlay.fetchedAt, fetchedAt));
 			overlayLimitsById.delete(limit.id);
 		} else {
-			limits.push(limit);
+			limits.push(carriedUsageLimit(limit, base.fetchedAt, fetchedAt));
 		}
 	}
-	for (const limit of overlayLimitsById.values()) limits.push(limit);
+	for (const limit of overlayLimitsById.values()) limits.push(carriedUsageLimit(limit, overlay.fetchedAt, fetchedAt));
 	const overlayMetadata = (overlay.metadata ?? {}) as Record<string, unknown>;
 	return {
 		...base,
-		fetchedAt: Math.max(base.fetchedAt, overlay.fetchedAt),
+		fetchedAt,
 		limits,
 		metadata: {
 			...overlayMetadata,

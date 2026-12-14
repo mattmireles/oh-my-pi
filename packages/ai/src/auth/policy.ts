@@ -184,4 +184,17 @@ export class AccountPolicies {
 	forCredential(provider: string, credential: AuthCredential): AuthAccountPolicy | undefined {
 		return credential.type === "oauth" ? this.find(provider, credential) : undefined;
 	}
+
+	/**
+	 * Fraction (0..1) of each usage window credential selection keeps in reserve on `credential`: its
+	 * policy's `reservePct`, else the global default — which selection applies only while
+	 * `defaultApplies` (some candidate account of the provider has a policy). Undefined when none.
+	 */
+	reserveFraction(provider: string, credential: AuthCredential, defaultApplies: boolean): number | undefined {
+		const reservePct =
+			this.forCredential(provider, credential)?.reservePct ?? (defaultApplies ? this.#defaultReservePct : undefined);
+		return reservePct === undefined || !Number.isFinite(reservePct)
+			? undefined
+			: Math.max(0, Math.min(1, reservePct / 100));
+	}
 }

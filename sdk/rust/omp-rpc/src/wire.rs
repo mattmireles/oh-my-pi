@@ -3712,23 +3712,26 @@ impl SubscriptionLimitStatus {
 /// One limit window of a subscription pool. Absent fields are unknown, never zero.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubscriptionPoolLimit {
-	/// The provider's limit id; with `sharedGroup` it names one window.
+	/// The provider's limit id; `(pool, sharedGroup ?? "", id)` names one window.
 	pub id: String,
-	/// When the provider reported this window, epoch ms.
+	/// When the provider last measured this window, epoch ms; older than the report for a carried-over limit.
 	#[serde(rename = "fetchedAt")]
 	pub fetched_at: f64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub label: Option<String>,
-	/// The only model the limit applies to; absent, every model the pool serves.
-	#[serde(rename = "modelId", default, skip_serializing_if = "Option::is_none")]
-	pub model_id: Option<String>,
-	/// Routing copies of one upstream quota share this; count the window once.
+	/// The model slugs the limit gates; absent, every model the pool serves.
+	#[serde(rename = "modelIds", default, skip_serializing_if = "Option::is_none")]
+	pub model_ids: Option<Vec<String>>,
+	/// Routing copies of one upstream quota share this; count each id once.
 	#[serde(rename = "sharedGroup", default, skip_serializing_if = "Option::is_none")]
 	pub shared_group: Option<String>,
 	#[serde(rename = "durationMs", default, skip_serializing_if = "Option::is_none")]
 	pub duration_ms: Option<f64>,
 	#[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
 	pub resets_at: Option<f64>,
+	/// `true`: `resetsAt` is only the next incremental regeneration step, not a full renewal. Never sent `false`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub incremental: Option<bool>,
 	#[serde(rename = "usedFraction", default, skip_serializing_if = "Option::is_none")]
 	pub used_fraction: Option<f64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3736,6 +3739,9 @@ pub struct SubscriptionPoolLimit {
 	/// The provider states the limit has no cap.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub uncapped: Option<bool>,
+	/// Fraction (0..1) of the window credential selection keeps in reserve on this account; absent, none.
+	#[serde(rename = "reserveFraction", default, skip_serializing_if = "Option::is_none")]
+	pub reserve_fraction: Option<f64>,
 	/// Median recent hourly increase of `usedFraction`; absent below three measured intervals.
 	#[serde(rename = "historicalRate", default, skip_serializing_if = "Option::is_none")]
 	pub historical_rate: Option<f64>,

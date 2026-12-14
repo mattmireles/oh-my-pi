@@ -150,13 +150,14 @@ function buildIdleLimits(
 		percentLimit(window.id, window.label, 0, window, tier, accountId, ["Idle: no request has opened this window"]),
 	];
 	const previousWeekly = previous?.limits.find(limit => limit.id === WEEKLY_ID);
-	const usedFraction = previousWeekly ? resolveUsedFraction(previousWeekly) : undefined;
-	let resetsAt = previousWeekly?.window?.resetsAt;
+	if (!previous || !previousWeekly) return limits;
+	const usedFraction = resolveUsedFraction(previousWeekly);
+	let resetsAt = previousWeekly.window?.resetsAt;
 	if (usedFraction === undefined || resetsAt === undefined) return limits;
 	const reset = resetsAt <= now;
 	if (reset) resetsAt += (Math.floor((now - resetsAt) / WEEK_MS) + 1) * WEEK_MS;
-	limits.push(
-		percentLimit(
+	limits.push({
+		...percentLimit(
 			WEEKLY_ID,
 			"Weekly",
 			reset ? 0 : usedFraction * 100,
@@ -169,7 +170,9 @@ function buildIdleLimits(
 					: "Carried from the last reported usage; later usage not visible",
 			],
 		),
-	);
+		// No request has reported this window since; its last measurement is the previous report's.
+		measuredAt: previousWeekly.measuredAt ?? previous.fetchedAt,
+	});
 	return limits;
 }
 

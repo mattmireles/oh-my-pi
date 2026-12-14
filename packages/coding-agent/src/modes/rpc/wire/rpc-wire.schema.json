@@ -3647,28 +3647,35 @@
 			"properties": {
 				"id": {
 					"type": "string",
-					"description": "The provider's limit id; with `sharedGroup` it names one window."
+					"description": "The provider's limit id; `(pool, sharedGroup ?? \"\", id)` names one window."
 				},
 				"fetchedAt": {
 					"type": "number",
-					"description": "When the provider reported this window, epoch ms."
+					"description": "When the provider last measured this window, epoch ms; older than the report for a carried-over limit."
 				},
 				"label": {
 					"type": "string"
 				},
-				"modelId": {
-					"type": "string",
-					"description": "The only model the limit applies to; absent, every model the pool serves."
+				"modelIds": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"description": "The model slugs the limit gates; absent, every model the pool serves."
 				},
 				"sharedGroup": {
 					"type": "string",
-					"description": "Routing copies of one upstream quota share this; count the window once."
+					"description": "Routing copies of one upstream quota share this; count each id once."
 				},
 				"durationMs": {
 					"type": "number"
 				},
 				"resetsAt": {
 					"type": "number"
+				},
+				"incremental": {
+					"type": "boolean",
+					"description": "`true`: `resetsAt` is only the next incremental regeneration step, not a full renewal. Never sent `false`."
 				},
 				"usedFraction": {
 					"type": "number"
@@ -3679,6 +3686,10 @@
 				"uncapped": {
 					"type": "boolean",
 					"description": "The provider states the limit has no cap."
+				},
+				"reserveFraction": {
+					"type": "number",
+					"description": "Fraction (0..1) of the window credential selection keeps in reserve on this account; absent, none."
 				},
 				"historicalRate": {
 					"type": "number",

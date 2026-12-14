@@ -781,21 +781,25 @@ export type SubscriptionLimitStatus = "ok" | "warning" | "exhausted" | "blocked"
 
 /** One limit window of a subscription pool. Absent fields are unknown, never zero. */
 export interface SubscriptionPoolLimit {
-	/** The provider's limit id; with `sharedGroup` it names one window. */
+	/** The provider's limit id; `(pool, sharedGroup ?? "", id)` names one window. */
 	id: string;
-	/** When the provider reported this window, epoch ms. */
+	/** When the provider last measured this window, epoch ms; older than the report for a carried-over limit. */
 	fetchedAt: number;
 	label?: string;
-	/** The only model the limit applies to; absent, every model the pool serves. */
-	modelId?: string;
-	/** Routing copies of one upstream quota share this; count the window once. */
+	/** The model slugs the limit gates; absent, every model the pool serves. */
+	modelIds?: string[];
+	/** Routing copies of one upstream quota share this; count each id once. */
 	sharedGroup?: string;
 	durationMs?: number;
 	resetsAt?: number;
+	/** `true`: `resetsAt` is only the next incremental regeneration step, not a full renewal. Never sent `false`. */
+	incremental?: boolean;
 	usedFraction?: number;
 	status?: SubscriptionLimitStatus;
 	/** The provider states the limit has no cap. */
 	uncapped?: boolean;
+	/** Fraction (0..1) of the window credential selection keeps in reserve on this account; absent, none. */
+	reserveFraction?: number;
 	/** Median recent hourly increase of `usedFraction`; absent below three measured intervals. */
 	historicalRate?: number;
 	rateIntervals?: number;

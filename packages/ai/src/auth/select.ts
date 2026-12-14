@@ -620,7 +620,8 @@ export class CredentialSelector {
 		credentials: OAuthSelection[];
 		options?: AuthApiKeyOptions;
 		strategy?: CredentialRankingStrategy;
-		defaultReservePct?: number;
+		/** Accounts without a `reservePct` of their own hold the global default reserve. */
+		policyReserveEnabled: boolean;
 		rankingContext: CredentialRankingContext;
 		blockScope?: string;
 		/** Scopes a block may live under for this request; reads honour all of them. */
@@ -659,11 +660,11 @@ export class CredentialSelector {
 				strategy === undefined ? remainingFraction !== undefined : primary !== undefined || secondary !== undefined;
 			const primaryUncapped = primary === undefined && secondary !== undefined;
 			const policy = this.#deps.policies.forCredential(args.provider, selection.credential);
-			const reservePct = policy?.reservePct ?? args.defaultReservePct;
-			const reserveFraction =
-				reservePct === undefined || !Number.isFinite(reservePct)
-					? undefined
-					: Math.max(0, Math.min(1, reservePct / 100));
+			const reserveFraction = this.#deps.policies.reserveFraction(
+				args.provider,
+				selection.credential,
+				args.policyReserveEnabled,
+			);
 			const serviceTierOffered = args.tier
 				? this.#offersServiceTier(args.provider, args.providerKey, selection, usage, args.tier)
 				: undefined;
@@ -859,7 +860,7 @@ export class CredentialSelector {
 					credentials,
 					options,
 					strategy,
-					defaultReservePct: policyReserveEnabled ? this.#deps.policies.defaultReservePct : undefined,
+					policyReserveEnabled,
 					rankingContext,
 					blockScope,
 					blockScopes,

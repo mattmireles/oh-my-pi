@@ -23,6 +23,8 @@ import type {
 	UsageLimit,
 	UsageLogger,
 	UsagePoolBinding,
+	UsagePoolGate,
+	UsagePoolsOptions,
 	UsageProvider,
 	UsageReport,
 } from "../usage";
@@ -43,6 +45,7 @@ import {
 } from "./usage-cache";
 import type { UsageCache, UsageRequestDescriptor } from "./usage-cache";
 import { usagePoolKey, usagePoolSecret } from "./usage-pool";
+import type { AccountPolicies } from "./policy";
 import type { CredentialPool } from "./pool";
 import type { RankingStrategyResolver } from "../usage/registry";
 import { mergeRefreshedOrganizationScope, oauthRefreshSkewMs } from "./refresh";
@@ -52,10 +55,12 @@ import type { AuthCredentialStore } from "./store";
 import type { AuthCredential, OAuthCredential, ObservedUsageInput, UsageApi } from "./types";
 import {
 	blockUsageReports,
+	carriedUsageLimit,
 	dedupeUsageReports,
 	isBlockDerivedReport,
 	isUsageLimitExhausted,
 	matchesUsageAccount,
+	reserveUsageLimits,
 	scopedUsageLimits,
 	usageReportMetadataValue,
 	usageReportScopeAccountId,
@@ -123,6 +128,8 @@ export interface UsageServiceDeps {
 	logger: UsageLogger;
 	/** Pool-key secret file; defaults to the agent dir's (see {@link usagePoolSecret}). */
 	poolKeyPath?: string;
+	/** Account reserves, read for the reserve a pool exports. */
+	policies: AccountPolicies;
 }
 
 type UsageReportsOptions = NonNullable<Parameters<UsageApi["reports"]>[0]>;
@@ -670,25 +677,28 @@ export class UsageService implements UsageApi {
 		return this.#deps.store.listUsageHistory?.(query) ?? [];
 	}
 
-	pools(reports: readonly UsageReport[], historySinceMs = 0): Array<UsagePoolBinding | undefined> {
-		const identities = reports.map(report => this.#poolIdentity(report));
-		if (identities.every(identity => identity === undefined)) return identities.map(() => undefined);
+	pools(reports: readonly UsageReport[], options: UsagePoolsOptions = {}): Array<UsagePoolBinding | undefined> {
+		const accounts = reports.map(report => this.#poolAccount(report));
+		if (accounts.every(account => account === undefined)) return accounts.map(() => undefined);
 		const secret = usagePoolSecret(this.#deps.poolKeyPath);
-		if (!secret) return identities.map(() => undefined);
+		if (!secret) return accounts.map(() => undefined);
 		const historyByProvider = new Map<Provider, UsageHistoryEntry[]>();
-		return reports.map((report, index) => {
-			const identity = identities[index];
-			if (identity === undefined) return undefined;
+		return reports.map((report, index): UsagePoolBinding | undefined => {
+			const account = accounts[index];
+			if (account === undefined) return undefined;
 			let rows = historyByProvider.get(report.provider);
 			if (!rows) {
-				rows = this.history({ provider: report.provider, sinceMs: historySinceMs });
+				rows = this.history({ provider: report.provider, sinceMs: options.historySinceMs ?? 0 });
 				historyByProvider.set(report.provider, rows);
 			}
+			const reserveFraction = this.#reserveFraction(report.provider, account.credential);
 			return {
-				pool: usagePoolKey(secret, report.provider, identity),
+				pool: usagePoolKey(secret, report.provider, account.identity),
+				gates: this.#poolGates(report, options.modelIds?.[report.provider] ?? []),
+				...(reserveFraction ? { reserveFraction } : {}),
 				// History rows are keyed by `usageCacheIdentity`, which equals the stable identity here.
 				history: rows
-					.filter(row => row.accountKey === identity)
+					.filter(row => row.accountKey === account.identity)
 					.map(row => ({
 						limitId: row.limitId,
 						recordedAt: row.recordedAt,
@@ -700,12 +710,48 @@ export class UsageService implements UsageApi {
 	}
 
 	/**
-	 * The stable identity of the one account `report` speaks for: every stored row it was probed as
+	 * The limits of `report` that gate its subscription, each with the known models it gates: per
+	 * model, the strategy's reserve scoping (`reserveUsageLimits`), so a model-family weekly cap gates
+	 * only that family and an overage wallet behind included windows gates nothing. Without known
+	 * models, the scoping of a request that names no model.
+	 */
+	#poolGates(report: UsageReport, knownModelIds: readonly string[]): UsagePoolGate[] {
+		const strategy = this.#deps.strategies(report.provider);
+		const modelIds = [...new Set(knownModelIds)];
+		if (modelIds.length === 0) return reserveUsageLimits(strategy, report, {}).map(limit => ({ limitId: limit.id }));
+		const gated = new Map<string, string[]>();
+		for (const modelId of modelIds) {
+			for (const limit of reserveUsageLimits(strategy, report, { modelId })) {
+				const models = gated.get(limit.id);
+				if (models) models.push(modelId);
+				else gated.set(limit.id, [modelId]);
+			}
+		}
+		return [...gated].map(([limitId, models]) =>
+			models.length === modelIds.length ? { limitId } : { limitId, modelIds: models },
+		);
+	}
+
+	/**
+	 * The reserve credential selection holds on this account (`CredentialSelector`): its own policy's,
+	 * else the global default once some stored login of the provider has a policy. A pooled report's
+	 * usage is fetchable, so the selector's fetchability condition holds.
+	 */
+	#reserveFraction(provider: Provider, credential: OAuthCredential): number | undefined {
+		const policies = this.#deps.policies;
+		const defaultApplies = this.#deps.pool
+			.entries(provider)
+			.some(entry => policies.forCredential(provider, entry.credential) !== undefined);
+		return policies.reserveFraction(provider, credential, defaultApplies);
+	}
+
+	/**
+	 * The one account `report` speaks for, by stable identity: every stored row it was probed as
 	 * (`metadata.credentialId`, or `credentialIds` after a same-account merge) is an OAuth login with a
 	 * stable identifier, they agree, and the report's own identifiers match them. The provider id is
 	 * the billing authority: its usage endpoint answered for that login.
 	 */
-	#poolIdentity(report: UsageReport): string | undefined {
+	#poolAccount(report: UsageReport): { identity: string; credential: OAuthCredential } | undefined {
 		const metadata = report.metadata;
 		const ids = Array.isArray(metadata?.credentialIds)
 			? metadata.credentialIds
@@ -714,17 +760,17 @@ export class UsageService implements UsageApi {
 				: [];
 		if (ids.length === 0) return undefined;
 		const entries = this.#deps.pool.entries(report.provider);
-		let identity: string | undefined;
+		let account: { identity: string; credential: OAuthCredential } | undefined;
 		for (const id of ids) {
 			const credential = entries.find(entry => entry.id === id)?.credential;
 			if (credential?.type !== "oauth" || !matchesUsageAccount(report, credential, { allowOrgOnly: true })) {
 				return undefined;
 			}
-			const candidate = usageStableIdentity(buildUsageCredential(credential));
-			if (candidate === undefined || (identity !== undefined && candidate !== identity)) return undefined;
-			identity = candidate;
+			const identity = usageStableIdentity(buildUsageCredential(credential));
+			if (identity === undefined || (account !== undefined && identity !== account.identity)) return undefined;
+			account ??= { identity, credential };
 		}
-		return identity;
+		return account;
 	}
 
 	/**
@@ -828,7 +874,8 @@ export class UsageService implements UsageApi {
 					limits.push(replacement);
 					headerLimitsById.delete(limit.id);
 				} else {
-					limits.push(limit);
+					// Absent from these headers: still the prior fetch's measurement.
+					limits.push(carriedUsageLimit(limit, prior.fetchedAt, now));
 				}
 			}
 			for (const limit of headerLimitsById.values()) {

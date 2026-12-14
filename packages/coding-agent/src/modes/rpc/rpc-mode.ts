@@ -11,7 +11,7 @@
  * - Prompt completion: one `prompt_result` per accepted prompt, correlated by the command `id`
  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
  */
-import { POOL_HISTORY_LOOKBACK_MS, subscriptionPools, subscriptionUsage } from "./rpc-usage";
+import { POOL_HISTORY_LOOKBACK_MS, poolModelIds, subscriptionPools, subscriptionUsage } from "./rpc-usage";
 import { fileChanges, revertFileChanges } from "../../commit/selective/file-history";
 import { ChangeJournal } from "../../commit/selective/journal";
 import * as fs from "node:fs";
@@ -3444,10 +3444,10 @@ async function serveRpcSessionFlow(
 			case "get_subscription_usage": {
 				const reports = (await session.fetchUsageReports()) ?? [];
 				const sampledAt = Date.now();
-				const bindings = session.modelRegistry.authStorage.usage.pools(
-					reports,
-					sampledAt - POOL_HISTORY_LOOKBACK_MS,
-				);
+				const bindings = session.modelRegistry.authStorage.usage.pools(reports, {
+					historySinceMs: sampledAt - POOL_HISTORY_LOOKBACK_MS,
+					modelIds: poolModelIds(session.modelRegistry.getAll(), reports),
+				});
 				return success(id, "get_subscription_usage", {
 					providers: subscriptionUsage(reports),
 					sampledAt,

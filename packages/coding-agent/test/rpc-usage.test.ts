@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import type { UsageLimit, UsagePoolBinding, UsagePoolSample, UsageReport } from "@oh-my-pi/pi-ai";
-import { poolHistoryRate, subscriptionPools, subscriptionUsage } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-usage";
+import type { UsageLimit, UsagePoolBinding, UsagePoolGate, UsagePoolSample, UsageReport } from "@oh-my-pi/pi-ai";
+import {
+	poolHistoryRate,
+	poolModelIds,
+	subscriptionPools,
+	subscriptionUsage,
+} from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-usage";
 
 const scope = { provider: "anthropic" } as never;
 const HOUR = 3_600_000;
@@ -21,8 +26,18 @@ function report(limits: UsageLimit[], fetchedAt = T0, plan?: string): UsageRepor
 	return { provider: "anthropic", fetchedAt, limits, ...(plan ? { metadata: { subscriptionPlan: plan } } : {}) };
 }
 
-function binding(pool: string, history: UsagePoolSample[] = []): UsagePoolBinding {
-	return { pool, history };
+/** `report`'s pool with every limit gating every model, unless `gates` says otherwise. */
+function binding(
+	pool: string,
+	of: UsageReport,
+	options: { history?: UsagePoolSample[]; gates?: UsagePoolGate[]; reserveFraction?: number } = {},
+): UsagePoolBinding {
+	return {
+		pool,
+		gates: options.gates ?? of.limits.map(entry => ({ limitId: entry.id })),
+		...(options.reserveFraction === undefined ? {} : { reserveFraction: options.reserveFraction }),
+		history: options.history ?? [],
+	};
 }
 
 /** Hourly samples of one window at the given used fractions. */
@@ -78,34 +93,48 @@ describe("subscription usage for a host's model picker", () => {
 });
 
 describe("subscription pools for a scheduler", () => {
-	it("projects each window with its scope, clock and original fetch time", () => {
-		const pools = subscriptionPools(
+	it("projects each gating window with its models, reserve and clock; keeps unknown telemetry; drops the rest", () => {
+		const source = report(
 			[
-				report(
-					[
-						limit({
-							id: "5h",
-							label: "Session",
-							scope: { provider: "anthropic", shared: true },
-							window: { id: "5h", label: "5 Hour", durationMs: 5 * HOUR, resetsAt: T0 + 2 * HOUR },
-							amount: { usedFraction: 0.2, unit: "percent" },
-							status: "ok",
-						}),
-						limit({
-							id: "7d-opus",
-							label: "Opus weekly",
-							scope: { provider: "anthropic", modelId: "claude-opus-5-5" },
-							window: { id: "7d", label: "7 Day", durationMs: 168 * HOUR, resetsAt: T0 + 90 * HOUR },
-							amount: { usedFraction: 0.9, unit: "percent" },
-							status: "warning",
-						}),
-						limit({ id: "nothing", amount: { unit: "tokens" } }),
-					],
-					T0 - 5_000,
-					"Max 20x",
-				),
+				limit({
+					id: "5h",
+					label: "Session",
+					scope: { provider: "anthropic", shared: true },
+					window: { id: "5h", label: "5 Hour", durationMs: 5 * HOUR, resetsAt: T0 + 2 * HOUR },
+					amount: { usedFraction: 0.2, unit: "percent" },
+					status: "ok",
+				}),
+				// Claude scopes model-family weekly caps by `scope.tier`; applicability comes from the gate.
+				limit({
+					id: "anthropic:7d:opus",
+					label: "Opus weekly",
+					scope: { provider: "anthropic", tier: "opus" },
+					window: { id: "7d", label: "7 Day", durationMs: 168 * HOUR, resetsAt: T0 + 90 * HOUR },
+					amount: { usedFraction: 0.9, unit: "percent" },
+					status: "warning",
+				}),
+				limit({
+					id: "nothing",
+					window: { id: "7d", label: "7 Day", durationMs: 168 * HOUR },
+					amount: { unit: "tokens" },
+				}),
+				limit({ id: "anthropic:extra", amount: { used: 12, limit: 100, unit: "usd" } }),
 			],
-			[binding(POOL_A)],
+			T0 - 5_000,
+			"Max 20x",
+		);
+		const pools = subscriptionPools(
+			[source],
+			[
+				binding(POOL_A, source, {
+					gates: [
+						{ limitId: "5h" },
+						{ limitId: "anthropic:7d:opus", modelIds: ["claude-opus-5-5"] },
+						{ limitId: "nothing" },
+					],
+					reserveFraction: 0.1,
+				}),
+			],
 		);
 		expect(pools).toEqual([
 			{
@@ -120,89 +149,114 @@ describe("subscription pools for a scheduler", () => {
 						resetsAt: T0 + 2 * HOUR,
 						usedFraction: 0.2,
 						status: "ok",
+						reserveFraction: 0.1,
 						fetchedAt: T0 - 5_000,
 					},
 					{
-						id: "7d-opus",
+						id: "anthropic:7d:opus",
 						label: "Opus weekly",
-						modelId: "claude-opus-5-5",
+						modelIds: ["claude-opus-5-5"],
 						durationMs: 168 * HOUR,
 						resetsAt: T0 + 90 * HOUR,
 						usedFraction: 0.9,
 						status: "warning",
+						reserveFraction: 0.1,
 						fetchedAt: T0 - 5_000,
 					},
+					{ id: "nothing", label: "nothing", durationMs: 168 * HOUR, reserveFraction: 0.1, fetchedAt: T0 - 5_000 },
 				],
 			},
 		]);
 	});
 
-	it("counts one weekly cap reported under two models as one window", () => {
+	it("counts one (sharedGroup, id) once per pool and keeps distinct ids of one group apart", () => {
 		const shared = { provider: "anthropic", sharedGroup: "weekly-cap" } as const;
-		const [pool] = subscriptionPools(
-			[
-				report([
-					limit({
-						id: "weekly:pro",
-						scope: { ...shared, modelId: "gemini-pro" },
-						amount: { usedFraction: 0.3, unit: "percent" },
-					}),
-					limit({
-						id: "weekly:flash",
-						scope: { ...shared, modelId: "gemini-flash" },
-						amount: { usedFraction: 0.35, unit: "percent" },
-					}),
-				]),
-			],
-			[binding(POOL_A)],
-		);
-		// The more-used copy wins; no single model can claim a cap both models charge.
+		const first = report([
+			limit({ id: "weekly:pro", scope: shared, amount: { usedFraction: 0.3, unit: "percent" } }),
+			limit({ id: "weekly:flash", scope: shared, amount: { usedFraction: 0.35, unit: "percent" } }),
+		]);
+		const second = report([
+			limit({ id: "weekly:pro", scope: shared, amount: { usedFraction: 0.4, unit: "percent" } }),
+		]);
+		const [pool] = subscriptionPools([first, second], [binding(POOL_A, first), binding(POOL_A, second)]);
+		// Same clock: the more constrained copy of `weekly:pro` stands for both reports.
 		expect(pool!.limits).toEqual([
+			{ id: "weekly:pro", label: "weekly:pro", sharedGroup: "weekly-cap", usedFraction: 0.4, fetchedAt: T0 },
 			{ id: "weekly:flash", label: "weekly:flash", sharedGroup: "weekly-cap", usedFraction: 0.35, fetchedAt: T0 },
 		]);
 	});
 
 	it("keeps separate subscriptions apart and merges reports of one subscription", () => {
 		const weekly = (usedFraction: number) => limit({ id: "7d", amount: { usedFraction, unit: "percent" } });
-		const pools = subscriptionPools(
-			[
-				report([weekly(0.1)], T0),
-				report([weekly(0.8)], T0),
-				report([weekly(0.2)], T0 + 60_000),
-				report([weekly(1)]),
-			],
-			[binding(POOL_A), binding(POOL_B), binding(POOL_A), undefined],
-		);
+		const reports = [
+			report([weekly(0.1)], T0),
+			report([weekly(0.8)], T0),
+			report([weekly(0.2)], T0 + 60_000),
+			report([weekly(1)]),
+		];
+		const pools = subscriptionPools(reports, [
+			binding(POOL_A, reports[0]!),
+			binding(POOL_B, reports[1]!),
+			binding(POOL_A, reports[2]!),
+			undefined,
+		]);
 		expect(pools.map(pool => [pool.pool, pool.limits.map(window => window.usedFraction)])).toEqual([
 			[POOL_A, [0.2]],
 			[POOL_B, [0.8]],
 		]);
 	});
 
-	it("reports exhaustion and blocks only on proof, never from a low remaining fraction", () => {
-		const [pool] = subscriptionPools(
+	it("dates a carried-over window by its own measurement, so a newer report's stale copy loses", () => {
+		const carried = report(
 			[
-				report([
-					limit({ id: "low", amount: { remainingFraction: 0.01, unit: "percent" } }),
-					limit({ id: "spent", amount: { used: 100, limit: 100, unit: "requests" } }),
-					limit({ id: "said", amount: { usedFraction: 0.7, unit: "percent" }, status: "exhausted" }),
-					limit({
-						id: "retry-after",
-						window: { id: "retry-after", label: "Retry-after", resetsAt: T0 + HOUR },
-						amount: { usedFraction: 1, unit: "unknown" },
-						status: "exhausted",
-					}),
-					limit({
-						id: "retry-after:sibling",
-						window: { id: "retry-after", label: "Retry-after" },
-						amount: { usedFraction: 0, unit: "unknown" },
-						status: "ok",
-					}),
-					limit({ id: "free", amount: { unit: "requests" }, status: "ok", uncapped: true }),
-				]),
+				limit({ id: "5h", amount: { usedFraction: 0.6, unit: "percent" } }),
+				limit({ id: "7d", amount: { usedFraction: 0.2, unit: "percent" }, measuredAt: T0 - HOUR }),
 			],
-			[binding(POOL_A)],
+			T0 + 60_000,
 		);
+		const fresh = report([limit({ id: "7d", amount: { usedFraction: 0.3, unit: "percent" } })], T0);
+		const [pool] = subscriptionPools([carried, fresh], [binding(POOL_A, carried), binding(POOL_A, fresh)]);
+		expect(pool!.limits.map(window => [window.id, window.usedFraction, window.fetchedAt])).toEqual([
+			["5h", 0.6, T0 + 60_000],
+			["7d", 0.3, T0],
+		]);
+	});
+
+	it("marks an incremental regeneration tick instead of presenting it as a reset", () => {
+		const source = report([
+			limit({
+				id: "synthetic:usd:7d",
+				window: { id: "7d", label: "7d", durationMs: 168 * HOUR, resetsAt: T0 + HOUR, incremental: true },
+			}),
+			limit({ id: "7d", window: { id: "7d", label: "7 Day", resetsAt: T0 + 90 * HOUR } }),
+		]);
+		const [pool] = subscriptionPools([source], [binding(POOL_A, source)]);
+		expect(pool!.limits.map(window => [window.id, window.resetsAt, window.incremental])).toEqual([
+			["synthetic:usd:7d", T0 + HOUR, true],
+			["7d", T0 + 90 * HOUR, undefined],
+		]);
+	});
+
+	it("reports exhaustion and blocks only on proof, never from a low remaining fraction", () => {
+		const source = report([
+			limit({ id: "low", amount: { remainingFraction: 0.01, unit: "percent" } }),
+			limit({ id: "spent", amount: { used: 100, limit: 100, unit: "requests" } }),
+			limit({ id: "said", amount: { usedFraction: 0.7, unit: "percent" }, status: "exhausted" }),
+			limit({
+				id: "retry-after",
+				window: { id: "retry-after", label: "Retry-after", resetsAt: T0 + HOUR },
+				amount: { usedFraction: 1, unit: "unknown" },
+				status: "exhausted",
+			}),
+			limit({
+				id: "retry-after:sibling",
+				window: { id: "retry-after", label: "Retry-after" },
+				amount: { usedFraction: 0, unit: "unknown" },
+				status: "ok",
+			}),
+			limit({ id: "free", amount: { unit: "requests" }, status: "ok", uncapped: true }),
+		]);
+		const [pool] = subscriptionPools([source], [binding(POOL_A, source)]);
 		expect(pool!.limits.map(window => [window.id, window.status, window.usedFraction, window.uncapped])).toEqual([
 			["low", undefined, 0.99, undefined],
 			["spent", "exhausted", 1, undefined],
@@ -214,19 +268,30 @@ describe("subscription pools for a scheduler", () => {
 	});
 
 	it("attaches the window's own history rate", () => {
+		const source = report([
+			limit({ id: "7d", window: { id: "7d", label: "7 Day", resetsAt: T0 + 100 * HOUR } }),
+			limit({ id: "5h" }),
+		]);
 		const [pool] = subscriptionPools(
-			[
-				report([
-					limit({ id: "7d", window: { id: "7d", label: "7 Day", resetsAt: T0 + 100 * HOUR } }),
-					limit({ id: "5h" }),
-				]),
-			],
-			[binding(POOL_A, hourly([0.1, 0.12, 0.15, 0.16]))],
+			[source],
+			[binding(POOL_A, source, { history: hourly([0.1, 0.12, 0.15, 0.16]) })],
 		);
 		expect(pool!.limits.map(window => [window.id, window.historicalRate, window.rateIntervals])).toEqual([
 			["7d", expect.closeTo(0.02, 10), 3],
 			["5h", undefined, undefined],
 		]);
+	});
+
+	it("lists the known model ids of each provider that reported usage", () => {
+		const models = [
+			{ provider: "anthropic", id: "claude-opus-5-5" },
+			{ provider: "openai", id: "gpt-6" },
+			{ provider: "anthropic", id: "claude-sonnet-5-5" },
+		];
+		expect(poolModelIds(models, [report([]), { provider: "cursor", fetchedAt: T0, limits: [] }])).toEqual({
+			anthropic: ["claude-opus-5-5", "claude-sonnet-5-5"],
+			cursor: [],
+		});
 	});
 });
 

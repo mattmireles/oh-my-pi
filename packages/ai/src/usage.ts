@@ -26,6 +26,11 @@ export interface UsageWindow {
 	 * an incremental regeneration step rather than a full window reset.
 	 */
 	resetLabel?: string;
+	/**
+	 * {@link resetsAt} is the next incremental regeneration step of a rolling window, not a full
+	 * renewal: the window never empties at that moment.
+	 */
+	incremental?: boolean;
 }
 
 /**
@@ -86,6 +91,12 @@ export interface UsageLimit {
 	notes?: string[];
 	/** The provider states this limit has no cap, unlike a limit that merely reports no amounts. */
 	uncapped?: boolean;
+	/**
+	 * Epoch ms the provider last measured this limit, when older than its report's `fetchedAt`: a
+	 * limit carried into a merged report (header ingest, same-account merge) keeps its own time.
+	 * Absent, the report's `fetchedAt`.
+	 */
+	measuredAt?: number;
 }
 
 /**
@@ -249,12 +260,38 @@ export interface UsagePoolSample {
 }
 
 /**
+ * A limit of a usage report that gates its subscription under the provider's credential ranking
+ * strategy (the same scoping credential selection holds reserves on).
+ */
+export interface UsagePoolGate {
+	/** {@link UsageLimit.id} of the gating limit. */
+	limitId: string;
+	/** The known models ({@link UsagePoolsOptions.modelIds}) the limit gates; absent when it gates every one. */
+	modelIds?: string[];
+}
+
+/** Options of `UsageApi.pools`. */
+export interface UsagePoolsOptions {
+	/** Inclusive lower bound on the returned history, epoch ms; all recorded history when omitted. */
+	historySinceMs?: number;
+	/** Model ids a host routes to, by provider; each limit's applicability is resolved against them. */
+	modelIds?: Readonly<Record<string, readonly string[]>>;
+}
+
+/**
  * The subscription a usage report speaks for, safe to hand to a scheduler: an opaque
  * installation-local key instead of any account identifier, email or credential.
  */
 export interface UsagePoolBinding {
 	/** HMAC-SHA256 hex of the verified billing authority and stable account/organization identity. */
 	pool: string;
+	/**
+	 * The report's limits that gate the subscription. A limit the strategy scopes out for every
+	 * known model (an overage wallet behind included windows, a display-only meter) is absent.
+	 */
+	gates: UsagePoolGate[];
+	/** Fraction (0..1) of each window credential selection keeps in reserve on this account; absent when none. */
+	reserveFraction?: number;
 	/** That account's recorded snapshots since the requested time, oldest first. */
 	history: UsagePoolSample[];
 }
@@ -348,6 +385,7 @@ export const usageWindowSchema = type({
 	"durationMs?": "number",
 	"resetsAt?": "number",
 	"resetLabel?": "string",
+	"incremental?": "boolean",
 });
 
 export const usageAmountSchema = type({
@@ -384,6 +422,7 @@ export const usageLimitSchema = type({
 	"modelUsages?": usageModelSharesSchema,
 	"notes?": "string[]",
 	"uncapped?": "boolean",
+	"measuredAt?": "number",
 });
 
 export const usageResetCreditDetailSchema = type({

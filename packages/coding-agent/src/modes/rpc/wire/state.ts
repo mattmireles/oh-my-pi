@@ -352,16 +352,27 @@ export const stateDefs = {
 	),
 	SubscriptionPoolLimit: doc(
 		{
-			id: doc("string", "The provider's limit id; with `sharedGroup` it names one window."),
+			id: doc("string", 'The provider\'s limit id; `(pool, sharedGroup ?? "", id)` names one window.'),
 			"label?": "string",
-			"modelId?": doc("string", "The only model the limit applies to; absent, every model the pool serves."),
-			"sharedGroup?": doc("string", "Routing copies of one upstream quota share this; count the window once."),
+			"modelIds?": doc("string[]", "The model slugs the limit gates; absent, every model the pool serves."),
+			"sharedGroup?": doc("string", "Routing copies of one upstream quota share this; count each id once."),
 			"durationMs?": "number",
 			"resetsAt?": "number",
+			"incremental?": doc(
+				"boolean",
+				"`true`: `resetsAt` is only the next incremental regeneration step, not a full renewal. Never sent `false`.",
+			),
 			"usedFraction?": "number",
 			"status?": "SubscriptionLimitStatus",
 			"uncapped?": doc("boolean", "The provider states the limit has no cap."),
-			fetchedAt: doc("number", "When the provider reported this window, epoch ms."),
+			"reserveFraction?": doc(
+				"number",
+				"Fraction (0..1) of the window credential selection keeps in reserve on this account; absent, none.",
+			),
+			fetchedAt: doc(
+				"number",
+				"When the provider last measured this window, epoch ms; older than the report for a carried-over limit.",
+			),
 			"historicalRate?": doc(
 				"number",
 				"Median recent hourly increase of `usedFraction`; absent below three measured intervals.",

@@ -361,6 +361,7 @@ class LocalAuthStorageBackend implements AuthStorageBackend {
 			requestTimeoutMs: options.usageRequestTimeoutMs ?? DEFAULT_USAGE_REQUEST_TIMEOUT_MS,
 			requestKey: provider => keys.peek(provider),
 			poolKeyPath: options.usagePoolKeyPath,
+			policies,
 			logger:
 				options.usageLogger ??
 				({

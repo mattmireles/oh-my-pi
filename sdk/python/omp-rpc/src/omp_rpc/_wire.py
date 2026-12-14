@@ -969,20 +969,24 @@ class SubscriptionUsage:
 class SubscriptionPoolLimit:
     """One limit window of a subscription pool. Absent fields are unknown, never zero."""
     id: str
-    """The provider's limit id; with `sharedGroup` it names one window."""
+    """The provider's limit id; `(pool, sharedGroup ?? "", id)` names one window."""
     fetched_at: float
-    """When the provider reported this window, epoch ms."""
+    """When the provider last measured this window, epoch ms; older than the report for a carried-over limit."""
     label: str | None = None
-    model_id: str | None = None
-    """The only model the limit applies to; absent, every model the pool serves."""
+    model_ids: tuple[str, ...] | None = None
+    """The model slugs the limit gates; absent, every model the pool serves."""
     shared_group: str | None = None
-    """Routing copies of one upstream quota share this; count the window once."""
+    """Routing copies of one upstream quota share this; count each id once."""
     duration_ms: float | None = None
     resets_at: float | None = None
+    incremental: bool | None = None
+    """`true`: `resetsAt` is only the next incremental regeneration step, not a full renewal. Never sent `false`."""
     used_fraction: float | None = None
     status: SubscriptionLimitStatus | None = None
     uncapped: bool | None = None
     """The provider states the limit has no cap."""
+    reserve_fraction: float | None = None
+    """Fraction (0..1) of the window credential selection keeps in reserve on this account; absent, none."""
     historical_rate: float | None = None
     """Median recent hourly increase of `usedFraction`; absent below three measured intervals."""
     rate_intervals: int | None = None
@@ -2643,13 +2647,15 @@ def parse_subscription_pool_limit(value: object, path: str = "SubscriptionPoolLi
         id=required(payload, "id", decode_str, path),
         fetched_at=required(payload, "fetchedAt", decode_float, path),
         label=optional(payload, "label", decode_str, path),
-        model_id=optional(payload, "modelId", decode_str, path),
+        model_ids=optional(payload, "modelIds", array(decode_str), path),
         shared_group=optional(payload, "sharedGroup", decode_str, path),
         duration_ms=optional(payload, "durationMs", decode_float, path),
         resets_at=optional(payload, "resetsAt", decode_float, path),
+        incremental=optional(payload, "incremental", decode_bool, path),
         used_fraction=optional(payload, "usedFraction", decode_float, path),
         status=optional(payload, "status", _decode_subscription_limit_status, path),
         uncapped=optional(payload, "uncapped", decode_bool, path),
+        reserve_fraction=optional(payload, "reserveFraction", decode_float, path),
         historical_rate=optional(payload, "historicalRate", decode_float, path),
         rate_intervals=optional(payload, "rateIntervals", decode_int, path),
     )

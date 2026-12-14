@@ -5,11 +5,14 @@
  * - `pools`: per subscription, for a scheduler choosing between subscriptions (Borg Plan 079). Projected
  *   from the reports before they are flattened by provider, keyed by an opaque installation-local pool
  *   key (`UsageApi.pools`); a report no verified login speaks for has no pool, so its quota is unknown.
+ *   Which limits gate a pool, for which models, and the account's reserve come from the credential
+ *   boundary's own strategies and policies (`UsagePoolBinding`), never from labels.
  */
 import {
 	RETRY_AFTER_WINDOW_ID,
 	type UsageLimit,
 	type UsagePoolBinding,
+	type UsagePoolGate,
 	type UsagePoolSample,
 	type UsageReport,
 	usageSubscriptionPlan,
@@ -40,21 +43,25 @@ export type SubscriptionLimitStatus = "ok" | "warning" | "exhausted" | "blocked"
 
 /** One limit window of a subscription pool. Absent fields are unknown, never zero. */
 export interface SubscriptionPoolLimit {
-	/** The provider's limit id; with `sharedGroup` it names one window however many models report it. */
+	/** The provider's limit id; `(pool, sharedGroup ?? "", id)` names one window. */
 	id: string;
 	label?: string;
-	/** The only model the limit applies to; absent, it applies to every model the pool serves. */
-	modelId?: string;
-	/** Routing-specific copies of one upstream quota share this; they are projected as one window. */
+	/** The model slugs the limit gates; absent, every model the pool serves. */
+	modelIds?: string[];
+	/** Routing-specific copies of one upstream quota share this; one `(sharedGroup, id)` counts once. */
 	sharedGroup?: string;
 	durationMs?: number;
 	resetsAt?: number;
+	/** `true`: `resetsAt` is only the next incremental regeneration step, not a full renewal. Never `false`. */
+	incremental?: boolean;
 	/** Fraction of the window used, 0..1. */
 	usedFraction?: number;
 	status?: SubscriptionLimitStatus;
 	/** The provider states the limit has no cap. */
 	uncapped?: boolean;
-	/** When the provider reported this window, epoch ms. */
+	/** Fraction (0..1) of the window credential selection keeps in reserve on this account; absent, none. */
+	reserveFraction?: number;
+	/** When the provider last measured this window, epoch ms (older than the report for a carried-over limit). */
 	fetchedAt: number;
 	/** Median recent hourly increase of `usedFraction` ({@link poolHistoryRate}). */
 	historicalRate?: number;
@@ -113,10 +120,20 @@ export function subscriptionUsage(reports: readonly UsageReport[]): Subscription
 	return [...byProvider.values()];
 }
 
+/** The ids of `models` by provider, for each provider that reported usage (`UsagePoolsOptions.modelIds`). */
+export function poolModelIds(
+	models: readonly { provider: string; id: string }[],
+	reports: readonly UsageReport[],
+): Record<string, string[]> {
+	const byProvider = new Map<string, string[]>(reports.map(report => [report.provider, []]));
+	for (const model of models) byProvider.get(model.provider)?.push(model.id);
+	return Object.fromEntries(byProvider);
+}
+
 /**
- * One entry per subscription pool: `bindings[i]` is `reports[i]`'s pool (`UsageApi.pools`). Reports of
- * one pool merge, the newer report winning a window both carry; copies of one `sharedGroup` collapse to
- * the most constrained copy, keeping `modelId` only when every copy names the same model.
+ * One entry per subscription pool: `bindings[i]` is `reports[i]`'s pool (`UsageApi.pools`), and only
+ * the limits it lists as gates are projected. Reports of one pool merge per `(sharedGroup, id)`, the
+ * newer measurement winning (the more constrained on a tie).
  */
 export function subscriptionPools(
 	reports: readonly UsageReport[],
@@ -140,13 +157,12 @@ export function subscriptionPools(
 			if (samples) samples.push(sample);
 			else history.set(sample.limitId, [sample]);
 		}
+		const gates = new Map(binding.gates.map(gate => [gate.limitId, gate]));
 		for (const limit of report.limits) {
-			const window = poolLimit(limit, report.fetchedAt, history.get(limit.id));
-			if (!window) continue;
-			const key =
-				window.sharedGroup !== undefined
-					? `group\0${window.sharedGroup}`
-					: `limit\0${limit.id}\0${window.modelId ?? ""}`;
+			const gate = gates.get(limit.id);
+			if (!gate) continue;
+			const window = poolLimit(limit, report, gate, binding.reserveFraction, history.get(limit.id));
+			const key = `${window.sharedGroup ?? ""}\0${window.id}`;
 			const existing = entry.windows.get(key);
 			entry.windows.set(key, existing ? mergePoolLimit(existing, window) : window);
 		}
@@ -186,12 +202,17 @@ function crossesReset(earlier: UsagePoolSample, later: UsagePoolSample): boolean
 	return later.recordedAt >= earlier.resetsAt || Math.abs(later.resetsAt - earlier.resetsAt) > RESET_JITTER_MS;
 }
 
-/** A limit as a pool window; undefined when it reports nothing (no amounts, status or cap). */
+/**
+ * A gating limit as a pool window, measured when the limit itself was (`measuredAt`), not when its
+ * merged report was. A limit with no telemetry keeps its identity and clock, amounts absent.
+ */
 function poolLimit(
 	limit: UsageLimit,
-	fetchedAt: number,
+	report: UsageReport,
+	gate: UsagePoolGate,
+	reserveFraction: number | undefined,
 	history: readonly UsagePoolSample[] | undefined,
-): SubscriptionPoolLimit | undefined {
+): SubscriptionPoolLimit {
 	// Retry-after rows carry no measurement: a blocked account reads 100% and its siblings 0%.
 	const retryAfter = limit.window?.id === RETRY_AFTER_WINDOW_ID;
 	const fraction = retryAfter ? undefined : usedFraction(limit);
@@ -199,29 +220,37 @@ function poolLimit(
 	if (retryAfter) status = isUsageLimitExhausted(limit) ? "blocked" : "unknown";
 	else if (isUsageLimitExhausted(limit)) status = "exhausted";
 	else status = limit.status;
-	if (fraction === undefined && status === undefined && limit.uncapped !== true) return undefined;
 
-	const window: SubscriptionPoolLimit = { id: limit.id, label: limit.label, fetchedAt };
-	if (limit.scope.modelId !== undefined) window.modelId = limit.scope.modelId;
+	const window: SubscriptionPoolLimit = {
+		id: limit.id,
+		label: limit.label,
+		fetchedAt: limit.measuredAt ?? report.fetchedAt,
+	};
+	if (gate.modelIds !== undefined) window.modelIds = gate.modelIds;
 	if (limit.scope.sharedGroup !== undefined) window.sharedGroup = limit.scope.sharedGroup;
 	if (limit.window?.durationMs !== undefined) window.durationMs = limit.window.durationMs;
 	const resetsAt = windowResetAt(limit.window);
 	if (resetsAt !== undefined) window.resetsAt = resetsAt;
+	if (limit.window?.incremental === true) window.incremental = true;
 	if (fraction !== undefined) window.usedFraction = fraction;
 	if (status !== undefined) window.status = status;
 	if (limit.uncapped === true) window.uncapped = true;
+	if (reserveFraction) window.reserveFraction = reserveFraction;
 	const rate = history ? poolHistoryRate(history) : undefined;
 	if (rate) Object.assign(window, rate);
 	return window;
 }
 
+/** One window reported by two reports of a pool: the newer measurement, gating every model either names. */
 function mergePoolLimit(current: SubscriptionPoolLimit, next: SubscriptionPoolLimit): SubscriptionPoolLimit {
 	let winner: SubscriptionPoolLimit;
 	if (next.fetchedAt !== current.fetchedAt) winner = next.fetchedAt > current.fetchedAt ? next : current;
 	else winner = moreConstrained(next, current) ? next : current;
-	if (current.modelId === next.modelId) return winner;
-	const { modelId: _modelId, ...merged } = winner;
-	return merged;
+	if (current.modelIds === undefined || next.modelIds === undefined) {
+		const { modelIds: _modelIds, ...merged } = winner;
+		return merged;
+	}
+	return { ...winner, modelIds: [...new Set([...current.modelIds, ...next.modelIds])] };
 }
 
 function moreConstrained(candidate: SubscriptionPoolLimit, current: SubscriptionPoolLimit): boolean {

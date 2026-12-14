@@ -17,6 +17,7 @@ import type {
 	UsageHistoryQuery,
 	UsageLogger,
 	UsagePoolBinding,
+	UsagePoolsOptions,
 	UsageProvider,
 	UsageReport,
 	UsageResetCredit,
@@ -1444,11 +1445,12 @@ export interface UsageApi {
 	history(query?: UsageHistoryQuery): UsageHistoryEntry[];
 	/**
 	 * The subscription pool of each report (same order), for a host scheduling work across
-	 * subscriptions, with the pool's history since `historySinceMs`. Undefined for a report that no
-	 * single stored OAuth login with a stable account, email or organization identifier verifiably
-	 * speaks for — its quota is unknown, never a pool of its own.
+	 * subscriptions: the limits gating it (scoped against `options.modelIds`), the account's reserve
+	 * and its history since `options.historySinceMs`. Undefined for a report that no single stored
+	 * OAuth login with a stable account, email or organization identifier verifiably speaks for — its
+	 * quota is unknown, never a pool of its own.
 	 */
-	pools(reports: readonly UsageReport[], historySinceMs?: number): Array<UsagePoolBinding | undefined>;
+	pools(reports: readonly UsageReport[], options?: UsagePoolsOptions): Array<UsagePoolBinding | undefined>;
 	/**
 	 * Forward one completed request's usage to the store's observer hook.
 	 * Broker-backed stores batch these into per-install reports so the broker

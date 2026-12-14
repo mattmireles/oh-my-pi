@@ -9,7 +9,7 @@
 - Start an RPC host (`--mode rpc` or `rpc-ui`) without `--model` even when no model is usable, so a signed-out client can sign in over the protocol; the reason is a stderr warning and prompts fail with "No model selected" until a model is set. An explicit `--model` that does not resolve still exits 1.
 ### Added
 
-- RPC `get_subscription_usage` also returns `sampledAt` and `pools`: one entry per signed-in subscription with every limit window it charges (model-specific and shared windows, durations, resets, status, fetch time and recent hourly burn rate), keyed by an opaque key instead of the account; `providers` is unchanged
+- RPC `get_subscription_usage` also returns `sampledAt` and `pools`: one entry per signed-in subscription with every limit window that gates it (the models each window gates, durations, resets and whether a reset is only an incremental tick, status, the account's reserve, when the window was measured and recent hourly burn rate), keyed by an opaque key instead of the account; `providers` is unchanged
 - Leave a model preset with `/modelpreset clear` (or the "no preset" entry of the `/modelpreset` picker): the session goes back to the configured role models and new sessions start on none ([#22741](https://github.com/can1357/oh-my-pi/pull/22741) by [@JustasMasiulis](https://github.com/JustasMasiulis)).
 - Replies can now use callouts (`:::note`, `:::warning`, `:::insight`, …), folded details, tabs, columns, card grids, step timelines, stat tiles and trees; `[INFERENCE]` marks render as a pill, `path:line` references as clickable chips, and `diff` fences with per-line colors
 - `/precise` now auto-continues to measure or diagnose an anomaly the assistant reported but only guessed at
