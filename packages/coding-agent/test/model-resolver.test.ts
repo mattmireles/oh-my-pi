@@ -374,6 +374,30 @@ describe("role priorities and chains", () => {
 		expect(resolveModelRoleValue("@smol", withMini, { settings }).model?.id).toBe("o4-mini");
 	});
 
+	test.each(["default", "DEFAULT", "inherit", "default:high"])(
+		"role value %j is a sentinel: never fuzzy-matches a model named default/inherit",
+		sentinel => {
+			const settings = Settings.isolated({ modelRoles: { smol: sentinel }, "retry.fallbackChains": { smol: [] } });
+			const pool = [rc("openrouter", "vendor/default"), rc("openrouter", "vendor/inherit"), gpt4o];
+			expect(resolveRoleChain("smol", settings, pool)).toEqual([]);
+			expect(resolveModelRoleValue("@smol", pool, { settings }).model).toBeUndefined();
+			expect(resolveModelRoleValue(sentinel, pool, { settings }).model).toBeUndefined();
+			expect(
+				resolveAgentModelPatterns({
+					agentModel: "@smol",
+					settings,
+					activeModelPattern: "openai/gpt-4o",
+				}),
+			).toEqual(["openai/gpt-4o"]);
+		},
+	);
+
+	test("sentinel entries in a role list are skipped, real entries still resolve", () => {
+		const settings = Settings.isolated({ modelRoles: { smol: "default,openai/gpt-4o" } });
+		const pool = [rc("openrouter", "vendor/default"), gpt4o];
+		expect(resolveModelRoleValue("@smol", pool, { settings }).model).toBe(gpt4o);
+	});
+
 	test("appends non-explicit web defaults after a configured primary", () => {
 		expect(chainOf("web", roles({ web: "web/exa" }), [exa, parallel, rc("web", "duckduckgo")])).toEqual([
 			["web/exa", true],
