@@ -287,6 +287,8 @@ async function createDefaultSecuritySession(input: SecurityScanSessionFactoryInp
 		rootSessionId: input.host.rootSessionId,
 		// A helper for the host session: the host keeps the process-wide effects and provider toggles.
 		bindProcessState: false,
+		// A system job: its reviewer spawns keep the scan's own model override, outside managed routing.
+		systemJob: true,
 	});
 	return session;
 }

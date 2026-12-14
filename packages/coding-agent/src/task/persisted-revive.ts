@@ -61,6 +61,7 @@ import {
 	PerCallModelUnavailableError,
 	type PerCallModelGrants,
 } from "./model-approval";
+import { adoptManagedRoot, managedRootById, type ManagedRootSnapshot } from "./managed/roots";
 import { cfgTaskAgentAccountPools, taskEffortCeiling } from "./settings";
 import type { AgentDefinition } from "./types";
 
@@ -117,6 +118,11 @@ export interface PersistedReviveSpec {
 	 * (a restored agent's, or one spawned before a `/new`), else {@link root}'s.
 	 */
 	readonly rootSessionId: string;
+	/**
+	 * The managed root of the tree the agent rejoins (`./managed`), so a revival placed in a worker, whose
+	 * registry never saw that root, still builds a gated child; absent outside a managed tree.
+	 */
+	readonly managedRoot?: ManagedRootSnapshot;
 	readonly costGate: CostGateApi;
 	readonly asyncJobManager: AsyncJobManagerApi | undefined;
 	/** The root's artifact manager at revive time; a revived agent adopts it. */
@@ -221,6 +227,10 @@ export function createPersistedSubagentReviverFactory(
 		return async (expectedRef, wait) => {
 			// Live root state is read per revive, so a later `/new` or cwd move is followed.
 			const root = ctx.session;
+			const rootSessionId = expectedRef.history?.rootSessionId ?? ctx.session.sessionManager.getSessionId();
+			// A managed root keeps the agents it spawned before a restart or `/new` in its tree.
+			const managed = managedRootById(ctx.session.sessionManager.getSessionId()) ?? managedRootById(rootSessionId);
+			managed?.adoptId(rootSessionId);
 			const spec: PersistedReviveSpec = {
 				id: ref.id,
 				displayName: ref.displayName,
@@ -233,7 +243,8 @@ export function createPersistedSubagentReviverFactory(
 				timedPromotion: root.timedPromotion,
 				rootAgentId: ctx.session.getAgentId?.() ?? MAIN_AGENT_ID,
 				extensionRoots: rpcSync(() => root.effectiveExtensionRoots),
-				rootSessionId: expectedRef.history?.rootSessionId ?? ctx.session.sessionManager.getSessionId(),
+				rootSessionId,
+				...(managed ? { managedRoot: { rootSessionId, policy: managed.policy } } : {}),
 				costGate: ctx.session.costGate,
 				asyncJobManager: ctx.session.asyncJobManager,
 				artifactManager: ctx.session.sessionManager.getArtifactManager() ?? undefined,
@@ -286,6 +297,8 @@ async function narrowedSkills(
  * worker that will home it) and claim `expectedRef` for it.
  */
 export async function revivePersistedSubagent(spec: PersistedReviveSpec, expectedRef: AgentRef): Promise<AgentSession> {
+	// In a worker this is the first sight of the managed root: register it before the session is built.
+	if (spec.managedRoot) adoptManagedRoot(spec.managedRoot);
 	const ref = { id: spec.id, displayName: spec.displayName, parentId: spec.parentId };
 	const { sessionFile, taskDepth } = spec;
 	const registry = AgentRegistry.global();

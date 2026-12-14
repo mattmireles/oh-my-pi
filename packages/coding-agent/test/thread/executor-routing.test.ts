@@ -26,6 +26,8 @@ import { convertToLlm } from "../../src/session/messages";
 import { SessionManager } from "../../src/session/session-manager";
 import { FileSessionStorage } from "../../src/session/session-storage";
 import { type ExecutorOptions, runSubagentFollowUpTurn, runSubprocess } from "../../src/task/executor";
+import { ManagedRoot } from "../../src/task/managed/roots";
+import type { ManagedRouteAuthorization } from "../../src/task/managed/types";
 import { createPersistedSubagentReviverFactory } from "../../src/task/persisted-revive";
 import { type AgentDefinition, TASK_SUBAGENT_LIFECYCLE_CHANNEL } from "../../src/task/types";
 import { SubagentWorkerPool, setSubagentWorkerPoolForTests } from "../../src/thread/subagent-worker";
@@ -101,6 +103,8 @@ function chunks(reply: Reply): string {
 class FakeModelServer {
 	readonly #server: Bun.Server<undefined>;
 	readonly #hangs: Array<() => void> = [];
+	/** Requests of the routed agent's own turns (system prompt carries {@link AGENT_MARKER}). */
+	agentTurnRequests = 0;
 	#hungRequest = Promise.withResolvers<void>();
 
 	constructor() {
@@ -162,6 +166,7 @@ class FakeModelServer {
 			.map(message => messageText(message.content))
 			.join("\n");
 		const runTurn = systemText.includes(AGENT_MARKER);
+		if (runTurn) this.agentTurnRequests++;
 		let reply: Reply = { text: "pong" };
 		if (runTurn && last?.role === "tool") {
 			reply = { text: `tool said: ${messageText(last.content)}` };
@@ -505,5 +510,55 @@ describe("subagent runs routed into pooled workers", () => {
 			message: "again",
 		});
 		expect(again.output).toBe("pong");
+	});
+
+	it("cold-revives a managed tree's agent in a new worker as a gated child: an unauthorized turn sends nothing", async () => {
+		const main = rootSession();
+		const rootId = main.sessionManager.getSessionId();
+		const managed = new ManagedRoot(["/usr/bin/false"]);
+		managed.attach(() => rootId);
+		cleanups.push(() => managed.detach());
+		const authorization: ManagedRouteAuthorization = {
+			kind: "route",
+			offer: "offer-1",
+			root: rootId,
+			cwd,
+			call: "call-1",
+			item: "0",
+			attempt: 1,
+			agent: AGENT.name,
+			route: MODEL,
+			pool: null,
+			holds: [],
+		};
+		const first = await runSubprocess(
+			runOptions("Managed", "ping", { rootSessionId: rootId, managedAuthorization: authorization }),
+		);
+		expect(first.output).toBe("pong");
+		const home = mirrorOf(AgentRegistry.global().get("Managed")?.session).home;
+		// The worker that homed it dies: its warm reviver goes with it, and a fresh worker never saw the root.
+		pool.forThread(home)?.terminate("worker crashed: boom");
+		await waitFor(() => AgentRegistry.global().get("Managed")?.status === "parked");
+		const lifecycle = AgentLifecycleManager.global();
+		lifecycle.setPersistedSubagentReviverFactory(
+			createPersistedSubagentReviverFactory({
+				session: main,
+				authStorage,
+				modelRegistry,
+				settings,
+				enableLsp: false,
+				eventBus,
+			}),
+			() => 0,
+		);
+		const revived = mirrorOf(await lifecycle.ensureLive("Managed"));
+		expect(revived.home).not.toBe(home);
+		const requests = server.agentTurnRequests;
+		const refusal = await runSubagentFollowUpTurn({ id: "Managed", agent: AGENT, message: "again" }).then(
+			result => `resolved: ${result.error ?? result.output}`,
+			(error: unknown) => String(error),
+		);
+		expect(refusal).toContain("no routing authorization");
+		expect(server.agentTurnRequests).toBe(requests);
 	});
 });

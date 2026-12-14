@@ -101,6 +101,7 @@ import {
 	type PerCallModelGrants,
 } from "./model-approval";
 import {
+	discardPreparedSpawn,
 	type ManagedSpawnSpec,
 	type PreparedManagedSpawn,
 	prepareManagedSpawns,
@@ -1094,25 +1095,32 @@ export async function runStructuredSubagent(
 	const request: StructuredSubagentRequest = managed?.selector
 		? { ...spawnRequest, perCallModel: managed.selector, effort: undefined, managedSelector: true }
 		: spawnRequest;
+	// Spend is possible from the child's first provider dispatch on; a refusal before it (an executor
+	// route check, a missing authorization, a failed setup) gives the holds and row claims back.
 	let spendPossible = false;
 	let stopRenewal: (() => void) | undefined;
 	try {
 		return await runPreparedSubagent(request, managed, {
-			onDispatch: () => {
+			onFirstChatDispatch: () => {
+				if (spendPossible) return;
 				spendPossible = true;
 				if (managed) stopRenewal = renewHoldsWhileLive(managed.root, managed.authorization);
 			},
 		});
 	} finally {
 		stopRenewal?.();
-		if (managed) void settleHolds(managed.root, managed.authorization, spendPossible ? "spent" : "refused-pre-spend");
+		if (managed) {
+			void (spendPossible
+				? settleHolds(managed.root, managed.authorization, "spent")
+				: discardPreparedSpawn(managed));
+		}
 	}
 }
 
 async function runPreparedSubagent(
 	request: StructuredSubagentRequest,
 	managed: PreparedManagedSpawn | undefined,
-	hooks: { onDispatch: () => void },
+	hooks: { onFirstChatDispatch: () => void },
 ): Promise<StructuredSubagentResult> {
 	const policy = managed
 		? managed.policy
@@ -1142,6 +1150,7 @@ async function runPreparedSubagent(
 		const baseOptions = buildExecutorOptions(request, policy, lease, id);
 		if (managed) {
 			baseOptions.managedAuthorization = managed.authorization;
+			baseOptions.onFirstChatDispatch = hooks.onFirstChatDispatch;
 			if (managed.authorization.kind === "route") managed.root.children.set(id, managed.authorization);
 		}
 		baseOptions.onCleanupDeferred = completion => {
@@ -1173,7 +1182,6 @@ async function runPreparedSubagent(
 				: undefined;
 		let result: SingleResult;
 		try {
-			hooks.onDispatch();
 			if (!isolationContext) {
 				result = await runSubprocess(baseOptions);
 				onSubprocessResult?.(result);

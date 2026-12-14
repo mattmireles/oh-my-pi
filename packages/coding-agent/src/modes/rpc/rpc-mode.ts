@@ -124,7 +124,7 @@ import {
 } from "./rpc-prompt-results";
 import { rpcSessionMessage } from "../../session/message-identity";
 import { RpcSessionEventForwarder } from "./rpc-session-events";
-import { armManagedRootForSkill, managedRootById } from "../../task/managed/roots";
+import { ManagedSkillArming, managedRootById } from "../../task/managed/roots";
 import { MANAGED_ROUTING_VERSION } from "../../task/managed/types";
 import { RpcSessionSettleWatcher, watchedScheduledTurnProbe } from "./rpc-session-settle";
 import {
@@ -385,8 +385,11 @@ export async function dispatchRpcSkillPrompt(input: {
 	extensionUserMessageTracker: RpcExtensionUserMessageTracker;
 	images?: ImageContent[];
 	isCurrent?: () => boolean | Promise<boolean>;
-	/** Called once the invocation is admitted (run or queued); a cancelled submission never reaches it. */
-	onSkillAdmitted?: (skill: Skill) => void;
+	/**
+	 * Called once the invocation is admitted: run now, or onto a steer/follow-up queue as `queuedMessage`
+	 * (delivered only when the agent reads it off the queue). A cancelled submission never reaches it.
+	 */
+	onSkillAdmitted?: (skill: Skill, queuedMessage?: AgentMessage) => void;
 }): Promise<RpcSkillCommandResult | "cancelled" | null> {
 	const invocation = resolveRpcSkillInvocation(input.session, input.message);
 	if (!invocation) return null;
@@ -400,6 +403,8 @@ export async function dispatchRpcSkillPrompt(input: {
 	if (input.isCurrent && !(await input.isCurrent())) return "cancelled";
 	// A drop or failure before admission still resolves this wait: the watcher
 	// reports it separately as a prompt_result.
+	// A queued invocation reports its messages before admission; its own message is the last.
+	let queuedMessage: AgentMessage | undefined;
 	await watchAndReportPromptResult({
 		ticket: input.ticket,
 		startPrompt: onPromptAdmitted =>
@@ -409,11 +414,14 @@ export async function dispatchRpcSkillPrompt(input: {
 				input.streamingBehavior ?? "steer",
 				built,
 				() => {
-					input.onSkillAdmitted?.(invocation.skill);
+					input.onSkillAdmitted?.(invocation.skill, queuedMessage);
 					onPromptAdmitted();
 				},
 				input.images,
-				queued => input.results.queued(input.ticket, queued),
+				queued => {
+					queuedMessage = queued.at(-1);
+					input.results.queued(input.ticket, queued);
+				},
 			),
 		results: input.results,
 		onError: input.onError,
@@ -2054,6 +2062,14 @@ async function serveRpcSessionFlow(
 		settledWithoutRun: () => void settleWatcher.check(),
 	});
 	const sessionEvents = new RpcSessionEventForwarder(output);
+	// Plan-execution arming of a managed root: on delivery of an admitted skill invocation.
+	const skillArming = new ManagedSkillArming<AgentMessage>(
+		() => managedRootById(session.sessionId),
+		message =>
+			session.agent.peekSteeringQueue().includes(message) ||
+			session.agent.peekFollowUpQueue().includes(message) ||
+			session.heldQueuedMessages.has(message),
+	);
 
 	const pendingExtensionRequests = new RpcPendingExtensionRequests();
 	const hostToolBridge = new RpcHostToolBridge(output);
@@ -2427,6 +2443,7 @@ async function serveRpcSessionFlow(
 		// Before the prompt-result and settle reports: a goal continuation decided at this
 		// agent_end is scheduled (and reported as pending) before either reads settlement.
 		goalController.observe(event);
+		skillArming.observe(event);
 		promptResults.observe(event);
 		settleWatcher.observe(event);
 	});
@@ -2566,7 +2583,7 @@ async function serveRpcSessionFlow(
 					extensionUserMessageTracker,
 					images,
 					isCurrent,
-					onSkillAdmitted: skill => armManagedRootForSkill(managedRootById(session.sessionId), skill.name),
+					onSkillAdmitted: (skill, queuedMessage) => skillArming.admitted(skill.name, queuedMessage),
 				});
 				if (skillResult === "cancelled") return "cancelled";
 				if (skillResult) return "admitted";

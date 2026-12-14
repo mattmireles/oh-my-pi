@@ -21,6 +21,17 @@ export class ManagedRoutingError extends Error {
 	}
 }
 
+/**
+ * Whether `error` is a managed routing refusal, also after it crossed a worker link (which keeps the
+ * error's name, not its class).
+ */
+export function isManagedRoutingError(error: unknown): boolean {
+	return (
+		error instanceof ManagedRoutingError ||
+		(error instanceof Error && /^(ManagedRouting|PolicyTimeout|PolicyProtocol)Error$/.test(error.name))
+	);
+}
+
 /** The policy did not answer in time; the operation may still have committed on its side. */
 export class PolicyTimeoutError extends ManagedRoutingError {
 	constructor(message: string) {
@@ -29,8 +40,21 @@ export class PolicyTimeoutError extends ManagedRoutingError {
 	}
 }
 
-/** Bounds of one policy operation. Mutable so tests can shorten the 20 s contract timeout. */
-export const managedPolicyLimits = { timeoutMs: 20_000, maxOutputBytes: 1 << 20 };
+/** The policy answered, but in another protocol; `answer` may still name holds it reserved. */
+export class PolicyProtocolError extends ManagedRoutingError {
+	readonly answer: Record<string, unknown>;
+	constructor(message: string, answer: Record<string, unknown>) {
+		super(message);
+		this.name = "PolicyProtocolError";
+		this.answer = answer;
+	}
+}
+
+/**
+ * Bounds of one policy operation and the `live` renewal period of a running child's holds (inside the
+ * policy's two-refresh orphan window). Mutable so tests can shorten them.
+ */
+export const managedPolicyLimits = { timeoutMs: 20_000, maxOutputBytes: 1 << 20, liveRenewalMs: 4 * 60_000 };
 
 /** The only environment variables a policy process inherits: enough to find `$HOME` and run. */
 const POLICY_ENV_KEYS = ["HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME"] as const;
@@ -120,9 +144,13 @@ export async function runPolicyOperation(
 		if (!isRecord(answer)) {
 			throw new ManagedRoutingError("Managed routing is blocked: the routing policy answer is not a JSON object.");
 		}
-		if (answer.protocol !== undefined && answer.protocol !== POLICY_PROTOCOL_VERSION) {
-			throw new ManagedRoutingError(
-				`Managed routing is blocked: the routing policy speaks protocol ${JSON.stringify(answer.protocol)}, not ${POLICY_PROTOCOL_VERSION}.`,
+		// Every answer echoes the protocol (B4): a policy that does not is another version, never trusted.
+		if (answer.protocol !== POLICY_PROTOCOL_VERSION) {
+			throw new PolicyProtocolError(
+				answer.protocol === undefined
+					? `Managed routing is blocked: the routing policy answer does not echo protocol ${POLICY_PROTOCOL_VERSION}; update Borg.`
+					: `Managed routing is blocked: the routing policy speaks protocol ${JSON.stringify(answer.protocol)}, not ${POLICY_PROTOCOL_VERSION}.`,
+				answer,
 			);
 		}
 		return answer;

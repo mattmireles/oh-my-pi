@@ -99,6 +99,21 @@ function describeCall(parameters: unknown): string | undefined {
  * Create the `commit` eval prelude: draft the session agent tree's changes from its change
  * journal, adjust the selection, and commit it without touching other agents' work.
  */
+/**
+ * An armed managed root (`task/managed`) commits a plan phase only once that phase is bound in this
+ * worktree; a managed-blocked root refuses phase commits with the host's reason.
+ */
+function assertPhaseCommitAllowed(session: ToolSession): void {
+	const managedRoot = managedRootFor(session);
+	if (!managedRoot?.armed) return;
+	if (managedRoot.blocked !== undefined) throw new ToolError(`Managed routing is blocked: ${managedRoot.blocked}`);
+	if (!managedRoot.bindings.has(session.cwd)) {
+		throw new ToolError(
+			"Plan execution is armed but no phase is bound in this worktree. Call begin_plan_phase(path, phase) before committing phase work.",
+		);
+	}
+}
+
 export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefinition {
 	const drafts = new Map<string, { draft: Draft; scope: ScopeSpec }>();
 	const remember = (draft: Draft, scope: ScopeSpec) => {
@@ -127,6 +142,7 @@ export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefini
 
 	const describe = (draft: Draft) => ({ id: draft.id, head: draft.head, scope: [...draft.scope] });
 	const invoke = async (params: CommitParams, { signal, toolCallId, syncFileChanges }: EvalPreludeContext) => {
+		if (params.action === "commit") assertPhaseCommitAllowed(session);
 		// What the calling cell wrote so far is the agent's work too: journal it before the draft reads the journal.
 		if (params.action === "draft" || params.action === "commit") await syncFileChanges?.();
 		if (params.action === "draft") {
@@ -154,13 +170,6 @@ export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefini
 				return { text: `${message}\n${draft.summary()}`, details: undefined };
 			}
 			case "commit": {
-				// An armed managed root commits a plan phase only once that phase is bound.
-				const managedRoot = managedRootFor(session);
-				if (managedRoot?.armed && !managedRoot.bindings.has(session.cwd)) {
-					throw new ToolError(
-						"Plan execution is armed but no phase is bound in this worktree. Call begin_plan_phase(path, phase) before committing phase work.",
-					);
-				}
 				const shellEnv = sessionShellEnv({ id: owningSessionId(session), file: session.getSessionFile() });
 				const outcome = await commitSelection(
 					draft,

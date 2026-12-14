@@ -1354,6 +1354,8 @@ export interface UsageCredentialPool {
 	identityKey: string | null;
 	/** Opaque pool key of the login's subscription ({@link UsageApi.pools}); absent when unprovable. */
 	pool?: string;
+	/** A usage-limit or auth block currently keeps credential selection off this login. */
+	blocked?: true;
 }
 
 /** Session credential affinity operations. */
@@ -1474,9 +1476,10 @@ export interface UsageApi {
 	 */
 	pools(reports: readonly UsageReport[], options?: UsagePoolsOptions): Array<UsagePoolBinding | undefined>;
 	/**
-	 * Every stored OAuth login of `provider` with the pool key its usage reports bind to (the same
-	 * stable identity and installation secret as {@link pools}) and the identity key that restricts a
-	 * session to it, so a host can bind a request to exactly the subscription it scheduled.
+	 * Every stored OAuth login of `provider`, in selection order, with the pool key its usage reports
+	 * bind to (the same stable identity and installation secret as {@link pools}), the identity key
+	 * that restricts a session to it, and whether a block keeps selection off it now, so a host can
+	 * bind a request to exactly the subscription it scheduled.
 	 */
 	credentialPools(provider: string): UsageCredentialPool[];
 	/**

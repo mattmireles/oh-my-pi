@@ -49,6 +49,32 @@ function refusalMessage(refused: unknown): string {
 	return [`The routing policy refused this delegation${reason ? `: ${reason}` : "."}`, ...items].join("\n");
 }
 
+const isHoldId = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+
+/**
+ * The hold ids a decision reserved, or what is wrong with them: every decision carries `hold`, and
+ * `holds` (one per claimed row, defaulting to `[hold]`) has exactly `expected` entries (B3, B4).
+ */
+function decisionHolds(decision: Record<string, unknown>, expected: number): string[] | string {
+	const hold = decision.hold;
+	if (!isHoldId(hold)) return "carries no hold";
+	const listed: unknown = decision.holds === undefined ? [hold] : decision.holds;
+	if (!Array.isArray(listed) || !listed.every(isHoldId)) return "holds are not hold ids";
+	if (listed.length !== expected) return `needs ${expected} hold(s) but carries ${listed.length}`;
+	return [...new Set([...listed, hold])];
+}
+
+/** Every hold id `answer` names, valid or not, so an answer the engine rejects can still be released. */
+export function holdIdsIn(answer: Record<string, unknown>): string[] {
+	const ids = new Set<string>();
+	for (const decision of Array.isArray(answer.decisions) ? answer.decisions : []) {
+		if (!isRecord(decision)) continue;
+		if (isHoldId(decision.hold)) ids.add(decision.hold);
+		if (Array.isArray(decision.holds)) for (const hold of decision.holds) if (isHoldId(hold)) ids.add(hold);
+	}
+	return [...ids];
+}
+
 /**
  * The authorization of every item from a `dispatch` answer, in item order. Throws
  * {@link ManagedRoutingError} for a refusal or for any answer that is not exactly
@@ -59,20 +85,19 @@ export function authorizationsFromAnswer(
 	context: DispatchContext,
 ): ManagedRouteAuthorization[] {
 	if (answer.refused !== undefined) throw new ManagedRoutingError(refusalMessage(answer.refused));
-	const invalid = (detail: string): never => {
+	function invalid(detail: string): never {
 		throw new ManagedRoutingError(`Managed routing is blocked: the routing policy answer is invalid (${detail}).`);
-	};
-	if (!Array.isArray(answer.decisions)) invalid("no decisions");
-	const decisions = answer.decisions as unknown[];
+	}
+	const decisions = answer.decisions;
+	if (!Array.isArray(decisions)) invalid("no decisions");
 	if (decisions.length !== context.items.length) {
 		invalid(`${decisions.length} decisions for ${context.items.length} items`);
 	}
 	const byItem = new Map<string, Record<string, unknown>>();
 	for (const decision of decisions) {
 		if (!isRecord(decision) || typeof decision.item !== "string") invalid("a decision without an item");
-		const entry = decision as Record<string, unknown> & { item: string };
-		if (byItem.has(entry.item)) invalid(`two decisions for item ${entry.item}`);
-		byItem.set(entry.item, entry);
+		if (byItem.has(decision.item)) invalid(`two decisions for item ${decision.item}`);
+		byItem.set(decision.item, decision);
 	}
 	return context.items.map(item => {
 		const decision = byItem.get(item.item) ?? invalid(`no decision for item ${item.item}`);
@@ -81,7 +106,7 @@ export function authorizationsFromAnswer(
 				? item.offers.find(candidate => candidate.offer === decision.offer)
 				: undefined;
 		if (!offer) invalid(`item ${item.item} names no offer made for agent ${item.agent}`);
-		const chosen = offer as ManagedOffer;
+		const chosen = offer;
 		if (decision.route !== undefined && decision.route !== chosen.route) {
 			invalid(`item ${item.item} route ${JSON.stringify(decision.route)} is not its offer's`);
 		}
@@ -102,16 +127,8 @@ export function authorizationsFromAnswer(
 		) {
 			invalid(`item ${item.item} moved its pin ${item.pin}`);
 		}
-		const holds = Array.isArray(decision.holds)
-			? decision.holds
-			: typeof decision.hold === "string"
-				? [decision.hold]
-				: [];
-		if (!holds.every(hold => typeof hold === "string" && hold.length > 0)) invalid(`item ${item.item} holds`);
-		const rowCount = item.rows?.length ?? 0;
-		if (rowCount > 1 && holds.length !== rowCount) {
-			invalid(`item ${item.item} claims ${rowCount} rows but holds ${holds.length}`);
-		}
+		const holds = decisionHolds(decision, Math.max(1, item.rows?.length ?? 0));
+		if (typeof holds === "string") invalid(`item ${item.item} ${holds}`);
 		return {
 			kind: "route",
 			offer: chosen.offer,
@@ -124,7 +141,7 @@ export function authorizationsFromAnswer(
 			route: chosen.route,
 			...(typeof level === "string" ? { level } : {}),
 			pool: chosen.pool,
-			holds: holds as string[],
+			holds,
 			...(chosen.credentials ? { credentials: chosen.credentials } : {}),
 			...(item.rows?.length ? { rows: item.rows } : {}),
 		} satisfies ManagedRouteAuthorization;
@@ -136,16 +153,76 @@ export function authorizedSelector(authorization: ManagedRouteAuthorization): st
 	return authorization.level ? `${authorization.route}:${authorization.level}` : authorization.route;
 }
 
-/** Payload fields that choose the served model or its reasoning, across provider wire shapes. */
-const ROUTING_PAYLOAD_FIELDS = ["model", "modelId", "reasoning", "reasoning_effort", "thinking", "output_config"];
+/** A dotted path into a request payload. */
+type FieldPath = readonly string[];
 
-function routingFields(payload: unknown): string | undefined {
-	if (!isRecord(payload)) return undefined;
-	const fields: Record<string, unknown> = {};
-	for (const key of ROUTING_PAYLOAD_FIELDS) if (Object.hasOwn(payload, key)) fields[key] = payload[key];
-	const generation = payload.generationConfig;
-	if (isRecord(generation) && Object.hasOwn(generation, "thinkingConfig")) {
-		fields.thinkingConfig = generation.thinkingConfig;
+const RESPONSES_ROUTING: readonly FieldPath[] = [["model"], ["reasoning"], ["models"], ["provider"], ["fallbacks"]];
+/** Chat Completions dialects: OpenRouter routing (`provider.order/only`, `models`) and every thinking switch. */
+const CHAT_ROUTING: readonly FieldPath[] = [
+	["model"],
+	["models"],
+	["provider"],
+	["reasoning"],
+	["reasoning_effort"],
+	["thinking"],
+	["enable_thinking"],
+	["chat_template_kwargs"],
+	["fallbacks"],
+];
+const ANTHROPIC_ROUTING: readonly FieldPath[] = [["model"], ["thinking"], ["output_config"], ["fallbacks"]];
+const GOOGLE_ROUTING: readonly FieldPath[] = [
+	["model"],
+	["config", "thinkingConfig"],
+	["generationConfig", "thinkingConfig"],
+	["request", "generationConfig", "thinkingConfig"],
+];
+/** Converse puts the model in the URL and reasoning in `additionalModelRequestFields`; InvokeModel sends Anthropic's body. */
+const BEDROCK_ROUTING: readonly FieldPath[] = [
+	["modelId"],
+	["additionalModelRequestFields"],
+	["thinking"],
+	["output_config"],
+	["anthropic_beta"],
+];
+
+/**
+ * Payload fields that choose the served model, its routing or its reasoning, per wire API
+ * (`model.api`). A `before_provider_request` hook may rewrite anything else (messages, tools,
+ * metadata); these must reach the provider exactly as the engine built them.
+ */
+const ROUTING_FIELDS: Readonly<Record<string, readonly FieldPath[]>> = {
+	"anthropic-messages": ANTHROPIC_ROUTING,
+	"openai-responses": RESPONSES_ROUTING,
+	"openai-codex-responses": RESPONSES_ROUTING,
+	"azure-openai-responses": RESPONSES_ROUTING,
+	"openai-completions": CHAT_ROUTING,
+	// OpenRouter speaks Responses or Chat Completions.
+	openrouter: [...RESPONSES_ROUTING, ...CHAT_ROUTING],
+	"google-generative-ai": GOOGLE_ROUTING,
+	"google-vertex": GOOGLE_ROUTING,
+	"google-interactions": [["model"], ["generation_config", "thinking_level"]],
+	"bedrock-converse-stream": BEDROCK_ROUTING,
+	"ollama-chat": [["model"], ["think"]],
+};
+
+/** Every known routing path, for an API without its own entry. */
+const DEFAULT_ROUTING: readonly FieldPath[] = [
+	...new Map(
+		Object.values(ROUTING_FIELDS)
+			.flat()
+			.map(path => [path.join("."), path] as const),
+	).values(),
+];
+
+/** The routing fields of `payload` for `api`, serialized for comparison (a missing field stays absent). */
+function routingSnapshot(payload: unknown, api: string | undefined): string {
+	const paths =
+		(api !== undefined && Object.hasOwn(ROUTING_FIELDS, api) ? ROUTING_FIELDS[api] : undefined) ?? DEFAULT_ROUTING;
+	const fields: Array<[string, unknown]> = [];
+	for (const path of paths) {
+		let value: unknown = payload;
+		for (const key of path) value = isRecord(value) && Object.hasOwn(value, key) ? value[key] : undefined;
+		if (value !== undefined) fields.push([path.join("."), value]);
 	}
 	return JSON.stringify(fields);
 }
@@ -194,7 +271,7 @@ export class ManagedSessionGate {
 				"Managed routing refused this request: the subagent carries no routing authorization. Spawn it through task, eval agent() or workpool() so the routing policy can authorize it.",
 			);
 		}
-		if (grant.kind === "specialist") return;
+		if (grant.kind === "exempt") return;
 		const route = formatModelStringWithRouting(model);
 		if (route !== grant.route) {
 			throw new ManagedRoutingError(
@@ -214,15 +291,20 @@ export class ManagedSessionGate {
 		}
 	}
 
-	/** Throw when a payload hook replaced the request's model or reasoning. */
-	checkPayload(original: unknown, replaced: unknown): void {
-		if (this.#grant?.kind === "specialist" || replaced === undefined || replaced === original) return;
-		const before = routingFields(original);
-		if (before === undefined || before !== routingFields(replaced)) {
-			throw new ManagedRoutingError(
-				"Managed routing refused a request whose before_provider_request hook replaced its model or reasoning.",
-			);
-		}
+	/**
+	 * The routing fields of a payload about to go through the `before_provider_request` hooks. Taken
+	 * before the hooks run, so a hook that mutates the payload in place is caught too.
+	 */
+	payloadRouting(payload: unknown, model: Model<Api> | undefined): string | undefined {
+		return this.#grant?.kind === "exempt" ? undefined : routingSnapshot(payload, model?.api);
+	}
+
+	/** Throw when the payload the hooks hand back routes differently from `before` ({@link payloadRouting}). */
+	checkPayload(before: string | undefined, sent: unknown, model: Model<Api> | undefined): void {
+		if (before === undefined || before === routingSnapshot(sent, model?.api)) return;
+		throw new ManagedRoutingError(
+			"Managed routing refused a request whose before_provider_request hook changed its model, routing or reasoning.",
+		);
 	}
 }
 

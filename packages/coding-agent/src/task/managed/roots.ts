@@ -11,11 +11,14 @@
  */
 import type { ToolSession } from "../../tools";
 import { spawnRootSessionId } from "../root-session";
+import { type SubagentPolicy, subagentPolicyBlocked } from "./policy-argv";
+import { ManagedRoutingError } from "./policy";
 import type { ManagedPhaseBinding, ManagedRouteAuthorization } from "./types";
 
 /** Live state of one managed root. */
 export class ManagedRoot {
-	readonly policy: readonly string[];
+	/** The trusted launch value: the policy command's argv, or the host's managed-blocked reason. */
+	readonly policy: SubagentPolicy;
 	/** Every session id this root has held; a child spawned before `/new` still names the old one. */
 	readonly #ids = new Set<string>();
 	#currentId: (() => string | undefined) | undefined;
@@ -26,8 +29,20 @@ export class ManagedRoot {
 	/** Latest authorization of each child agent, for reauthorizing its follow-up work. */
 	readonly children = new Map<string, ManagedRouteAuthorization>();
 
-	constructor(policy: readonly string[]) {
+	constructor(policy: SubagentPolicy) {
 		this.policy = policy;
+	}
+
+	/** Why this root is managed-blocked (the host's reason); undefined when its policy can run. */
+	get blocked(): string | undefined {
+		return subagentPolicyBlocked(this.policy);
+	}
+
+	/** The policy command's argv; throws the managed-blocked refusal when the host gave none. */
+	argv(): readonly string[] {
+		const policy = this.policy;
+		if ("blocked" in policy) throw new ManagedRoutingError(`Managed routing is blocked: ${policy.blocked}`);
+		return policy;
 	}
 
 	/** Start answering for the session whose current id `currentId` reads. */
@@ -73,7 +88,7 @@ export function managedRootFor(
 /** What a worker thread needs to treat a spawn tree as managed. */
 export interface ManagedRootSnapshot {
 	rootSessionId: string;
-	policy: readonly string[];
+	policy: SubagentPolicy;
 }
 
 export function managedRootSnapshot(rootSessionId: string | undefined): ManagedRootSnapshot | undefined {
@@ -91,11 +106,53 @@ export function adoptManagedRoot(snapshot: ManagedRootSnapshot): void {
 const PLAN_EXECUTION_SKILLS: Readonly<Record<string, true>> = { "execute-plan": true, "execute-plan-hardcore": true };
 
 /**
- * Arm `root` for an admitted user invocation of `skillName` (RPC skill metadata, never message
+ * Arm `root` for a delivered user invocation of `skillName` (RPC skill metadata, never message
  * text): until `begin_plan_phase` binds a phase, its row work and phase commits are refused.
  */
 export function armManagedRootForSkill(root: ManagedRoot | undefined, skillName: string): void {
 	if (root && Object.hasOwn(PLAN_EXECUTION_SKILLS, skillName)) root.armed = true;
+}
+
+/**
+ * Arms a managed root when an admitted plan-executing skill invocation is actually delivered. A
+ * direct invocation is delivered as it is admitted; a queued one only once the agent records it off
+ * the queue (its `message_end`), so an invocation removed or cancelled while queued never arms.
+ * Queued messages are matched by identity, as the session's own queue tracks them.
+ */
+export class ManagedSkillArming<M extends object> {
+	readonly #root: () => ManagedRoot | undefined;
+	readonly #isQueued: (message: M) => boolean;
+	/** Queued invocations not yet delivered, with their skill. */
+	readonly #pending = new Map<M, string>();
+
+	constructor(root: () => ManagedRoot | undefined, isQueued: (message: M) => boolean) {
+		this.#root = root;
+		this.#isQueued = isQueued;
+	}
+
+	/** An RPC skill invocation was admitted: run now (`queuedMessage` absent) or onto a queue as `queuedMessage`. */
+	admitted(skillName: string, queuedMessage?: M): void {
+		if (!Object.hasOwn(PLAN_EXECUTION_SKILLS, skillName) || !this.#root()) return;
+		if (queuedMessage === undefined) armManagedRootForSkill(this.#root(), skillName);
+		else this.#pending.set(queuedMessage, skillName);
+	}
+
+	/** Feed every session event: arms on a pending invocation's delivery, forgets ones taken off the queue. */
+	observe(event: { type: string; message?: unknown }): void {
+		if (this.#pending.size === 0) return;
+		if (event.type === "message_end") {
+			for (const [message, skillName] of this.#pending) {
+				if (message !== event.message) continue;
+				this.#pending.delete(message);
+				armManagedRootForSkill(this.#root(), skillName);
+				return;
+			}
+			return;
+		}
+		if (event.type !== "agent_end") return;
+		// A run ended: whatever it delivered was recorded; a pending message no longer queued was removed.
+		for (const message of this.#pending.keys()) if (!this.#isQueued(message)) this.#pending.delete(message);
+	}
 }
 
 const claims = new Map<string, Set<number>>();
@@ -108,6 +165,12 @@ function claimKey(binding: ManagedPhaseBinding): string {
 export function unclaimedRows(binding: ManagedPhaseBinding): number[] {
 	const claimed = claims.get(claimKey(binding));
 	return claimed ? binding.ordinals.filter(ordinal => !claimed.has(ordinal)) : [...binding.ordinals];
+}
+
+/** Release `rows` of `binding` claimed by an item that never spent (refused, discarded or aborted before it ran). */
+export function releaseRows(binding: ManagedPhaseBinding, rows: readonly number[]): void {
+	const claimed = claims.get(claimKey(binding));
+	if (claimed) for (const ordinal of rows) claimed.delete(ordinal);
 }
 
 /**

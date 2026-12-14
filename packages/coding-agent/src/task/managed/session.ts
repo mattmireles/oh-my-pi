@@ -4,7 +4,7 @@
  * child however it was created: it gets a send gate (no authorization = no
  * request), no model or server-side fallback, no inherited parent account pin,
  * and, for a subscription route, a strict credential binding to exactly the
- * logins of the scheduled pool. Specialists keep their own chains.
+ * login(s) of the scheduled pool. Exempt spawns (specialists, system-job children) keep their own chains.
  */
 import type { CreateAgentSessionOptions } from "../../sdk";
 import { managedRootById } from "./roots";
@@ -13,7 +13,7 @@ import { managedRootById } from "./roots";
 export function managedChildSessionOptions(options: CreateAgentSessionOptions): CreateAgentSessionOptions | undefined {
 	if ((options.taskDepth ?? 0) <= 0 || !managedRootById(options.rootSessionId)) return undefined;
 	const grant = options.managedAuthorization;
-	if (grant?.kind === "specialist") return options;
+	if (grant?.kind === "exempt") return options;
 	const credentials = grant?.credentials;
 	return {
 		...options,

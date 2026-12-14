@@ -68,6 +68,8 @@ export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof b
 		loadMode: "essential",
 		approval: "read",
 		async execute(_toolCallId, params, _onUpdate, ctx, signal) {
+			// Managed-blocked: refused with the host's reason before anything else (`argv()` throws it).
+			const argv = root.argv();
 			const cwd = ctx.sessionManager.getCwd();
 			const active = root.bindings.get(cwd);
 			if (
@@ -80,7 +82,7 @@ export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof b
 				);
 			}
 			const answer = await runPolicyOperation(
-				root.policy,
+				argv,
 				{ op: "phase", cwd, plan: params.path, phase: params.phase },
 				signal,
 			);

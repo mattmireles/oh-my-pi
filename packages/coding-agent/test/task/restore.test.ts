@@ -14,6 +14,7 @@ import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { recordSessionActivation } from "@oh-my-pi/pi-coding-agent/session/exit-diagnostics";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
+import { ManagedRoot } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
 import { restoreSession } from "@oh-my-pi/pi-coding-agent/task/restore";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { createAssistantMessage } from "../helpers/agent-session-setup";
@@ -178,6 +179,45 @@ describe("restoreSession (omp --restore)", () => {
 		await manager.drainDeliveries({ filter: { ownerId: MAIN_AGENT_ID } });
 		expect(delivered).toEqual(["Cut"]);
 		await active.close();
+	});
+
+	it("refuses a cut-off subagent of a managed root before reviving it: no authorization survives the restart", async () => {
+		setSystemTime(new Date("2026-10-09T00:00:00Z"));
+		tempDir = TempDir.createSync("pi-restore-managed-");
+		const cwd = tempDir.path();
+		const main = SessionManager.create(cwd, path.join(cwd, "sessions"));
+		recordSessionActivation(main);
+		setSystemTime();
+		main.appendMessage({ role: "user", content: "fan out", timestamp: Date.now() });
+		const mainFile = main.getSessionFile();
+		if (!mainFile) throw new Error("Expected a persisted session file");
+		await writeSubagent(mainFile, cwd, "Cut", cutOff, "task");
+		recordSessionActivation(main);
+		await main.ensureOnDisk();
+		await main.close();
+		const active = await SessionManager.open(mainFile);
+		const managed = new ManagedRoot(["/usr/bin/false"]);
+		managed.attach(() => active.getSessionId());
+
+		manager = new AsyncJobManager({});
+		const followUp = vi.spyOn(executorModule, "runSubagentFollowUpTurn");
+		const session = {
+			sessionManager: active,
+			asyncJobManager: manager,
+			settings: Settings.isolated(),
+			restoreInterruptedTurn: vi.fn(async () => true),
+		} as unknown as AgentSession;
+		try {
+			expect((await restoreSession(session)).subagents).toEqual(["Cut"]);
+			const job = manager.getJob("Cut")!;
+			await job.promise;
+			expect(job.status).toBe("failed");
+			expect(job.errorText).toContain("Managed routing refused restoring subagent Cut");
+			expect(followUp).not.toHaveBeenCalled();
+		} finally {
+			managed.detach();
+			await active.close();
+		}
 	});
 
 	it("does not restart an abandoned subagent after the parent ran a replacement in a later process", async () => {

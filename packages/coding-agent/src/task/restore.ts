@@ -39,6 +39,7 @@ import { customSessionStorage } from "../session/session-storage";
 import { collectSubSessions } from "../session/sub-sessions";
 import type { EventBus } from "../utils/event-bus";
 import { runSubagentFollowUpTurn, softRequestBudgetFor } from "./executor";
+import { managedRootById } from "./managed/roots";
 import { persistedAgentDefinition, persistedAgentName } from "./persisted-revive";
 import { readStepProgress } from "./steps";
 import { formatTaskResultSummary } from "./result-summary";
@@ -200,6 +201,13 @@ async function startRevival(
 		"task",
 		id,
 		async ({ signal }) => {
+			// A restored turn carries no routing authorization, and a cold-revived child may not even be
+			// gated yet: in a managed tree it is refused before anything is revived or sent.
+			if (managedRootById(session.sessionManager.getSessionId())) {
+				throw new AsyncJobError(
+					`Managed routing refused restoring subagent ${id}: an interrupted turn carries no routing authorization. Start a fresh task for its remaining work.`,
+				);
+			}
 			const result = await runSubagentFollowUpTurn({
 				id,
 				agent: persistedAgentDefinition(ref.displayName, init),

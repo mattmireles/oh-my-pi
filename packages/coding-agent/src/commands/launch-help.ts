@@ -178,7 +178,7 @@ export const launchHelp = {
 		}),
 		"subagent-policy": Flags.string({
 			description:
-				"Route every subagent through this host policy command: a JSON argv array with an absolute executable first",
+				'Route every subagent through this host policy command: a JSON argv array with an absolute executable first, or {"blocked":"<reason>"} to refuse every subagent with that reason',
 		}),
 		"warn-cost": Flags.string({
 			description: "Warn once when the session's spend, subagents included, reaches this many USD",

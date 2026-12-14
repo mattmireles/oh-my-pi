@@ -42,23 +42,38 @@ export function offeredLevels(model: Model<Api>, session: Pick<ToolSession, "set
 	});
 }
 
-/** Credential groups of `provider`: one per proven pool, one for unproven logins, none for a key-only provider. */
+/**
+ * Credential groups of `provider`: one per proven pool, none for a key-only provider, and for the
+ * logins whose pool is unproven exactly one offer bound to the single login selection would take
+ * first (the first unblocked one in storage order, as an unkeyed pick scans): never several unproven
+ * logins behind one offer, which would let the child rotate across subscriptions nobody scheduled.
+ */
 function credentialGroups(
 	provider: string,
 	logins: readonly UsageCredentialPool[],
 	accountPool: readonly string[] | undefined,
 ): Array<{ pool: string | null; credentials?: ManagedCredentials }> {
 	if (logins.length === 0) return accountPool ? [] : [{ pool: null }];
-	const groups = new Map<string | null, string[]>();
+	const proven = new Map<string, string[]>();
+	let unproven: UsageCredentialPool | undefined;
 	for (const login of logins) {
 		if (login.identityKey === null) continue;
 		if (accountPool && !accountPool.includes(login.identityKey)) continue;
-		const key = login.pool ?? null;
-		const keys = groups.get(key);
+		if (login.pool === undefined) {
+			if (!unproven || (unproven.blocked && !login.blocked)) unproven = login;
+			continue;
+		}
+		const keys = proven.get(login.pool);
 		if (keys) keys.push(login.identityKey);
-		else groups.set(key, [login.identityKey]);
+		else proven.set(login.pool, [login.identityKey]);
 	}
-	return [...groups].map(([pool, identityKeys]) => ({ pool, credentials: { provider, identityKeys } }));
+	const groups: Array<{ pool: string | null; credentials?: ManagedCredentials }> = [...proven].map(
+		([pool, identityKeys]) => ({ pool, credentials: { provider, identityKeys } }),
+	);
+	if (unproven?.identityKey) {
+		groups.push({ pool: null, credentials: { provider, identityKeys: [unproven.identityKey] } });
+	}
+	return groups;
 }
 
 /**

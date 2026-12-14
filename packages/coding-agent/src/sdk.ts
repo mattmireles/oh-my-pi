@@ -338,6 +338,7 @@ import { refreshAgentDiscovery } from "./task";
 import { modelGrantAdvertisementNeedsCatalog } from "./task/model-approval";
 import { bindManagedGate, ManagedSessionGate } from "./task/managed/authorization";
 import { createBeginPlanPhaseTool } from "./task/managed/begin-plan-phase";
+import type { SubagentPolicy } from "./task/managed/policy-argv";
 import { ManagedRoot } from "./task/managed/roots";
 import { managedChildSessionOptions } from "./task/managed/session";
 import type { ManagedAuthorization } from "./task/managed/types";
@@ -787,10 +788,16 @@ export interface CreateAgentSessionOptions {
 	assertDispatchModel?: (model: Model) => void;
 	/**
 	 * Trusted host routing policy (`--subagent-policy`): the absolute argv of the command every ordinary
-	 * child spawn of this main session is authorized through (`task/managed`). Never read from settings,
-	 * project config, environment or extensions; absent = stock behavior.
+	 * child spawn of this main session is authorized through (`task/managed`), or `{ blocked }` when the
+	 * host could not provide one (managed-blocked: every ordinary delegation is refused with that reason).
+	 * Never read from settings, project config, environment or extensions; absent = stock behavior.
 	 */
-	subagentPolicy?: readonly string[];
+	subagentPolicy?: SubagentPolicy;
+	/**
+	 * A system job (a `/security` scan): its spawns keep their own model policy outside managed routing,
+	 * even inside a managed root's tree (plan Mode table: system jobs keep their existing policies).
+	 */
+	systemJob?: boolean;
 	/** Managed routing authorization of a subagent session; a managed child without one sends nothing. */
 	managedAuthorization?: ManagedAuthorization;
 	/** {@link oauthAccountPools} admit no blocked, exhausted or in-reserve last resort (a managed route's pool). */
@@ -3056,6 +3063,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			},
 			taskDepth: options.taskDepth ?? 0,
 			tanFork: options.tanFork === true,
+			...(options.systemJob ? { systemJob: true } : {}),
 			getSessionFile: () => sessionManager.getSessionFile() ?? null,
 			sessionManager,
 			getEvalKernelOwnerId: () => evalKernelOwnerId,
@@ -5448,8 +5456,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			? new ManagedSessionGate(options.managedAuthorization, settings)
 			: undefined;
 		const onPayload = async (payload: unknown, model?: Model, signal?: AbortSignal) => {
+			// Snapshot first: a hook may mutate the payload in place instead of returning a replacement.
+			const routing = managedGate?.payloadRouting(payload, model);
 			const sent = await extensionRunner.emitBeforeProviderRequest(payload, model, signal);
-			managedGate?.checkPayload(payload, sent);
+			managedGate?.checkPayload(routing, sent ?? payload, model);
 			return sent;
 		};
 		const onResponse: SimpleStreamOptions["onResponse"] = async (response, model, signal) => {
@@ -5709,6 +5719,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					...merged,
 					...request.instrument(merged),
 					...(fallbackCreditRedemption !== undefined ? { fallbackCreditRedemption } : {}),
+					// A managed child sends exactly its authorized level: no provider-side effort downgrade.
+					...(managedGate && managedGate.grant?.kind !== "exempt" ? { pinReasoningEffort: true } : {}),
 					onPayload: (payload, payloadModel, signal) => {
 						session.markPromptCacheDispatched(requestContext);
 						return onPayload?.(payload, payloadModel, signal);

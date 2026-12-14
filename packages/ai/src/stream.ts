@@ -1594,6 +1594,7 @@ function mapOptionsForApi<TApi extends Api>(
 		parentProviderSessionState: options?.parentProviderSessionState,
 		statefulResponses: options?.statefulResponses,
 		minimizeEffort: options?.minimizeEffort,
+		pinReasoningEffort: options?.pinReasoningEffort,
 		liveSteering: options?.liveSteering,
 		maxInFlightRequests: options?.maxInFlightRequests,
 		beforeDispatch: options?.beforeDispatch,

@@ -1104,9 +1104,11 @@ const streamOpenAICompletionsOnce = (
 				let params = builtParams.params;
 				// Tool-triggered suppression is a hard wire constraint; cached
 				// enabled-effort negotiation must not overwrite its `none`.
-				const reasoningEffortFallbackKey = builtParams.reasoningEffortFallbackAllowed
-					? createOpenAIReasoningEffortFallbackKey("chat-completions", trimmedBaseUrl, params.model)
-					: undefined;
+				// A pinned effort (`pinReasoningEffort`) is never negotiated down, now or from a remembered fallback.
+				const reasoningEffortFallbackKey =
+					builtParams.reasoningEffortFallbackAllowed && !options?.pinReasoningEffort
+						? createOpenAIReasoningEffortFallbackKey("chat-completions", trimmedBaseUrl, params.model)
+						: undefined;
 				const requestReasoningEffortFallback =
 					reasoningEffortFallbackKey === undefined
 						? undefined

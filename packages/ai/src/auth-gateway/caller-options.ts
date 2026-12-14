@@ -89,6 +89,7 @@ const OPTION_TIERS = {
 	parentProviderSessionState: "server",
 	forkEffortControls: "server",
 	minimizeEffort: "server",
+	pinReasoningEffort: "server",
 	liveSteering: "server",
 	maxInFlightRequests: "server",
 	beforeDispatch: "server",

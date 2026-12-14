@@ -877,9 +877,12 @@ const streamOpenAIResponsesOnce = (
 					resolvedBaseUrl,
 					typeof requestParams.model === "string" ? requestParams.model : model.id,
 				);
-				const requestReasoningEffortFallback = requestReasoningEffortFallbacks.has(fallbackKey)
-					? requestReasoningEffortFallbacks.get(fallbackKey)
-					: getOpenAIReasoningEffortFallback(providerSessionState, fallbackKey);
+				// A pinned effort is sent as requested: no fallback an earlier request learned.
+				const requestReasoningEffortFallback = options?.pinReasoningEffort
+					? undefined
+					: requestReasoningEffortFallbacks.has(fallbackKey)
+						? requestReasoningEffortFallbacks.get(fallbackKey)
+						: getOpenAIReasoningEffortFallback(providerSessionState, fallbackKey);
 				if (requestReasoningEffortFallback !== undefined) {
 					applyOpenAIReasoningEffortFallback(requestParams, requestReasoningEffortFallback);
 				}
@@ -1138,7 +1141,10 @@ const streamOpenAIResponsesOnce = (
 						} catch (error) {
 							const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
 							const reasoningEffortFallback =
-								activeReasoningEffortFallbackKey && activeRequestParams && !requestSignal.aborted
+								activeReasoningEffortFallbackKey &&
+								activeRequestParams &&
+								!requestSignal.aborted &&
+								!options?.pinReasoningEffort
 									? resolveOpenAIReasoningEffortFallback(error, capturedErrorResponse, activeRequestParams, {
 											explicitDisable:
 												options?.forceReasoningOff === true || options?.disableReasoning === true,

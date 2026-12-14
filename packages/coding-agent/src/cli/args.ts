@@ -6,6 +6,7 @@ import { $env, APP_NAME } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import type { MotionMode } from "../config/motion-presets";
 import type { ServiceTierOpenAISettingValue } from "../config/service-tier";
+import type { SubagentPolicy } from "../task/managed/policy-argv";
 import type { StructuredSubagentSchemaMode } from "../task/task-details";
 import type { ApprovalMode } from "../tools/approval";
 import { CLI_THINKING_LEVELS } from "../thinking/cli-levels";
@@ -56,8 +57,8 @@ export interface Args extends TableFlagFields {
 	approvalMode?: ApprovalMode;
 	/** `--output-schema-mode`; with `--output-schema` the session defaults to `strict`. */
 	outputSchemaMode?: StructuredSubagentSchemaMode;
-	/** `--subagent-policy <json argv>`: managed subagent routing through this host policy command. */
-	subagentPolicy?: string[];
+	/** `--subagent-policy <json argv | {"blocked":reason}>`: managed subagent routing through this host policy. */
+	subagentPolicy?: SubagentPolicy;
 	messages: string[];
 	fileArgs: string[];
 	/** Extension-registered flags this parse recognized — name to value. */

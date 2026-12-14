@@ -760,6 +760,11 @@ export interface ExecutorOptions {
 	 * equal it exactly and the child session enforces it on every request.
 	 */
 	managedAuthorization?: ManagedAuthorization;
+	/**
+	 * Called once when the child session dispatches its first chat request to a provider: from then on
+	 * the run may have spent (a managed route settles its holds `spent`, not `refused-pre-spend`).
+	 */
+	onFirstChatDispatch?: () => void;
 	/** Same-type siblings share a cache route without sharing conversation state. */
 	parentPromptCacheKey?: string;
 	/**
@@ -4790,8 +4795,9 @@ async function driveFollowUpTurn(
 	const { id, agent, message, signal } = options;
 	const index = options.index ?? 0;
 	// New work on a managed child needs its own authorization, for this child's unchanged route.
+	// An exempt child (a specialist, a system job's spawn) keeps its own chain across turns.
 	const managedGate = managedGateOf(live);
-	if (managedGate) {
+	if (managedGate && managedGate.grant?.kind !== "exempt") {
 		if (!options.managedAuthorization) {
 			throw new ManagedRoutingError(
 				`Managed routing refused a follow-up turn of subagent ${id}: it carries no routing authorization. Start a fresh task instead.`,
@@ -6258,6 +6264,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 						resolveServiceTierByFamily,
 						onFirstChatDispatch: () => {
 							firstChatDispatchAt ??= performance.now();
+							options.onFirstChatDispatch?.();
 						},
 					}),
 				);

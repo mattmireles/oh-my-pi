@@ -9,7 +9,11 @@
  * protocol (never the real Borg CLI); it logs every operation it receives.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
+import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import type { OAuthCredential } from "@oh-my-pi/pi-ai";
 import { unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
 import { createMockModel, type MockModel, type MockResponse, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
@@ -36,12 +40,16 @@ import {
 } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { runSubagentFollowUpTurn, runSubprocess, subagentRunRequest } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { evalToolsEnabled } from "@oh-my-pi/pi-coding-agent/task/eval-tools";
+import { createCommitPrelude } from "@oh-my-pi/pi-coding-agent/commit/selective/prelude-definition";
 import { createBeginPlanPhaseTool } from "@oh-my-pi/pi-coding-agent/task/managed/begin-plan-phase";
+import { runAuthorizedFollowUp } from "@oh-my-pi/pi-coding-agent/task/managed/dispatch";
 import { managedPolicyLimits } from "@oh-my-pi/pi-coding-agent/task/managed/policy";
+import { parseSubagentPolicy } from "@oh-my-pi/pi-coding-agent/task/managed/policy-argv";
 import {
 	adoptManagedRoot,
 	armManagedRootForSkill,
 	ManagedRoot,
+	ManagedSkillArming,
 	managedRootById,
 } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
 import { managedChildSessionOptions } from "@oh-my-pi/pi-coding-agent/task/managed/session";
@@ -82,6 +90,12 @@ interface FakePolicy {
 	foreign?: boolean;
 	/** Answer of `op: "phase"`. */
 	phase?: unknown;
+	/** Protocol echoed on every answer (B4); default 1, `null` echoes none. */
+	protocol?: number | null;
+	/** Decisions carry no `hold`, only `holds` (an answer the engine must reject and release). */
+	holdless?: boolean;
+	/** Decisions list one hold more than the item's rows (an answer the engine must reject and release). */
+	extraHold?: boolean;
 }
 
 const FAKE_POLICY = `
@@ -96,7 +110,8 @@ const reservationsPath = dir + "/reservations.json";
 	if (config.exit) process.exit(config.exit);
 	if (config.garbage) { process.stdout.write("not json"); return; }
 	if (config.sleepMs) await Bun.sleep(config.sleepMs);
-	const reply = value => process.stdout.write(JSON.stringify(value));
+	const echo = config.protocol === undefined ? 1 : config.protocol;
+	const reply = value => process.stdout.write(JSON.stringify(echo === null ? value : { protocol: echo, ...value }));
 	if (input.op === "phase") return reply(config.phase ?? { refused: { reason: "no plan" } });
 	if (input.op === "settle") return reply({ state: input.outcome, changed: true });
 	if (config.refuse) return reply({ refused: { reason: config.refuse } });
@@ -113,7 +128,8 @@ const reservationsPath = dir + "/reservations.json";
 		const level = offer.levels.length === 0 ? undefined
 			: wanted ?? (item.effort && offer.levels.includes(item.effort) ? item.effort : offer.levels.includes("medium") ? "medium" : offer.levels[0]);
 		const holds = (item.rows ?? [0]).map(row => "h-" + input.call + "-" + item.item + "-" + row);
-		decisions.push({ item: item.item, offer: config.foreign ? "forged-offer" : offer.offer, route: offer.route, level, pool: offer.pool, holds, reason: "board-order" });
+		if (config.extraHold) holds.push("h-" + input.call + "-" + item.item + "-extra");
+		decisions.push({ item: item.item, offer: config.foreign ? "forged-offer" : offer.offer, route: offer.route, level, pool: offer.pool, ...(config.holdless ? {} : { hold: holds[0] }), holds, reason: "board-order" });
 	}
 	const answer = { decisions };
 	reservations[key] = answer;
@@ -128,10 +144,11 @@ const reservationsPath = dir + "/reservations.json";
 
 interface PolicyOp {
 	op: string;
+	protocol?: unknown;
 	root?: string;
 	call?: string;
 	attempt?: number;
-	items?: Array<{ item: string; agent: string; rows?: number[]; pin?: string; effort?: string }>;
+	items?: Array<{ item: string; agent: string; rows?: number[]; pin?: string; ownerPin?: boolean; effort?: string }>;
 	agents?: Record<string, { offers: Array<{ offer: string; route: string; levels: string[]; pool: string | null }> }>;
 	binding?: { cwd: string; unclaimedRows: number[] } | null;
 	hold?: string;
@@ -207,11 +224,19 @@ async function harness(options: {
 	depth?: number;
 	rootId?: string;
 	setup?: (auth: AuthStorage) => Promise<void>;
+	/** Managed-blocked launch: the host's reason instead of a policy command. */
+	blocked?: string;
+	/** Extra fields of the calling tool session (e.g. a system job's). */
+	session?: Partial<ToolSession>;
+	/** Usage-pool secret file; an unusable path leaves every login's pool unproven. */
+	poolKeyPath?: string;
 }): Promise<Harness> {
 	const run = ++sequence;
 	const sourceId = `managed-routing-${run}`;
 	const dir = await TempDir.create("omp-managed-routing-");
-	const auth = await AuthStorage.create(":memory:", { usagePoolKeyPath: dir.join("usage-pool.key") });
+	const auth = await AuthStorage.create(":memory:", {
+		usagePoolKeyPath: options.poolKeyPath ?? dir.join("usage-pool.key"),
+	});
 	registerMockApi(sourceId);
 	const all = [options.parent, ...options.models];
 	for (const provider of new Set(all.map(model => model.provider))) auth.keys.setRuntime(provider, "test-key");
@@ -239,7 +264,9 @@ async function harness(options: {
 	const { argv } = options.policyArgv ? { argv: options.policyArgv } : await writePolicy(dir, options.policy ?? {});
 	const rootId = options.rootId ?? `root-${run}`;
 	const managed = options.managed !== false;
-	const root = managed ? new ManagedRoot(argv) : undefined;
+	const root = managed
+		? new ManagedRoot(options.blocked !== undefined ? { blocked: options.blocked } : argv)
+		: undefined;
 	root?.attach(() => rootId);
 	const depth = options.depth ?? 0;
 	const cwd = dir.join("worktree");
@@ -262,6 +289,7 @@ async function harness(options: {
 		enableIrc: false,
 		getSessionAgents: () => options.sessionAgents ?? [],
 		emitBeforeSubagentSpawn: options.hook ? async (event: never) => options.hook?.(event) : undefined,
+		...options.session,
 	});
 	cleanups.push(async () => {
 		root?.detach();
@@ -735,7 +763,9 @@ describe("managed dispatch runs exactly the decision", () => {
 		const h = await harness({ parent, models: [opus], sessionAgents: [mention] });
 		expect((await h.runTask([{ name: "Pinned", agent: "opus-mention" }])).isError).toBe(false);
 		const [dispatch] = await h.ops("dispatch");
-		expect(dispatch!.items).toEqual([{ item: "0", agent: "opus-mention", pin: OPUS, effort: "high" }]);
+		expect(dispatch!.items).toEqual([
+			{ item: "0", agent: "opus-mention", pin: OPUS, ownerPin: true, effort: "high" },
+		]);
 		expect(reasoningOf(opus)).toEqual([Effort.High]);
 	});
 
@@ -1004,3 +1034,650 @@ describe("plan execution arming", () => {
 		expect(h.root!.armed).toBe(false);
 	});
 });
+
+describe("policy protocol and hold contract (B3, B4)", () => {
+	it("every policy operation carries protocol 1", async () => {
+		const h = await harness({
+			parent: routeModel(OPUS),
+			models: [routeModel(SONNET)],
+			policy: { pick: { task: SONNET } },
+		});
+		expect((await h.runTask([{ name: "Versioned" }])).isError).toBe(false);
+		await settledHolds(h, 1);
+		expect((await h.ops()).map(op => [op.op, op.protocol])).toEqual([
+			["dispatch", 1],
+			["settle", 1],
+		]);
+	});
+
+	it.each([
+		{ label: "no protocol echo", policy: { protocol: null }, expected: "does not echo protocol 1", holds: 1 },
+		{ label: "another protocol", policy: { protocol: 2 }, expected: "speaks protocol 2", holds: 1 },
+		{ label: "a decision without a hold", policy: { holdless: true }, expected: "carries no hold", holds: 1 },
+		{
+			label: "more holds than rows",
+			policy: { extraHold: true },
+			expected: "needs 1 hold(s) but carries 2",
+			holds: 2,
+		},
+	])("an answer with $label is refused before any send and every hold it names is released", async options => {
+		const parent = routeModel(OPUS);
+		const child = routeModel(SONNET);
+		const h = await harness({ parent, models: [child], policy: { pick: { task: SONNET }, ...options.policy } });
+		const result = await h.runTask([{ name: "Rejected" }]);
+		expect(result.isError).toBe(true);
+		expect(result.text).toContain(options.expected);
+		expect(sends(parent, child)).toBe(0);
+		const settles = await settledHolds(h, options.holds);
+		expect(settles).toHaveLength(options.holds);
+		expect(settles.every(op => op.outcome === "refused-pre-spend" && op.hold?.startsWith("h-"))).toBe(true);
+	});
+
+	it("a call aborted while the policy reserved replays the reservation and releases it", async () => {
+		const parent = routeModel(OPUS);
+		const child = routeModel(SONNET);
+		const h = await harness({ parent, models: [child], policy: { pick: { task: SONNET }, sleepFirstMs: 3_000 } });
+		const controller = new AbortController();
+		const running = runStructuredSubagent({
+			session: h.session,
+			invocationKind: "eval",
+			assignment: "Answer briefly.",
+			agent: "task",
+			structured: false,
+			keepAlive: false,
+			signal: controller.signal,
+		});
+		// The first dispatch commits its reservation before it sleeps; abort while it sleeps.
+		for (const deadline = Date.now() + 5_000; !(await Bun.file(h.dir.join("slept")).exists());) {
+			if (Date.now() > deadline) throw new Error("the policy never reserved");
+			await Bun.sleep(20);
+		}
+		controller.abort(new Error("caller went away"));
+		await expect(running).rejects.toThrow();
+		const settles = await settledHolds(h, 1);
+		expect(settles.map(op => op.outcome)).toEqual(["refused-pre-spend"]);
+		expect(Object.keys(await h.reservations())).toHaveLength(1);
+		expect(sends(parent, child)).toBe(0);
+	});
+
+	it("row items carry only their rows; owner pins carry ownerPin", async () => {
+		const sonnet = routeModel(SONNET);
+		const opus = routeModel(OPUS);
+		const mention: AgentDefinition = {
+			...testAgent("opus-mention"),
+			model: [`${OPUS}:high`],
+			thinkingLevel: Effort.High,
+			source: "user",
+		};
+		const phase = { binding: { path: "README/Plans/079-x.md", phase: 3, digest: "d", rows: 1 } };
+		const h = await harness({
+			parent: routeModel(ASTRA),
+			models: [sonnet, opus],
+			policy: { pick: { task: SONNET }, phase },
+			sessionAgents: [mention],
+			settings: { "task.enableEffort": true },
+		});
+		await createBeginPlanPhaseTool(h.root!).execute("bind", { path: "README/Plans/079-x.md", phase: 3 }, undefined, {
+			sessionManager: { getCwd: () => h.session.cwd },
+		} as never);
+		const result = await h.runTask([
+			{ name: "Row", rows: [1], effort: "hi" } as Partial<TaskParams> & { name: string },
+			{ name: "Pinned", agent: "opus-mention" },
+		]);
+		expect(result.isError).toBe(false);
+		const [dispatch] = await h.ops("dispatch");
+		expect(dispatch!.items).toEqual([
+			{ item: "0", agent: "task", rows: [1] },
+			{ item: "1", agent: "opus-mention", pin: OPUS, ownerPin: true, effort: "high" },
+		]);
+	});
+});
+
+describe("managed-blocked launch (B2)", () => {
+	it("parses the blocked form of --subagent-policy and rejects malformed ones", () => {
+		expect(parseSubagentPolicy('{"blocked":"borg is not on PATH"}')).toEqual({ blocked: "borg is not on PATH" });
+		expect(parseSubagentPolicy('["/opt/borg","model","policy"]')).toEqual(["/opt/borg", "model", "policy"]);
+		for (const raw of ['{"blocked":""}', '{"blocked":"x","extra":1}', '{"reason":"x"}', "[]", '"borg"']) {
+			expect(() => parseSubagentPolicy(raw)).toThrow();
+		}
+	});
+
+	it("refuses every ordinary delegation, begin_plan_phase and an armed phase commit with the host's reason", async () => {
+		const reason = "borg was not found on the login-shell PATH; install Borg";
+		const parent = routeModel(OPUS);
+		const sonnet = routeModel(SONNET);
+		const sol = routeModel(SOL);
+		const h = await harness({ parent, models: [sonnet, sol], blocked: reason });
+		const refused = await h.runTask([{ name: "Ordinary" }, { name: "Review", agent: "reviewer" }]);
+		expect(refused.isError).toBe(true);
+		expect(refused.text).toContain(reason);
+		await expect(
+			runStructuredSubagent({
+				session: h.session,
+				invocationKind: "eval",
+				assignment: "Answer briefly.",
+				agent: "scout",
+				structured: false,
+				keepAlive: false,
+			}),
+		).rejects.toThrow(reason);
+		await expect(
+			createBeginPlanPhaseTool(h.root!).execute("bind", { path: "README/Plans/079-x.md", phase: 3 }, undefined, {
+				sessionManager: { getCwd: () => h.session.cwd },
+			} as never),
+		).rejects.toThrow(reason);
+		armManagedRootForSkill(h.root, "execute-plan");
+		await expect(
+			createCommitPrelude(h.session).invoke({ action: "commit", draft: "d1", subject: "feat: phase" }, {
+				toolCallId: "commit",
+				signal: undefined,
+			} as never),
+		).rejects.toThrow(reason);
+		expect(await h.ops()).toHaveLength(0);
+		expect(sends(parent, sonnet, sol)).toBe(0);
+		// A specialist is not ordinary delegation: it keeps its own chain.
+		expect((await h.runTask([{ name: "Specialist", agent: "computer-use" }])).isError).toBe(false);
+		expect(sol.calls).toHaveLength(1);
+	});
+
+	it("an SDK session launched blocked stays usable and advertises its managed root", async () => {
+		const dir = await TempDir.create("omp-managed-blocked-");
+		const auth = await AuthStorage.create(dir.join("auth.db"), { usagePoolKeyPath: dir.join("usage-pool.key") });
+		const sourceId = `managed-blocked-${++sequence}`;
+		registerMockApi(sourceId);
+		const sessions: { dispose(): Promise<void> }[] = [];
+		cleanups.push(async () => {
+			for (const session of sessions) await session.dispose();
+			unregisterCustomApis(sourceId);
+			auth.close();
+			await dir.remove();
+		});
+		auth.keys.setRuntime("mock", "test-key");
+		const model = createMockModel({ id: "worker", handler: () => ({ content: ["Done."] }) });
+		const settings = Settings.isolated({ "compaction.enabled": false, "marketplace.autoUpdate": "off" });
+		const root = await openMockSession(dir, auth, {
+			model,
+			settings,
+			subagentPolicy: { blocked: "no Borg" },
+			toolNames: ["read"],
+		});
+		sessions.push(root);
+		expect(managedRootById(root.sessionId)?.blocked).toBe("no Borg");
+		await root.prompt("Parent work.");
+		expect(model.calls).toHaveLength(1);
+	});
+});
+
+describe("system jobs keep their policy (plan Mode table)", () => {
+	it("a /security scan's reviewer runs on the scan's own override, outside the policy", async () => {
+		const parent = routeModel(OPUS);
+		const sonnet = routeModel(SONNET);
+		const sol = routeModel(SOL);
+		const h = await harness({
+			parent,
+			models: [sonnet, sol],
+			policy: { pick: { "*": SONNET } },
+			settings: { "task.agentModelOverrides": { "security-reviewer": SOL } },
+		});
+		// The scan session joins the host's tree (Agent Hub, spend) as a system job.
+		const scan = taskSession(undefined, {
+			...h.session,
+			getSessionId: () => "security-scan",
+			getRootSessionId: () => h.rootId,
+			systemJob: true,
+		});
+		const tool = TaskTool.withAgents(scan, h.agents);
+		const result = await tool.execute("scan-call", {
+			context: "Scan.",
+			tasks: [{ name: "Reviewer", agent: "security-reviewer", task: "Review.", solutionSpace: "one fix" }],
+		} as TaskParams);
+		expect(result.isError).not.toBe(true);
+		expect(await h.ops()).toHaveLength(0);
+		expect(sol.calls).toHaveLength(1);
+		expect(sends(parent, sonnet)).toBe(0);
+		// The same spawn from an ordinary session of the tree goes through the policy, whose hard override conflicts.
+		const ordinary = await h.runTask([{ name: "Ordinary", agent: "security-reviewer" }]);
+		expect(ordinary.text).toContain("task.agentModelOverrides");
+	});
+});
+
+describe("unproven subscription pools", () => {
+	const PROVIDER = "unit-unproven";
+	const CHILD = `${PROVIDER}/claude-sonnet-5-5`;
+	const login = (suffix: string): OAuthCredential => ({
+		type: "oauth",
+		access: `access-${suffix}`,
+		refresh: `refresh-${suffix}`,
+		expires: Date.now() + 3_600_000,
+		accountId: `acc-${suffix}`,
+		email: `${suffix}@example.com`,
+	});
+
+	it("offers one login for the unproven logins, the one selection takes first, never a rotation across them", async () => {
+		vi.spyOn(oauthUtils, "getOAuthApiKey").mockImplementation(async (provider, credentials) => {
+			const credential = credentials[provider];
+			return credential ? { newCredentials: credential, apiKey: credential.access } : null;
+		});
+		const parent = routeModel(OPUS);
+		const child = routeModel(CHILD, [
+			{ stopReason: "error", errorMessage: "401 invalid authentication credentials", responseStatus: 401 },
+		]);
+		let auth: AuthStorage | undefined;
+		const h = await harness({
+			parent,
+			models: [child],
+			policy: { pick: { task: CHILD } },
+			// No pool secret: neither login's subscription is provable.
+			poolKeyPath: "/dev/null/usage-pool.key",
+			settings: { "retry.enabled": true, "retry.maxRetries": 2, "retry.baseDelayMs": 1 },
+			setup: async storage => {
+				auth = storage;
+				await storage.credentials.set(PROVIDER, [login("a"), login("b")]);
+			},
+		});
+		const pools = auth!.usage.credentialPools(PROVIDER);
+		expect(pools.map(entry => entry.pool)).toEqual([undefined, undefined]);
+		await h.runTask([{ name: "Unproven" }]);
+		const offers = (await h.ops("dispatch"))[0]!.agents!.task!.offers.filter(offer => offer.route === CHILD);
+		expect(offers).toHaveLength(1);
+		expect(offers[0]!.pool).toBeNull();
+		// The authorization binds exactly one login; a credential-error retry stays on it.
+		expect(h.root!.children.get("Unproven")?.credentials).toEqual({
+			provider: PROVIDER,
+			identityKeys: ["account:acc-a"],
+		});
+		expect(child.calls.length).toBeGreaterThan(0);
+		expect(new Set(child.calls.map(call => call.options?.apiKey))).toEqual(new Set(["access-a"]));
+		// With login a blocked, selection would take b first: the offer binds b alone.
+		auth!.sessions.restrict(PROVIDER, "probe", ["account:acc-a"]);
+		await auth!.keys.get(PROVIDER, "probe");
+		await auth!.limits.markReached(PROVIDER, "probe", { retryAfterMs: 60_000 });
+		expect(auth!.usage.credentialPools(PROVIDER).map(entry => entry.blocked)).toEqual([true, undefined]);
+		await h.runTask([{ name: "AfterBlock" }]);
+		expect(h.root!.children.get("AfterBlock")?.credentials).toEqual({
+			provider: PROVIDER,
+			identityKeys: ["account:acc-b"],
+		});
+	});
+});
+
+describe("send gate: payload routing per wire API", () => {
+	const ROOT_ROUTE = "mock/worker";
+
+	async function gatedChild(hook: (payload: Record<string, unknown>) => unknown, api: string, payload: () => unknown) {
+		const dir = await TempDir.create("omp-managed-payload-");
+		const auth = await AuthStorage.create(dir.join("auth.db"), { usagePoolKeyPath: dir.join("usage-pool.key") });
+		const sourceId = `managed-payload-${++sequence}`;
+		registerMockApi(sourceId);
+		const sessions: { dispose(): Promise<void> }[] = [];
+		cleanups.push(async () => {
+			for (const session of sessions) await session.dispose();
+			unregisterCustomApis(sourceId);
+			auth.close();
+			await dir.remove();
+		});
+		auth.keys.setRuntime("mock", "test-key");
+		const refusals: string[] = [];
+		const model = createMockModel({
+			id: "worker",
+			// Stands in for a provider transport: it hands its wire payload to the session's onPayload.
+			handler: async (_context, options) => {
+				try {
+					await options?.onPayload?.(payload(), { ...model, api } as never);
+				} catch (error) {
+					refusals.push(String(error));
+				}
+				return { content: ["Done."] };
+			},
+		});
+		const settings = Settings.isolated({ "compaction.enabled": false, "marketplace.autoUpdate": "off" });
+		const { argv } = await writePolicy(dir, {});
+		const root = await openMockSession(dir, auth, { model, settings, subagentPolicy: argv, toolNames: ["read"] });
+		sessions.push(root);
+		const authorization: ManagedRouteAuthorization = {
+			kind: "route",
+			offer: "o-1",
+			root: root.sessionId,
+			cwd: dir.path(),
+			call: "c-1",
+			item: "0",
+			attempt: 1,
+			agent: "task",
+			route: ROOT_ROUTE,
+			pool: null,
+			holds: ["h-1"],
+		};
+		const child = await openMockSession(dir, auth, {
+			model,
+			settings,
+			toolNames: ["read"],
+			taskDepth: 1,
+			rootSessionId: root.sessionId,
+			agentId: "Gated",
+			parentTaskPrefix: "Gated",
+			managedAuthorization: authorization,
+			extensions: [
+				api => {
+					api.on("before_provider_request", event => hook(event.payload as Record<string, unknown>));
+				},
+			],
+		});
+		sessions.push(child);
+		await child.prompt("Do the work.");
+		return refusals;
+	}
+
+	it.each([
+		{
+			label: "Google thinkingConfig mutated in place",
+			api: "google-generative-ai",
+			payload: () => ({ model: "gemini", contents: [], config: { thinkingConfig: { thinkingLevel: "LOW" } } }),
+			hook: (payload: Record<string, unknown>) => {
+				(payload.config as { thinkingConfig: { thinkingLevel: string } }).thinkingConfig.thinkingLevel = "HIGH";
+			},
+		},
+		{
+			label: "Bedrock additionalModelRequestFields replaced",
+			api: "bedrock-converse-stream",
+			payload: () => ({ messages: [], additionalModelRequestFields: { thinking: { type: "disabled" } } }),
+			hook: (payload: Record<string, unknown>) => ({
+				...payload,
+				additionalModelRequestFields: { thinking: { type: "enabled", budget_tokens: 32_000 } },
+			}),
+		},
+		{
+			label: "OpenRouter provider order mutated in place",
+			api: "openai-completions",
+			payload: () => ({ model: "x", messages: [], provider: { order: ["anthropic"] } }),
+			hook: (payload: Record<string, unknown>) => {
+				(payload.provider as { order: string[] }).order = ["deepinfra"];
+			},
+		},
+	])("refuses $label", async ({ api, payload, hook }) => {
+		const refusals = await gatedChild(hook, api, payload);
+		expect(refusals).toHaveLength(1);
+		expect(refusals[0]).toContain("changed its model, routing or reasoning");
+	});
+
+	it("lets a hook rewrite non-routing fields", async () => {
+		const refusals = await gatedChild(
+			payload => {
+				payload.contents = [{ role: "user", parts: [{ text: "rewritten" }] }];
+				payload.metadata = { tag: "x" };
+			},
+			"google-generative-ai",
+			() => ({ model: "gemini", contents: [], config: { thinkingConfig: { thinkingLevel: "LOW" } } }),
+		);
+		expect(refusals).toEqual([]);
+	});
+});
+
+describe("plan execution arming at delivery", () => {
+	async function queuedSkillSession(dir: TempDir, queued: object) {
+		const filePath = dir.join("execute-plan/SKILL.md");
+		await Bun.write(filePath, "---\nname: execute-plan\ndescription: execute-plan\n---\n\nBody.\n");
+		return {
+			buildUserSkillPrompt: buildSkillPromptMessage,
+			renderUserSkillPrompt: async (skill: never, input: never, body: never) =>
+				renderSkillPromptMessage(skill, input, body),
+			skillsSettings: { enableSkillCommands: true },
+			skills: [
+				{
+					name: "execute-plan",
+					description: "execute-plan",
+					filePath,
+					baseDir: dir.join("execute-plan"),
+					source: "project",
+				},
+			],
+			// A busy session: the invocation goes onto the follow-up queue.
+			promptCustomMessage: async (
+				_message: unknown,
+				options?: { onPromptQueued?: (queued: readonly object[]) => void; onPromptAdmitted?: () => void },
+			) => {
+				options?.onPromptQueued?.([queued]);
+				options?.onPromptAdmitted?.();
+				return true;
+			},
+		} as unknown as RpcSkillCommandSession;
+	}
+
+	async function queue(h: Harness, arming: ManagedSkillArming<object>, queued: object) {
+		const results = new RpcPromptResults(
+			{ isRunActive: true, isStreaming: true, hasAdmittedSubmission: false, queuedMessageCount: 0 },
+			() => {},
+		);
+		await dispatchRpcSkillPrompt({
+			ticket: results.begin("cmd"),
+			results,
+			session: await queuedSkillSession(h.dir, queued),
+			message: "/skill:execute-plan README/Plans/079-x.md",
+			streamingBehavior: "followUp",
+			onError: () => {},
+			extensionUserMessageTracker: new RpcExtensionUserMessageTracker(),
+			onSkillAdmitted: (skill, queuedMessage) => arming.admitted(skill.name, queuedMessage),
+		});
+	}
+
+	it("a queued invocation removed before delivery never arms the root", async () => {
+		const h = await harness({ parent: routeModel(OPUS), models: [routeModel(SONNET)] });
+		const queued = { role: "custom" };
+		const onQueue = new Set<object>([queued]);
+		const arming = new ManagedSkillArming<object>(
+			() => h.root,
+			message => onQueue.has(message),
+		);
+		await queue(h, arming, queued);
+		expect(h.root!.armed).toBe(false);
+		// The host takes it back off the queue; the run that was going ends without it.
+		onQueue.delete(queued);
+		arming.observe({ type: "agent_end" });
+		arming.observe({ type: "message_end", message: { role: "custom" } });
+		expect(h.root!.armed).toBe(false);
+	});
+
+	it("a queued invocation arms the root once the agent records it", async () => {
+		const h = await harness({ parent: routeModel(OPUS), models: [routeModel(SONNET)] });
+		const queued = { role: "custom" };
+		const arming = new ManagedSkillArming<object>(
+			() => h.root,
+			() => true,
+		);
+		await queue(h, arming, queued);
+		arming.observe({ type: "agent_end" });
+		expect(h.root!.armed).toBe(false);
+		arming.observe({ type: "message_end", message: queued });
+		expect(h.root!.armed).toBe(true);
+	});
+});
+
+describe("barrier order, refusals before spend and follow-ups", () => {
+	it("resolves every decision before any before_subagent_spawn hook runs (B1 item 4)", async () => {
+		const parent = routeModel(OPUS);
+		const sonnet = routeModel(SONNET);
+		const sol = routeModel(SOL);
+		let hookCalls = 0;
+		const h = await harness({
+			parent,
+			models: [sonnet, sol],
+			policy: { pick: { task: SONNET } },
+			hook: () => {
+				hookCalls++;
+			},
+		});
+		const result = await h.runTask([{ name: "First" }, { name: "Second", model: SOL }]);
+		expect(result.text).toContain("the routing policy assigned");
+		expect(hookCalls).toBe(0);
+		expect(sends(parent, sonnet, sol)).toBe(0);
+	});
+
+	it("an item refused by the executor before its first request settles refused-pre-spend and gives its rows back", async () => {
+		const sonnet = routeModel(SONNET);
+		const phase = { binding: { path: "README/Plans/079-x.md", phase: 3, digest: "d", rows: 2 } };
+		const live: { settings?: Settings } = {};
+		let lowerCeiling = true;
+		const h = await harness({
+			parent: routeModel(OPUS),
+			models: [sonnet],
+			policy: { pick: { task: SONNET }, level: { task: "high" }, phase },
+			// After the policy decided `high`, the ceiling drops: the executor cannot start the item as authorized.
+			hook: () => {
+				if (lowerCeiling && live.settings) cfgTaskMaxEffort.override(live.settings, Effort.Low);
+			},
+		});
+		live.settings = h.settings;
+		await createBeginPlanPhaseTool(h.root!).execute("bind", { path: "README/Plans/079-x.md", phase: 3 }, undefined, {
+			sessionManager: { getCwd: () => h.session.cwd },
+		} as never);
+		const refused = await h.runTask([{ name: "Lowered", rows: [1] }]);
+		expect(refused.text).toContain("not the authorized anthropic/claude-sonnet-5-5:high");
+		expect(sonnet.calls).toHaveLength(0);
+		expect((await settledHolds(h, 1)).map(op => op.outcome)).toEqual(["refused-pre-spend"]);
+		// The row was given back: the next attempt claims row 1 again.
+		lowerCeiling = false;
+		cfgTaskMaxEffort.override(h.settings, Effort.High);
+		expect((await h.runTask([{ name: "Again", rows: [1] }])).isError).toBe(false);
+		expect(sonnet.calls).toHaveLength(1);
+	});
+
+	it("a follow-up refused before its turn settles refused-pre-spend; a long one renews its holds", async () => {
+		const renewal = managedPolicyLimits.liveRenewalMs;
+		managedPolicyLimits.liveRenewalMs = 40;
+		cleanups.push(() => {
+			managedPolicyLimits.liveRenewalMs = renewal;
+		});
+		const sonnet = routeModel(SONNET);
+		const h = await harness({ parent: routeModel(OPUS), models: [sonnet], policy: { pick: { task: SONNET } } });
+		expect((await h.runTask([{ name: "Pooled" }])).isError).toBe(false);
+		await settledHolds(h, 1);
+		const fresh = await reauthorizeManagedSubagent({
+			root: h.root!,
+			session: h.session,
+			childId: "Pooled",
+			call: "pool-b2",
+			item: "0",
+		});
+		// A turn carrying an authorization for another level is refused before any request.
+		await expect(
+			runAuthorizedFollowUp(h.root!, fresh, () =>
+				runSubagentFollowUpTurn({
+					id: "Pooled",
+					agent: AGENTS[0]!,
+					message: "Next batch.",
+					managedAuthorization: { ...fresh, level: "low" },
+				}),
+			),
+		).rejects.toThrow("does not match");
+		const settles = await settledHolds(h, 2);
+		expect(settles[1]).toMatchObject({ hold: fresh.holds[0], outcome: "refused-pre-spend" });
+		expect(sonnet.calls).toHaveLength(1);
+		// A long follow-up keeps its holds live while it runs, then settles them spent.
+		await runAuthorizedFollowUp(h.root!, fresh, () => Bun.sleep(200));
+		const after = (await settledHolds(h, 4)).slice(2);
+		expect(after.some(op => op.outcome === "live")).toBe(true);
+		expect((await settledHolds(h, after.length + 3)).at(-1)?.outcome).toBe("spent");
+	});
+
+	it("a specialist's follow-up turn keeps working without an authorization", async () => {
+		const sol = routeModel(SOL);
+		const h = await harness({ parent: routeModel(OPUS), models: [sol] });
+		expect((await h.runTask([{ name: "Specialist", agent: "computer-use" }])).isError).toBe(false);
+		const followUp = await runSubagentFollowUpTurn({
+			id: "Specialist",
+			agent: AGENTS.find(agent => agent.name === "computer-use")!,
+			message: "Another step.",
+		});
+		expect(followUp.exitCode).toBe(0);
+		expect(sol.calls).toHaveLength(2);
+		expect(await h.ops()).toHaveLength(0);
+	});
+});
+
+const BORG_CHECKOUT = path.join(os.homedir(), ".borg/worktrees.noindex/Borg/plan079-p3borg");
+const BORG_CLI = path.join(BORG_CHECKOUT, "apps/cli/bin/borg");
+const BORG_FIXTURES = path.join(BORG_CHECKOUT, "apps/cli/tests/fixtures");
+const borgCheckoutPresent = existsSync(BORG_CLI);
+
+/**
+ * Contract drift guard: the engine against the real `borg model policy` from the Borg Plan 079 checkout.
+ * Skipped only when that checkout is absent on this machine.
+ */
+describe.skipIf(!borgCheckoutPresent)(
+	`real Borg policy CLI (${borgCheckoutPresent ? BORG_CLI : `skipped: ${BORG_CLI} is absent`})`,
+	() => {
+		const PLAN = "README/Plans/101-policy.md";
+		const SOL_62 = "openai-codex/gpt-6.2-sol";
+
+		it("binds a phase, dispatches a row, a reviewer and an owner pin in one batch, and settles every hold", async () => {
+			const sonnet = routeModel(SONNET);
+			const opus = routeModel(OPUS);
+			const sol = routeModel(SOL_62);
+			const mention: AgentDefinition = {
+				...testAgent("opus-mention"),
+				model: [`${OPUS}:high`],
+				thinkingLevel: Effort.High,
+				source: "user",
+			};
+			const storeDir = await TempDir.create("omp-borg-store-");
+			cleanups.push(() => storeDir.remove());
+			const store = storeDir.join("routing.sqlite");
+			const h = await harness({
+				parent: routeModel(ASTRA),
+				models: [sonnet, opus, sol],
+				sessionAgents: [mention],
+				policyArgv: [
+					BORG_CLI,
+					"model",
+					"policy",
+					"--catalog",
+					path.join(BORG_FIXTURES, "model-preferences.json"),
+					"--overlay",
+					"none",
+					"--store",
+					store,
+				],
+			});
+			const cwd = h.session.cwd;
+			await Bun.write(
+				path.join(cwd, PLAN),
+				await Bun.file(path.join(BORG_FIXTURES, "plan-assignments/101-four-column.md")).text(),
+			);
+			const gitEnv = {
+				...Bun.env,
+				GIT_AUTHOR_NAME: "t",
+				GIT_AUTHOR_EMAIL: "t@example.com",
+				GIT_COMMITTER_NAME: "t",
+				GIT_COMMITTER_EMAIL: "t@example.com",
+			};
+			await Bun.$`git init -q && git add . && git commit -q -m plan`.cwd(cwd).env(gitEnv).quiet();
+
+			// op: "phase" (Phase 1 of the fixture: one Hard / high software-engineering row).
+			const bound = await createBeginPlanPhaseTool(h.root!).execute("bind", { path: PLAN, phase: 1 }, undefined, {
+				sessionManager: { getCwd: () => cwd },
+			} as never);
+			expect(bound.details).toMatchObject({ path: PLAN, phase: 1, outstanding: [1] });
+
+			// op: "dispatch": row work, an ordinary reviewer and an owner pin, one batch.
+			const result = await h.runTask([
+				{ name: "Row", rows: [1] },
+				{ name: "Review", agent: "reviewer" },
+				{ name: "Pinned", agent: "opus-mention" },
+			]);
+			expect(result.text).not.toContain("Managed routing is blocked");
+			expect(result.isError).toBe(false);
+			expect(sends(sonnet, opus, sol)).toBe(3);
+			expect(reasoningOf(opus)).toContain(Effort.High);
+
+			// op: "settle": every hold the batch reserved ends spent in Borg's store.
+			const db = new Database(store, { readonly: true });
+			cleanups.push(() => db.close());
+			const states = () => db.query<{ state: string }, []>("SELECT state FROM holds").all();
+			for (const deadline = Date.now() + 15_000; ;) {
+				const rows = states();
+				if ((rows.length === 3 && rows.every(row => row.state === "spent")) || Date.now() > deadline) break;
+				await Bun.sleep(100);
+			}
+			expect(states().map(row => row.state)).toEqual(["spent", "spent", "spent"]);
+		}, 60_000);
+	},
+);

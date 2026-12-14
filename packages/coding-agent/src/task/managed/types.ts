@@ -30,7 +30,7 @@ export const UNMANAGED_SPECIALIST_AGENTS: Readonly<Record<string, true>> = {
  */
 export const ACP_CHILD_APIS: Readonly<Record<string, true>> = { "antigravity-cli": true };
 
-/** OAuth logins of one provider a managed child may use, as `sessions.restrict` identity keys. */
+/** The OAuth login(s) of one provider a managed child may use, as `sessions.restrict` identity keys. */
 export interface ManagedCredentials {
 	provider: string;
 	identityKeys: string[];
@@ -69,13 +69,17 @@ export interface ManagedRouteAuthorization {
 	rows?: number[];
 }
 
-/** A specialist that keeps its own chain (see {@link UNMANAGED_SPECIALIST_AGENTS}). */
-export interface ManagedSpecialistAuthorization {
-	kind: "specialist";
+/**
+ * A spawn that keeps its own model chain: a specialist ({@link UNMANAGED_SPECIALIST_AGENTS}) or the
+ * child of a system job (a `/security` scan). The child session runs ungated.
+ */
+export interface ManagedExemptAuthorization {
+	kind: "exempt";
 	agent: string;
+	reason: "specialist" | "system-job";
 }
 
-export type ManagedAuthorization = ManagedRouteAuthorization | ManagedSpecialistAuthorization;
+export type ManagedAuthorization = ManagedRouteAuthorization | ManagedExemptAuthorization;
 
 /** One route offered to the policy for an agent. `credentials` stays inside the engine. */
 export interface ManagedOffer {

@@ -66,7 +66,7 @@ import {
 	StructuredSubagentError,
 	type StructuredSubagentRequest,
 } from "./structured-subagent";
-import { type PreparedManagedSpawn, settleHolds } from "./managed/dispatch";
+import { discardPreparedSpawn, type PreparedManagedSpawn } from "./managed/dispatch";
 import { managedRootFor } from "./managed/roots";
 import { type SpawnPermit, SpawnRun } from "./spawn-run";
 import { type TaskLauncher, TaskLaunchSession } from "./speculative-launch";
@@ -1155,10 +1155,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		return prepared;
 	}
 
-	/** A released managed item that will never run: settle its holds as refused before any spend. */
+	/** A released managed item that will never run: its holds settle refused before any spend, its rows go back. */
 	#discardManagedSpawn(toolCallId: string, index: number): void {
 		const prepared = this.#takeManagedSpawn(toolCallId, index);
-		if (prepared) void settleHolds(prepared.root, prepared.authorization, "refused-pre-spend");
+		if (prepared) void discardPreparedSpawn(prepared);
 	}
 
 	/** Start or reuse discovery of the agents a TaskTool will offer for this session scope. */

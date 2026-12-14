@@ -16,7 +16,7 @@ import {
 	reserveStructuredSubagentId,
 	runStructuredSubagent,
 } from "./structured-subagent";
-import { settleHolds } from "./managed/dispatch";
+import { managedExemption, runAuthorizedFollowUp } from "./managed/dispatch";
 import { managedRootFor } from "./managed/roots";
 import { type AgentProgress, oneLineLabel, type SingleResult, type TaskToolDetails } from "./task-details";
 import { buildWorkPoolOutputSchema, type WorkPoolYieldItem } from "./workpool-yield";
@@ -408,39 +408,45 @@ export class WorkPool {
 						});
 						result = execution.result;
 					} else {
-						// A follow-up batch is new work: a managed worker gets a fresh authorization first.
+						// A follow-up batch is new work: a managed worker gets a fresh authorization first
+						// (a specialist or a system job's worker keeps its own chain).
 						const managedRoot = managedRootFor(this.session);
-						const managedAuthorization = managedRoot
-							? await reauthorizeManagedSubagent({
-									root: managedRoot,
-									session: this.session,
-									childId: agent.id,
-									call: batch.id,
-									item: "0",
-									signal,
-								})
-							: undefined;
-						result = await runSubagentFollowUpTurn({
-							...(managedAuthorization ? { managedAuthorization } : {}),
-							id: agent.id,
-							agent: this.policy.agent,
-							message,
-							outputSchema,
-							outputSchemaMode: "strict",
-							outputSchemaSource: "caller",
-							workPoolYieldItems,
-							signal,
-							onProgress,
-							eventBus: this.session.eventBus,
-							subagentEventBus: this.session.subagentEventBus,
-							artifactsDir: this.session.getSessionFile()?.slice(0, -6),
-							maxRuntimeMs: cfgTaskMaxRuntimeMs.get(this.session.settings),
-							completionProbe: isCompletionProbeEnabled(this.session.settings, this.session.taskDepth ?? 0),
-							...softRequestBudgetFor(this.policy.agent.name, this.session.settings),
-						}).finally(() => {
-							if (managedRoot && managedAuthorization)
-								void settleHolds(managedRoot, managedAuthorization, "spent");
-						});
+						const managed =
+							managedRoot && !managedExemption(this.session, this.policy)
+								? {
+										root: managedRoot,
+										authorization: await reauthorizeManagedSubagent({
+											root: managedRoot,
+											session: this.session,
+											childId: agent.id,
+											call: batch.id,
+											item: "0",
+											signal,
+										}),
+									}
+								: undefined;
+						const followUp = () =>
+							runSubagentFollowUpTurn({
+								...(managed ? { managedAuthorization: managed.authorization } : {}),
+								id: agent.id,
+								agent: this.policy.agent,
+								message,
+								outputSchema,
+								outputSchemaMode: "strict",
+								outputSchemaSource: "caller",
+								workPoolYieldItems,
+								signal,
+								onProgress,
+								eventBus: this.session.eventBus,
+								subagentEventBus: this.session.subagentEventBus,
+								artifactsDir: this.session.getSessionFile()?.slice(0, -6),
+								maxRuntimeMs: cfgTaskMaxRuntimeMs.get(this.session.settings),
+								completionProbe: isCompletionProbeEnabled(this.session.settings, this.session.taskDepth ?? 0),
+								...softRequestBudgetFor(this.policy.agent.name, this.session.settings),
+							});
+						result = managed
+							? await runAuthorizedFollowUp(managed.root, managed.authorization, followUp)
+							: await followUp();
 					}
 				} catch (error) {
 					const output = error instanceof Error ? error.message : String(error);

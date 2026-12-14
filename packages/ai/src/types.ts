@@ -765,6 +765,12 @@ export interface StreamOptions {
 	 */
 	minimizeEffort?: boolean;
 	/**
+	 * Send exactly the requested reasoning effort: a provider that rejects it fails the request
+	 * instead of retrying at a lower effort or without reasoning (the OpenAI effort fallback), and a
+	 * fallback remembered from an earlier request is not applied. For a caller authorized for one level.
+	 */
+	pinReasoningEffort?: boolean;
+	/**
 	 * Source of user steering a provider may deliver into the response it is
 	 * streaming (OpenAI Responses `response.steer` over the Codex WebSocket).
 	 * Providers without mid-response input ignore it; unclaimed steering stays

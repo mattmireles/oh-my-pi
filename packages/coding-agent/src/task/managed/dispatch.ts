@@ -1,9 +1,9 @@
 /**
  * The managed batch barrier. For one call (a task batch, an eval `agent()`, a
  * workpool's first turn) it validates rows, builds offers, sends exactly one
- * `dispatch`, resolves every decision through the `perCallModel` grants, runs
- * every `before_subagent_spawn` hook once and refuses a substitution — and only
- * then releases any item. Whatever fails after the policy reserved holds
+ * `dispatch`, resolves every decision through the `perCallModel` grants, then
+ * runs every `before_subagent_spawn` hook once and refuses a substitution — and
+ * only then releases any item. Whatever fails after the policy reserved holds
  * settles them `refused-pre-spend` and releases the claimed rows, so a refused
  * batch never reaches a provider.
  */
@@ -11,13 +11,26 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { ToolSession } from "../../tools";
 import { cfgTaskAgentModelOverrides, perCallModelEnabled } from "../settings";
 import type { EffectiveSubagentPolicy, StructuredSubagentRequest } from "../structured-subagent";
-import { authorizationsFromAnswer, authorizedSelector, type DispatchItemContext } from "./authorization";
+import {
+	authorizationsFromAnswer,
+	authorizedSelector,
+	type DispatchContext,
+	type DispatchItemContext,
+	holdIdsIn,
+} from "./authorization";
 import { buildAgentOffers } from "./offers";
-import { ManagedRoutingError, runReconciledPolicyOperation } from "./policy";
-import { claimRows, type ManagedRoot, unclaimedRows } from "./roots";
+import {
+	isManagedRoutingError,
+	ManagedRoutingError,
+	managedPolicyLimits,
+	PolicyProtocolError,
+	runReconciledPolicyOperation,
+} from "./policy";
+import { claimRows, type ManagedRoot, releaseRows, unclaimedRows } from "./roots";
 import {
 	type HoldOutcome,
 	type ManagedAuthorization,
+	type ManagedExemptAuthorization,
 	type ManagedOffer,
 	type ManagedRouteAuthorization,
 	UNMANAGED_SPECIALIST_AGENTS,
@@ -26,11 +39,18 @@ import {
 /** The only agent whose items may claim plan rows; reviews, scouts and nested work keep their ordinary tier. */
 const ROW_AGENT = "task";
 
-/** Coarse caller effort → the level the policy reads as the request's effort (it picks the exact level). */
+/** Coarse caller effort → the effort the policy reads as the request's (it picks the exact level). */
 const CALLER_EFFORT: Readonly<Record<string, string>> = { lo: "low", med: "medium", hi: "high" };
 
-/** How often a running child's holds are renewed (`live`), inside the policy's two-refresh orphan window. */
-const LIVE_RENEWAL_MS = 4 * 60_000;
+/** Engine thinking level → the policy's effort vocabulary (`low|medium|high|max`; its `max` runs at `xhigh`). */
+const POLICY_EFFORT: Readonly<Record<string, string>> = {
+	minimal: "low",
+	low: "low",
+	medium: "medium",
+	high: "high",
+	xhigh: "max",
+	max: "max",
+};
 
 /** One item of a managed call. */
 export interface ManagedSpawnSpec {
@@ -48,6 +68,8 @@ export interface PreparedManagedSpawn {
 	selector?: string;
 	policy: EffectiveSubagentPolicy;
 	root: ManagedRoot;
+	/** Give back this item's plan-row claims; for an item that never spent. */
+	releaseRows: () => void;
 }
 
 /** Policy resolution and the spawn hook, supplied by `structured-subagent` (which owns both). */
@@ -61,8 +83,19 @@ export interface ManagedPreparationDeps {
 	): Promise<EffectiveSubagentPolicy>;
 }
 
-function isSpecialist(policy: EffectiveSubagentPolicy): boolean {
-	return Object.hasOwn(UNMANAGED_SPECIALIST_AGENTS, policy.agent.name) && policy.agent.source !== "project";
+/**
+ * Why a spawn keeps its own model chain outside the policy, or undefined for an ordinary managed spawn: a
+ * host-shipped specialist (the plan's Mode table) or any spawn of a system job (a `/security` scan).
+ */
+export function managedExemption(
+	session: Pick<ToolSession, "systemJob">,
+	policy: EffectiveSubagentPolicy,
+): ManagedExemptAuthorization["reason"] | undefined {
+	if (session.systemJob) return "system-job";
+	if (Object.hasOwn(UNMANAGED_SPECIALIST_AGENTS, policy.agent.name) && policy.agent.source !== "project") {
+		return "specialist";
+	}
+	return undefined;
 }
 
 /** A trusted pin: a model the owner tagged (`^model:level` mention agent). Plan-row pins come from the policy. */
@@ -78,31 +111,68 @@ function ownerPin(
 	return { pin: selector };
 }
 
-/** Settle every hold of `authorization`; failures are logged (the policy expires orphaned holds). */
-export async function settleHolds(
-	root: Pick<ManagedRoot, "policy">,
-	authorization: ManagedAuthorization,
-	outcome: HoldOutcome,
-): Promise<void> {
-	if (authorization.kind !== "route") return;
-	for (const hold of authorization.holds) {
+/** Settle hold ids with `outcome`; failures are logged (the policy expires orphaned holds). */
+async function settleHoldIds(root: ManagedRoot, holds: readonly string[], outcome: HoldOutcome): Promise<void> {
+	if (holds.length === 0) return;
+	let argv: readonly string[];
+	try {
+		argv = root.argv();
+	} catch {
+		return;
+	}
+	for (const hold of holds) {
 		try {
-			await runReconciledPolicyOperation(root.policy, { op: "settle", hold, outcome });
+			await runReconciledPolicyOperation(argv, { op: "settle", hold, outcome });
 		} catch (error) {
 			logger.warn("Managed routing: hold settlement failed", { hold, outcome, error: String(error) });
 		}
 	}
 }
 
-/** Renew `authorization`'s holds while its child runs; returns the stop. */
-export function renewHoldsWhileLive(
-	root: Pick<ManagedRoot, "policy">,
+/** Settle every hold of `authorization`. */
+export async function settleHolds(
+	root: ManagedRoot,
 	authorization: ManagedAuthorization,
-): () => void {
+	outcome: HoldOutcome,
+): Promise<void> {
+	if (authorization.kind === "route") await settleHoldIds(root, authorization.holds, outcome);
+}
+
+/** A released item that will never run: its holds settle `refused-pre-spend` and its row claims go back. */
+export async function discardPreparedSpawn(prepared: PreparedManagedSpawn): Promise<void> {
+	prepared.releaseRows();
+	await settleHolds(prepared.root, prepared.authorization, "refused-pre-spend");
+}
+
+/** Renew `authorization`'s holds while its child runs; returns the stop. */
+export function renewHoldsWhileLive(root: ManagedRoot, authorization: ManagedAuthorization): () => void {
 	if (authorization.kind !== "route" || authorization.holds.length === 0) return () => {};
-	const timer = setInterval(() => void settleHolds(root, authorization, "live"), LIVE_RENEWAL_MS);
+	const timer = setInterval(() => void settleHolds(root, authorization, "live"), managedPolicyLimits.liveRenewalMs);
 	timer.unref?.();
 	return () => clearInterval(timer);
+}
+
+/**
+ * Run new work on a live managed child under `authorization` (a workpool follow-up turn): its holds renew
+ * while the turn runs, then settle `refused-pre-spend` when a routing refusal stopped the turn before it
+ * ran (a missing or mismatched authorization), else `spent`.
+ */
+export async function runAuthorizedFollowUp<T>(
+	root: ManagedRoot,
+	authorization: ManagedRouteAuthorization,
+	turn: () => Promise<T>,
+): Promise<T> {
+	const stopRenewal = renewHoldsWhileLive(root, authorization);
+	let outcome: HoldOutcome = "spent";
+	try {
+		return await turn();
+	} catch (error) {
+		if (isManagedRoutingError(error)) outcome = "refused-pre-spend";
+		throw error;
+	} finally {
+		stopRenewal();
+		void settleHolds(root, authorization, outcome);
+	}
 }
 
 function dispatchBinding(root: ManagedRoot, cwd: string) {
@@ -119,6 +189,42 @@ function dispatchBinding(root: ManagedRoot, cwd: string) {
 			unclaimedRows: unclaimedRows(binding),
 		},
 	};
+}
+
+/**
+ * Send one `dispatch` and accept its answer, or throw. Every hold an answer the engine rejects names
+ * (invalid, another protocol) settles `refused-pre-spend`; a call aborted while the policy ran replays
+ * the identical (idempotent) operation in the background to learn and release what it reserved.
+ */
+async function dispatchDecisions(
+	root: ManagedRoot,
+	payload: Record<string, unknown>,
+	context: DispatchContext,
+	signal: AbortSignal | undefined,
+): Promise<ManagedRouteAuthorization[]> {
+	const argv = root.argv();
+	let answer: Record<string, unknown>;
+	try {
+		answer = await runReconciledPolicyOperation(argv, payload, signal);
+	} catch (error) {
+		if (error instanceof PolicyProtocolError) {
+			await settleHoldIds(root, holdIdsIn(error.answer), "refused-pre-spend");
+		} else if (signal?.aborted) {
+			void runReconciledPolicyOperation(argv, payload)
+				.then(replayed => settleHoldIds(root, holdIdsIn(replayed), "refused-pre-spend"))
+				.catch(replayError =>
+					logger.warn("Managed routing: could not release an aborted dispatch", { error: String(replayError) }),
+				);
+		}
+		throw error;
+	}
+	try {
+		signal?.throwIfAborted();
+		return authorizationsFromAnswer(answer, context);
+	} catch (error) {
+		await settleHoldIds(root, holdIdsIn(answer), "refused-pre-spend");
+		throw error;
+	}
 }
 
 /** Why a row claim or root-level eval spawn is not allowed now; undefined when it is. */
@@ -149,6 +255,22 @@ function rowProblem(
 	return undefined;
 }
 
+/** The wire form of one dispatch item: row work carries only its rows; the bound rows decide the rest (B4). */
+function wireItem(item: DispatchItemContext, request: StructuredSubagentRequest): Record<string, unknown> {
+	if (item.rows) return { item: item.item, agent: item.agent, rows: item.rows };
+	const effort = item.pinLevel
+		? POLICY_EFFORT[item.pinLevel]
+		: request.effort !== undefined
+			? CALLER_EFFORT[request.effort]
+			: undefined;
+	return {
+		item: item.item,
+		agent: item.agent,
+		...(item.pin ? { pin: item.pin, ownerPin: true } : {}),
+		...(effort ? { effort } : {}),
+	};
+}
+
 /**
  * Run the barrier for `specs` and return every item prepared, or throw a {@link ManagedRoutingError}
  * (nothing released, every hold settled and every row claim undone).
@@ -171,12 +293,20 @@ export async function prepareManagedSpawns(args: {
 		policies.push(spec.policy ?? (await deps.resolve(spec.request)));
 	}
 	const { binding, wire: bindingWire } = dispatchBinding(root, cwd);
+	const authorizations: Array<ManagedAuthorization | undefined> = [];
 	const routeIndexes: number[] = [];
 	for (const [index, spec] of specs.entries()) {
 		const policy = policies[index]!;
+		const exemption = managedExemption(session, policy);
+		if (exemption) {
+			authorizations.push({ kind: "exempt", agent: policy.agent.name, reason: exemption });
+			continue;
+		}
+		authorizations.push(undefined);
+		// Managed-blocked: the host's reason refuses every ordinary delegation before anything else.
+		if (root.blocked !== undefined) throw new ManagedRoutingError(`Managed routing is blocked: ${root.blocked}`);
 		const problem = rowProblem(root, session, spec, policy, binding !== undefined);
 		if (problem) throw new ManagedRoutingError(problem);
-		if (isSpecialist(policy)) continue;
 		if (!perCallModelEnabled(session.settings, spec.request.invocationKind)) {
 			throw new ManagedRoutingError(
 				`Managed routing needs per-call model selection, but task.perCallModel does not allow ${spec.request.invocationKind} calls. Ask the owner to enable it.`,
@@ -184,18 +314,19 @@ export async function prepareManagedSpawns(args: {
 		}
 		routeIndexes.push(index);
 	}
-	const releaseRows =
+	const itemRows = specs.map((spec, index) => (routeIndexes.includes(index) ? (spec.rows ?? []) : []));
+	const releaseAllRows =
 		binding === undefined
 			? () => {}
 			: claimRows(
 					binding,
-					routeIndexes.map(index => specs[index]!.rows ?? []),
+					routeIndexes.map(index => itemRows[index]!),
 				);
-	if (typeof releaseRows === "string") throw new ManagedRoutingError(`Row claim refused: ${releaseRows}.`);
+	if (typeof releaseAllRows === "string") throw new ManagedRoutingError(`Row claim refused: ${releaseAllRows}.`);
+	const rowRelease = (index: number) => () => {
+		if (binding && itemRows[index]!.length > 0) releaseRows(binding, itemRows[index]!);
+	};
 
-	const authorizations: Array<ManagedAuthorization | undefined> = specs.map((_spec, index) =>
-		routeIndexes.includes(index) ? undefined : { kind: "specialist", agent: policies[index]!.agent.name },
-	);
 	try {
 		if (routeIndexes.length > 0) {
 			const offersByAgent = new Map<string, ManagedOffer[]>();
@@ -209,54 +340,46 @@ export async function prepareManagedSpawns(args: {
 					offers = await buildAgentOffers(session, policy);
 					offersByAgent.set(policy.agentName, offers);
 				}
+				// Row work takes its model and effort from the bound rows, never from a pin.
 				items.push({
 					item: spec.item,
 					agent: policy.agentName,
 					offers,
-					...ownerPin(session, policy),
-					...(spec.rows?.length ? { rows: spec.rows } : {}),
+					...(spec.rows?.length ? { rows: spec.rows } : ownerPin(session, policy)),
 				});
 			}
 			const rootId = session.getRootSessionId?.() ?? session.getSessionId?.() ?? "";
-			const answer = await runReconciledPolicyOperation(
-				root.policy,
-				{
-					op: "dispatch",
-					root: rootId,
-					call,
-					attempt: 1,
-					sessionHarness: "omp",
-					binding: bindingWire,
-					items: items.map((item, position) => {
-						const request = specs[routeIndexes[position]!]!.request;
-						const effort =
-							item.pinLevel ?? (request.effort !== undefined ? CALLER_EFFORT[request.effort] : undefined);
-						return {
-							item: item.item,
-							agent: item.agent,
-							...(item.rows ? { rows: item.rows } : {}),
-							...(item.pin ? { pin: item.pin } : {}),
-							...(effort ? { effort } : {}),
-						};
-					}),
-					agents: Object.fromEntries(
-						[...offersByAgent].map(([agent, offers]) => [
-							agent,
-							{
-								offers: offers.map(({ credentials: _credentials, ...offer }) => offer),
-								override: Object.hasOwn(overrides, agent) ? overrides[agent] : null,
-							},
-						]),
-					),
-				},
-				signal,
-			);
-			const decided = authorizationsFromAnswer(answer, { root: rootId, cwd, call, attempt: 1, items });
+			const payload = {
+				op: "dispatch",
+				root: rootId,
+				call,
+				attempt: 1,
+				sessionHarness: "omp",
+				binding: bindingWire,
+				items: items.map((item, position) => wireItem(item, specs[routeIndexes[position]!]!.request)),
+				agents: Object.fromEntries(
+					[...offersByAgent].map(([agent, offers]) => [
+						agent,
+						{
+							offers: offers.map(({ credentials: _credentials, ...offer }) => offer),
+							override: Object.hasOwn(overrides, agent) ? overrides[agent] : null,
+						},
+					]),
+				),
+			};
+			const decided = await dispatchDecisions(root, payload, { root: rootId, cwd, call, attempt: 1, items }, signal);
 			for (const [position, index] of routeIndexes.entries()) authorizations[index] = decided[position];
 		}
-		return await releaseSpawns({ root, specs, policies, authorizations, deps });
+		return await releaseSpawns({
+			root,
+			specs,
+			policies,
+			authorizations: authorizations.map(authorization => authorization!),
+			rowRelease,
+			deps,
+		});
 	} catch (error) {
-		releaseRows();
+		releaseAllRows();
 		await Promise.all(
 			authorizations.map(authorization =>
 				authorization ? settleHolds(root, authorization, "refused-pre-spend") : undefined,
@@ -266,20 +389,25 @@ export async function prepareManagedSpawns(args: {
 	}
 }
 
-/** Resolve each decision through the per-call grants and run each spawn hook once; any refusal throws. */
+/**
+ * Resolve every decision through the per-call grants, then run each spawn hook once (B1 item 4): no hook
+ * sees a batch whose decisions are not all valid. Any refusal throws.
+ */
 async function releaseSpawns(args: {
 	root: ManagedRoot;
 	specs: readonly ManagedSpawnSpec[];
 	policies: EffectiveSubagentPolicy[];
-	authorizations: Array<ManagedAuthorization | undefined>;
+	authorizations: ManagedAuthorization[];
+	rowRelease: (index: number) => () => void;
 	deps: ManagedPreparationDeps;
 }): Promise<PreparedManagedSpawn[]> {
-	const { root, specs, policies, authorizations, deps } = args;
-	const prepared: PreparedManagedSpawn[] = [];
+	const { root, specs, policies, authorizations, rowRelease, deps } = args;
+	const resolved: Array<{ request: StructuredSubagentRequest; policy: EffectiveSubagentPolicy; selector?: string }> =
+		[];
 	for (const [index, spec] of specs.entries()) {
 		const authorization = authorizations[index]!;
-		if (authorization.kind === "specialist") {
-			prepared.push({ authorization, policy: await deps.runHook(spec.request, policies[index]!, false), root });
+		if (authorization.kind === "exempt") {
+			resolved.push({ request: spec.request, policy: policies[index]! });
 			continue;
 		}
 		const selector = authorizedSelector(authorization);
@@ -295,8 +423,18 @@ async function releaseSpawns(args: {
 			effort: undefined,
 			managedSelector: true,
 		};
-		const policy = await deps.runHook(request, await deps.resolve(request), true);
-		prepared.push({ authorization, selector, policy, root });
+		resolved.push({ request, policy: await deps.resolve(request), selector });
+	}
+	const prepared: PreparedManagedSpawn[] = [];
+	for (const [index, { request, policy, selector }] of resolved.entries()) {
+		const authorization = authorizations[index]!;
+		prepared.push({
+			authorization,
+			...(selector ? { selector } : {}),
+			policy: await deps.runHook(request, policy, authorization.kind === "route"),
+			root,
+			releaseRows: rowRelease(index),
+		});
 	}
 	return prepared;
 }
@@ -316,6 +454,7 @@ export async function reauthorizeManagedChild(args: {
 	signal?: AbortSignal;
 }): Promise<ManagedRouteAuthorization> {
 	const { root, session, childId, call, item, deps, signal } = args;
+	if (root.blocked !== undefined) throw new ManagedRoutingError(`Managed routing is blocked: ${root.blocked}`);
 	const prior = root.children.get(childId);
 	if (!prior) {
 		throw new ManagedRoutingError(
@@ -337,8 +476,10 @@ export async function reauthorizeManagedChild(args: {
 	const rootId = session.getRootSessionId?.() ?? session.getSessionId?.() ?? "";
 	const overrides = cfgTaskAgentModelOverrides.get(session.settings);
 	const items: DispatchItemContext[] = [{ item, agent: prior.agent, offers: [offer] }];
-	const answer = await runReconciledPolicyOperation(
-		root.policy,
+	const effort = prior.level === undefined ? undefined : POLICY_EFFORT[prior.level];
+	const { credentials: _credentials, ...wireOffer } = offer;
+	const [authorization] = await dispatchDecisions(
+		root,
 		{
 			op: "dispatch",
 			root: rootId,
@@ -346,23 +487,17 @@ export async function reauthorizeManagedChild(args: {
 			attempt: 1,
 			sessionHarness: "omp",
 			binding: dispatchBinding(root, session.cwd).wire,
-			items: [{ item, agent: prior.agent, ...(prior.level ? { effort: prior.level } : {}) }],
+			items: [{ item, agent: prior.agent, ...(effort ? { effort } : {}) }],
 			agents: {
 				[prior.agent]: {
-					offers: [{ ...offer, credentials: undefined }],
+					offers: [wireOffer],
 					override: Object.hasOwn(overrides, prior.agent) ? overrides[prior.agent] : null,
 				},
 			},
 		},
+		{ root: rootId, cwd: session.cwd, call, attempt: 1, items },
 		signal,
 	);
-	const [authorization] = authorizationsFromAnswer(answer, {
-		root: rootId,
-		cwd: session.cwd,
-		call,
-		attempt: 1,
-		items,
-	});
 	root.children.set(childId, authorization!);
 	return authorization!;
 }

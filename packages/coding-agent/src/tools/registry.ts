@@ -340,6 +340,8 @@ export interface ToolSession {
 	 * from back-to-back waits like a top-level session.
 	 */
 	tanFork?: boolean;
+	/** A system job (a `/security` scan): its spawns stay outside managed routing (`task/managed`). */
+	systemJob?: boolean;
 	/** This session belongs to an advisor: a subagent at the primary's depth, bound by subagent-only settings. */
 	advisor?: boolean;
 	/** Get this agent's eval executor session ID; keys its retained JS/Python/Ruby/Julia state. */

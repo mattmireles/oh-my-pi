@@ -225,6 +225,47 @@ describe("OpenAI reasoning effort fallback retry", () => {
 		expect(bodies).toHaveLength(1);
 	});
 
+	it.each<[string, (fetch: FetchImpl) => Promise<AssistantMessage>, (body: Body) => unknown]>([
+		[
+			"Chat Completions",
+			fetch => chat(completionsModel, fetch, { reasoning: "xhigh", pinReasoningEffort: true }),
+			body => body.reasoning_effort,
+		],
+		[
+			"Responses",
+			fetch => responses(responsesModel, fetch, { reasoning: "xhigh", pinReasoningEffort: true }),
+			responsesEffort,
+		],
+		[
+			"Azure Responses",
+			fetch =>
+				streamAzureOpenAIResponses(azureModel, testContext, {
+					apiKey: "test-key",
+					fetch,
+					azureBaseUrl: "https://azure.example.test/openai/v1",
+					azureApiVersion: "v1",
+					reasoning: "xhigh",
+					pinReasoningEffort: true,
+				}).result(),
+			responsesEffort,
+		],
+	])("a pinned effort fails a %s rejection instead of retrying at another effort", async (_name, send, effort) => {
+		const { fetch, bodies } = bodyFetch(() => invalidValue("reasoning_effort", "xhigh"));
+		const result = await send(fetch);
+		expect(result.stopReason).toBe("error");
+		expect(bodies.map(effort)).toEqual(["xhigh"]);
+	});
+
+	it("a pinned effort ignores a fallback an earlier request remembered", async () => {
+		const { fetch, bodies } = bodyFetch((_body, attempt) =>
+			attempt === 1 ? invalidValue("reasoning_effort", "xhigh") : chatSse(),
+		);
+		const providerSessionState = new Map<string, ProviderSessionState>();
+		await chat(completionsModel, fetch, { reasoning: "xhigh", providerSessionState });
+		await chat(completionsModel, fetch, { reasoning: "xhigh", providerSessionState, pinReasoningEffort: true });
+		expect(bodies.map(body => body.reasoning_effort)).toEqual(["xhigh", "max", "xhigh"]);
+	});
+
 	it("stores the successful Responses fallback params on the stateful chain", async () => {
 		const { fetch } = bodyFetch((_body, attempt) =>
 			attempt === 1 ? invalidValue("reasoning.effort", "xhigh") : responsesSse(),
