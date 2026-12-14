@@ -348,6 +348,20 @@ export async function prepareManagedSpawns(args: {
 					...(spec.rows?.length ? { rows: spec.rows } : ownerPin(session, policy)),
 				});
 			}
+			// The bound phase's rows outside this batch are judged on the row agent's inventory: the policy
+			// refuses a batch that leaves them pending without it (a reviewer/scout batch mid-phase).
+			if (bindingWire && !offersByAgent.has(ROW_AGENT)) {
+				const batchRows = new Set(routeIndexes.flatMap(index => itemRows[index]!));
+				if (bindingWire.unclaimedRows.some(row => !batchRows.has(row))) {
+					const rowPolicy = await deps.resolve({
+						session,
+						invocationKind: "task",
+						assignment: "",
+						agent: ROW_AGENT,
+					});
+					offersByAgent.set(ROW_AGENT, await buildAgentOffers(session, rowPolicy));
+				}
+			}
 			const rootId = session.getRootSessionId?.() ?? session.getSessionId?.() ?? "";
 			const payload = {
 				op: "dispatch",

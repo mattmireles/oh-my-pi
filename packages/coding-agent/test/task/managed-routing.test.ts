@@ -1607,24 +1607,23 @@ describe.skipIf(!borgCheckoutPresent)(
 	() => {
 		const PLAN = "README/Plans/101-policy.md";
 		const SOL_62 = "openai-codex/gpt-6.2-sol";
+		const gitEnv = {
+			...Bun.env,
+			GIT_AUTHOR_NAME: "t",
+			GIT_AUTHOR_EMAIL: "t@example.com",
+			GIT_COMMITTER_NAME: "t",
+			GIT_COMMITTER_EMAIL: "t@example.com",
+		};
 
-		it("binds a phase, dispatches a row, a reviewer and an owner pin in one batch, and settles every hold", async () => {
-			const sonnet = routeModel(SONNET);
-			const opus = routeModel(OPUS);
-			const sol = routeModel(SOL_62);
-			const mention: AgentDefinition = {
-				...testAgent("opus-mention"),
-				model: [`${OPUS}:high`],
-				thinkingLevel: Effort.High,
-				source: "user",
-			};
+		/** A real-policy harness with the fixture plan committed in its worktree and phase 1 bound. */
+		async function boundHarness(models: MockModel[], sessionAgents: AgentDefinition[] = []) {
 			const storeDir = await TempDir.create("omp-borg-store-");
 			cleanups.push(() => storeDir.remove());
 			const store = storeDir.join("routing.sqlite");
 			const h = await harness({
 				parent: routeModel(ASTRA),
-				models: [sonnet, opus, sol],
-				sessionAgents: [mention],
+				models,
+				sessionAgents,
 				policyArgv: [
 					BORG_CLI,
 					"model",
@@ -1642,13 +1641,6 @@ describe.skipIf(!borgCheckoutPresent)(
 				path.join(cwd, PLAN),
 				await Bun.file(path.join(BORG_FIXTURES, "plan-assignments/101-four-column.md")).text(),
 			);
-			const gitEnv = {
-				...Bun.env,
-				GIT_AUTHOR_NAME: "t",
-				GIT_AUTHOR_EMAIL: "t@example.com",
-				GIT_COMMITTER_NAME: "t",
-				GIT_COMMITTER_EMAIL: "t@example.com",
-			};
 			await Bun.$`git init -q && git add . && git commit -q -m plan`.cwd(cwd).env(gitEnv).quiet();
 
 			// op: "phase" (Phase 1 of the fixture: one Hard / high software-engineering row).
@@ -1656,6 +1648,20 @@ describe.skipIf(!borgCheckoutPresent)(
 				sessionManager: { getCwd: () => cwd },
 			} as never);
 			expect(bound.details).toMatchObject({ path: PLAN, phase: 1, outstanding: [1] });
+			return { h, store };
+		}
+
+		it("binds a phase, dispatches a row, a reviewer and an owner pin in one batch, and settles every hold", async () => {
+			const sonnet = routeModel(SONNET);
+			const opus = routeModel(OPUS);
+			const sol = routeModel(SOL_62);
+			const mention: AgentDefinition = {
+				...testAgent("opus-mention"),
+				model: [`${OPUS}:high`],
+				thinkingLevel: Effort.High,
+				source: "user",
+			};
+			const { h, store } = await boundHarness([sonnet, opus, sol], [mention]);
 
 			// op: "dispatch": row work, an ordinary reviewer and an owner pin, one batch.
 			const result = await h.runTask([
@@ -1678,6 +1684,23 @@ describe.skipIf(!borgCheckoutPresent)(
 				await Bun.sleep(100);
 			}
 			expect(states().map(row => row.state)).toEqual(["spent", "spent", "spent"]);
+		}, 60_000);
+
+		it("decides a reviewer-only batch while the bound phase's row is still unclaimed", async () => {
+			const sonnet = routeModel(SONNET);
+			const opus = routeModel(OPUS);
+			const sol = routeModel(SOL_62);
+			const { h } = await boundHarness([sonnet, opus, sol]);
+
+			const result = await h.runTask([{ name: "Review", agent: "reviewer" }]);
+			expect(result.text).not.toContain("missing row inventory");
+			expect(result.isError).toBe(false);
+			expect(sends(sonnet, opus, sol)).toBe(1);
+
+			// The reviewer claimed nothing: the phase's row is still the next one to claim.
+			const row = await h.runTask([{ name: "Row", rows: [1] }]);
+			expect(row.isError).toBe(false);
+			expect(sends(sonnet, opus, sol)).toBe(2);
 		}, 60_000);
 	},
 );
