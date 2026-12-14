@@ -10,7 +10,7 @@ import { isRecord } from "@oh-my-pi/pi-utils";
 import type { CustomTool } from "../../extensibility/custom-tools/types";
 import description from "../../prompts/tools/begin-plan-phase.md" with { type: "text" };
 import { ManagedRoutingError, runPolicyOperation } from "./policy";
-import { type ManagedRoot, unclaimedRows } from "./roots";
+import { type ManagedRoot, restoreClaimedRows, unclaimedRows } from "./roots";
 import type { ManagedPhaseBinding } from "./types";
 
 const beginPlanPhaseSchema = type({
@@ -88,12 +88,16 @@ export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof b
 			);
 			const binding = phaseBindingFromAnswer(answer, cwd);
 			root.bindings.set(cwd, binding);
+			// Reopening a phase restores what the journal recorded for it: covered rows stay covered and
+			// claimed, never fresh spendable rows; an attempt of a dead process pauses the phase.
+			const restored = root.journal.restore(binding);
+			restoreClaimedRows(binding, restored.claimed);
 			const outstanding = unclaimedRows(binding);
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Bound phase ${binding.phase} of ${binding.path} (${binding.ordinals.length} rows${binding.difficulty ? `, ${binding.difficulty}` : ""}). Outstanding rows: ${outstanding.length > 0 ? outstanding.join(", ") : "none"}.`,
+						text: `Bound phase ${binding.phase} of ${binding.path} (${binding.ordinals.length} rows${binding.difficulty ? `, ${binding.difficulty}` : ""}). Outstanding rows: ${outstanding.length > 0 ? outstanding.join(", ") : "none"}.${restored.pause ? ` Paused: ${restored.pause}.` : ""}`,
 					},
 				],
 				details: { path: binding.path, phase: binding.phase, digest: binding.digest, outstanding },

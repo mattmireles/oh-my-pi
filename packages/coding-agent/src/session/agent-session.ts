@@ -8767,6 +8767,20 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#recovery.servingModel;
 	}
 
+	/**
+	 * What this session's primary turns proved: the model of the last turn that settled with output
+	 * (never the configured model before one did) and how many such turns settled. Managed routing's
+	 * serving evidence; see `task/managed/evidence`.
+	 */
+	get primaryServed(): { serving: ServingModel; turns: number } | undefined {
+		return this.#recovery.primaryServed;
+	}
+
+	/** Output-producing primary turns settled in this session so far. */
+	get primaryTurns(): number {
+		return this.#recovery.primaryTurns;
+	}
+
 	/** Install the interactive decision surface for reserve-triggered model changes; it waits for the user mid-turn. */
 	setUsageFallbackConfirmer(confirmer: UsageFallbackConfirmer | undefined): void {
 		this.#usageFallbackConfirmer = confirmer

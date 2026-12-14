@@ -31,6 +31,8 @@ export interface CommitRequest {
 	body?: string | readonly string[];
 	/** Issue references appended as `Fixes #N` lines (`123`, `"#123"`, `"owner/repo#123"`). */
 	fixes?: number | string | ReadonlyArray<number | string>;
+	/** Trailer lines (`Key: value`) the engine appends after the `Fixes` lines; never caller-authored. */
+	trailers?: readonly string[];
 	/** Replace HEAD, the commit the draft was made on, with it plus this selection instead of adding a commit. */
 	amend?: boolean;
 	/** Skip the `pre-commit` and `commit-msg` hooks, like `git commit --no-verify`. */
@@ -67,7 +69,9 @@ export function composeMessage(request: CommitRequest): string {
 	const body = (typeof request.body === "string" ? request.body : (request.body ?? []).join("\n")).trim();
 	const references = request.fixes === undefined ? [] : Array.isArray(request.fixes) ? request.fixes : [request.fixes];
 	const fixes = references.map(reference => `Fixes ${/^\d+$/.test(String(reference)) ? `#${reference}` : reference}`);
-	return `${[subject, body, fixes.join("\n")].filter(Boolean).join("\n\n")}\n`;
+	// Fixes and engine trailers share the final paragraph, where Git reads trailers.
+	const footer = [...fixes, ...(request.trailers ?? [])].join("\n");
+	return `${[subject, body, footer].filter(Boolean).join("\n\n")}\n`;
 }
 
 /** Abbreviated commit id, or a stand-in for the unborn HEAD. */

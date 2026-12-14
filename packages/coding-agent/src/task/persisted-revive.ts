@@ -373,6 +373,8 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 						agentRemoved: configuredAgent === undefined,
 						parentModelPattern,
 						matchPreferences,
+						// A revived managed child stays held to the operator's task.managedGrants alone.
+						...(managedRootById(spec.rootSessionId) ? { managed: true } : {}),
 					};
 					grantsByParentModel.set(parentModelPattern, grants);
 				}

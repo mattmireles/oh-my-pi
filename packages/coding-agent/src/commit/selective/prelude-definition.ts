@@ -10,6 +10,7 @@ import { resolveOutputMaxColumns } from "../../tools/output-meta";
 import { resolveToCwd } from "../../tools/path-utils";
 import { owningSessionId } from "../../tools/session-id";
 import { cfgCommitEnabled } from "../../tools/settings";
+import { commitManagedPhase, sameWorktree } from "../../task/managed/commit-gate";
 import { managedRootFor } from "../../task/managed/roots";
 import { commitSelection } from "./apply";
 import { createDraft, type Draft, type ScopeSpec } from "./draft";
@@ -114,6 +115,17 @@ function assertPhaseCommitAllowed(session: ToolSession): void {
 	}
 }
 
+/**
+ * The managed root and bound phase a commit of `repoRoot` consumes: a phase is bound in this session's
+ * worktree and the commit is made in that worktree. Undefined for every other commit (unrelated work,
+ * another repository, an unmanaged session), which the managed gate never touches.
+ */
+function boundPhaseFor(session: ToolSession, repoRoot: string) {
+	const root = managedRootFor(session);
+	const binding = root?.bindings.get(session.cwd);
+	return root && binding && sameWorktree(binding.cwd, repoRoot) ? { root, binding } : undefined;
+}
+
 export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefinition {
 	const drafts = new Map<string, { draft: Draft; scope: ScopeSpec }>();
 	const remember = (draft: Draft, scope: ScopeSpec) => {
@@ -171,26 +183,34 @@ export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefini
 			}
 			case "commit": {
 				const shellEnv = sessionShellEnv({ id: owningSessionId(session), file: session.getSessionFile() });
-				const outcome = await commitSelection(
-					draft,
-					{
-						subject: params.subject,
-						body: params.body,
-						fixes: params.fixes,
-						amend: params.amend,
-						noVerify: params.noVerify,
-						allowEmpty: params.allowEmpty,
+				const request = {
+					subject: params.subject,
+					body: params.body,
+					fixes: params.fixes,
+					amend: params.amend,
+					noVerify: params.noVerify,
+					allowEmpty: params.allowEmpty,
+				};
+				const commitContext = {
+					hookSession: {
+						...shellEnv,
+						PI_SESSION_ID: shellEnv.PI_SESSION_ID ?? "",
+						PI_SESSION_FILE: shellEnv.PI_SESSION_FILE ?? "",
+						PI_TOOL_CALL_ID: toolCallId,
 					},
-					{
-						hookSession: {
-							...shellEnv,
-							PI_SESSION_ID: shellEnv.PI_SESSION_ID ?? "",
-							PI_SESSION_FILE: shellEnv.PI_SESSION_FILE ?? "",
-							PI_TOOL_CALL_ID: toolCallId,
-						},
-						signal,
-					},
-				);
+					signal,
+				};
+				// A bound managed phase is consumed by exactly one verified, gated commit.
+				const phase = boundPhaseFor(session, draft.root);
+				const outcome = phase
+					? await commitManagedPhase({
+							...phase,
+							draft,
+							request,
+							signal,
+							commit: gated => commitSelection(draft, gated, commitContext),
+						})
+					: await commitSelection(draft, request, commitContext);
 				drafts.delete(draft.id);
 				const remaining = await draftFor(context(signal, draft.root), scope);
 				remember(remaining, scope);

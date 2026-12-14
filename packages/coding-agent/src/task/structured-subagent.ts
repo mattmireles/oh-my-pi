@@ -101,13 +101,13 @@ import {
 	type PerCallModelGrants,
 } from "./model-approval";
 import {
-	discardPreparedSpawn,
+	finishManagedSpawn,
+	managedExemption,
 	type ManagedSpawnSpec,
 	type PreparedManagedSpawn,
 	prepareManagedSpawns,
 	reauthorizeManagedChild,
 	renewHoldsWhileLive,
-	settleHolds,
 } from "./managed/dispatch";
 import { ManagedRoutingError } from "./managed/policy";
 import { type ManagedRoot, managedRootFor } from "./managed/roots";
@@ -452,6 +452,8 @@ function preflightPerCallModel(
 		agentSource: agent.source,
 		parentModelPattern,
 		matchPreferences: structuredClone(getModelMatchPreferences(settings.grantAuthority())),
+		// A managed child is granted only through the operator's task.managedGrants (amendment C1).
+		...(managedRootFor(request.session) && !managedExemption(request.session, { agent }) ? { managed: true } : {}),
 	};
 	// A cold registry is checked again in the executor once models are loaded.
 	const available = modelRegistry?.getAvailable("all");
@@ -1099,21 +1101,32 @@ export async function runStructuredSubagent(
 	// route check, a missing authorization, a failed setup) gives the holds and row claims back.
 	let spendPossible = false;
 	let stopRenewal: (() => void) | undefined;
+	let finished = false;
+	/** Settle the managed item once, whichever way the run ended; returns the result's `managed` block. */
+	const finish = (result: SingleResult | undefined, failure?: string) => {
+		if (!managed || finished) return undefined;
+		finished = true;
+		stopRenewal?.();
+		return finishManagedSpawn(managed, { spendPossible, result, failure });
+	};
 	try {
-		return await runPreparedSubagent(request, managed, {
+		const done = await runPreparedSubagent(request, managed, {
 			onFirstChatDispatch: () => {
 				if (spendPossible) return;
 				spendPossible = true;
-				if (managed) stopRenewal = renewHoldsWhileLive(managed.root, managed.authorization);
+				if (!managed) return;
+				if (managed.attempt) managed.root.journal.markSpent(managed.attempt.id);
+				stopRenewal = renewHoldsWhileLive(managed.root, managed.authorization);
 			},
 		});
-	} finally {
-		stopRenewal?.();
-		if (managed) {
-			void (spendPossible
-				? settleHolds(managed.root, managed.authorization, "spent")
-				: discardPreparedSpawn(managed));
-		}
+		const block = finish(done.result);
+		if (block) done.result.managed = block;
+		return done;
+	} catch (error) {
+		const settled = error instanceof StructuredSubagentError ? error.result : undefined;
+		const block = finish(settled, error instanceof Error ? error.message : String(error));
+		if (block && settled) settled.managed = block;
+		throw error;
 	}
 }
 

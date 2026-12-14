@@ -12,7 +12,7 @@ import type { Settings } from "../../config/settings";
 import type { AgentSession } from "../../session/agent-session";
 import { offeredLevels } from "./offers";
 import { ManagedRoutingError } from "./policy";
-import type { ManagedAuthorization, ManagedOffer, ManagedRouteAuthorization } from "./types";
+import type { ManagedAuthorization, ManagedDecisionFacts, ManagedOffer, ManagedRouteAuthorization } from "./types";
 
 /** What the engine asked the policy for one item. */
 export interface DispatchItemContext {
@@ -129,6 +129,11 @@ export function authorizationsFromAnswer(
 		}
 		const holds = decisionHolds(decision, Math.max(1, item.rows?.length ?? 0));
 		if (typeof holds === "string") invalid(`item ${item.item} ${holds}`);
+		const facts: ManagedDecisionFacts = {
+			...(typeof decision.class === "string" ? { class: decision.class } : {}),
+			...(typeof decision.tier === "string" ? { tier: decision.tier } : {}),
+			...(typeof decision.reason === "string" ? { reason: decision.reason } : {}),
+		};
 		return {
 			kind: "route",
 			offer: chosen.offer,
@@ -144,6 +149,7 @@ export function authorizationsFromAnswer(
 			holds,
 			...(chosen.credentials ? { credentials: chosen.credentials } : {}),
 			...(item.rows?.length ? { rows: item.rows } : {}),
+			...(Object.keys(facts).length > 0 ? { decision: facts } : {}),
 		} satisfies ManagedRouteAuthorization;
 	});
 }

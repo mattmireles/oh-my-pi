@@ -338,6 +338,7 @@ import { refreshAgentDiscovery } from "./task";
 import { modelGrantAdvertisementNeedsCatalog } from "./task/model-approval";
 import { bindManagedGate, ManagedSessionGate } from "./task/managed/authorization";
 import { createBeginPlanPhaseTool } from "./task/managed/begin-plan-phase";
+import { createEndPlanPhaseTool } from "./task/managed/end-plan-phase";
 import type { SubagentPolicy } from "./task/managed/policy-argv";
 import { ManagedRoot } from "./task/managed/roots";
 import { managedChildSessionOptions } from "./task/managed/session";
@@ -2134,7 +2135,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			? new ManagedRoot(options.subagentPolicy)
 			: undefined;
 	if (managedRoot) {
-		options = { ...options, customTools: [...(options.customTools ?? []), createBeginPlanPhaseTool(managedRoot)] };
+		options = {
+			...options,
+			customTools: [
+				...(options.customTools ?? []),
+				createBeginPlanPhaseTool(managedRoot),
+				createEndPlanPhaseTool(managedRoot),
+			],
+		};
 	}
 	const agentRegistry = options.agentRegistry ?? AgentRegistry.global();
 	const resolvedAgentId = options.agentId ?? options.parentTaskPrefix ?? MAIN_AGENT_ID;
@@ -6229,6 +6237,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		if (managedGate) bindManagedGate(session, managedGate);
 		if (managedRoot) {
 			const rootSession = session;
+			// The phase journal persists in the root session itself, so a restart reads it back.
+			managedRoot.journal.attach(sessionManager);
 			managedRoot.attach(() => rootSession.sessionId);
 			session.addDisposer(() => managedRoot.detach());
 		}

@@ -1,0 +1,94 @@
+/**
+ * Serving evidence (Plan 079 Phase 4 §1). An attempt counts as served only when BOTH hold in that
+ * attempt: a successful typed `SingleResult` settlement, and a primary turn that settled with output
+ * (`turn-recovery`'s `onAssistantSettledSuccessfully`, read through the session's `primaryServed`) on
+ * exactly the authorized route and level with no fallback. A startup selector, an earlier turn, an
+ * advisor or a model's own claim is never evidence. Anything else that succeeded is `unverified`
+ * and covers no row.
+ */
+import type { SingleResult } from "../task-details";
+import type {
+	ManagedResultBlock,
+	ManagedRouteAuthorization,
+	ManagedServedEvidence,
+	ServedRoute,
+	SettlementState,
+} from "./types";
+
+/** The fields of a settled result that decide an attempt's fate. */
+export type SettledResult = Pick<SingleResult, "exitCode" | "aborted" | "error"> & {
+	managedEvidence?: ManagedServedEvidence;
+};
+
+export interface ServingVerdict {
+	state: Extract<SettlementState, "verified" | "unverified" | "failed" | "cancelled">;
+	reason?: string;
+}
+
+/** Whether `served` is exactly what `authorization` allows: route, level and no fallback. */
+function servedAsAuthorized(authorization: ManagedRouteAuthorization, served: ServedRoute): string | undefined {
+	if (served.isFallback) return `it was served by fallback routing on ${served.route}`;
+	if (served.route !== authorization.route) {
+		return `it was served on ${served.route}, not the authorized ${authorization.route}`;
+	}
+	if (served.level !== authorization.level) {
+		return `it was served at level ${served.level ?? "none"}, not the authorized ${authorization.level ?? "none"}`;
+	}
+	return undefined;
+}
+
+/** Judge one settled attempt against its authorization. */
+export function judgeServing(authorization: ManagedRouteAuthorization, result: SettledResult): ServingVerdict {
+	if (result.aborted) return { state: "cancelled", reason: "the attempt was cancelled" };
+	if (result.exitCode !== 0 || result.error !== undefined) {
+		return { state: "failed", reason: result.error ?? `the attempt exited with status ${result.exitCode}` };
+	}
+	const served = result.managedEvidence?.served;
+	if (!served) {
+		return {
+			state: "unverified",
+			reason: "no primary turn of this attempt produced output, so nothing proves what served it",
+		};
+	}
+	const mismatch = servedAsAuthorized(authorization, served);
+	return mismatch ? { state: "unverified", reason: mismatch } : { state: "verified" };
+}
+
+/** The `managed` block of a task result: what the policy chose, what served, how the attempt ended. */
+export function managedResultBlock(
+	authorization: ManagedRouteAuthorization,
+	state: SettlementState,
+	result: Pick<SingleResult, "managedEvidence" | "requests" | "usage">,
+): ManagedResultBlock {
+	const served = result.managedEvidence?.served;
+	const usage = result.usage;
+	return {
+		...authorization.decision,
+		chosen: { route: authorization.route, ...(authorization.level ? { level: authorization.level } : {}) },
+		served: served ? { route: served.route, ...(served.level ? { level: served.level } : {}) } : null,
+		usage:
+			result.requests > 0 && usage
+				? {
+						requests: result.requests,
+						input: usage.input,
+						output: usage.output,
+						cacheRead: usage.cacheRead,
+						cacheWrite: usage.cacheWrite,
+					}
+				: "unknown",
+		state,
+	};
+}
+
+/**
+ * The `Model-Route` trailer for one served route and level, in the execute-plan run-record format
+ * (`Model-Route: <slug> effort=<effort>`): the slug is the model id without provider or `@upstream`,
+ * the effort the policy's vocabulary (`xhigh` runs as `max`). The journal keeps the full provider route.
+ */
+export function routeTrailer(served: Pick<ServedRoute, "route" | "level">): string {
+	const identity = served.route.slice(served.route.indexOf("/") + 1);
+	const slug = identity.split("@", 1)[0]!;
+	const level = served.level;
+	const effort = level === undefined ? "none" : level === "xhigh" ? "max" : level === "minimal" ? "low" : level;
+	return `Model-Route: ${slug} effort=${effort}`;
+}

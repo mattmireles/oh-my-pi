@@ -11,6 +11,7 @@
  */
 import type { ToolSession } from "../../tools";
 import { spawnRootSessionId } from "../root-session";
+import { ManagedJournal } from "./journal";
 import { type SubagentPolicy, subagentPolicyBlocked } from "./policy-argv";
 import { ManagedRoutingError } from "./policy";
 import type { ManagedPhaseBinding, ManagedRouteAuthorization } from "./types";
@@ -26,6 +27,8 @@ export class ManagedRoot {
 	armed = false;
 	/** The bound phase per worktree. */
 	readonly bindings = new Map<string, ManagedPhaseBinding>();
+	/** Durable record of this root's phase attempts and commit consumption (persisted once a session store attaches). */
+	readonly journal = new ManagedJournal();
 	/** Latest authorization of each child agent, for reauthorizing its follow-up work. */
 	readonly children = new Map<string, ManagedRouteAuthorization>();
 
@@ -165,6 +168,23 @@ function claimKey(binding: ManagedPhaseBinding): string {
 export function unclaimedRows(binding: ManagedPhaseBinding): number[] {
 	const claimed = claims.get(claimKey(binding));
 	return claimed ? binding.ordinals.filter(ordinal => !claimed.has(ordinal)) : [...binding.ordinals];
+}
+
+/** Mark `rows` of `binding` claimed, as the journal restored them after a restart or reopening. */
+export function restoreClaimedRows(binding: ManagedPhaseBinding, rows: readonly number[]): void {
+	if (rows.length === 0) return;
+	const key = claimKey(binding);
+	let claimed = claims.get(key);
+	if (!claimed) {
+		claimed = new Set();
+		claims.set(key, claimed);
+	}
+	for (const ordinal of rows) claimed.add(ordinal);
+}
+
+/** Forget every claim of `binding`'s phase (it ended). */
+export function clearClaimedRows(binding: ManagedPhaseBinding): void {
+	claims.delete(claimKey(binding));
 }
 
 /** Release `rows` of `binding` claimed by an item that never spent (refused, discarded or aborted before it ran). */

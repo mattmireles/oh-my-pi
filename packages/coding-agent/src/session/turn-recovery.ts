@@ -522,6 +522,8 @@ export class TurnRecovery {
 	 * session has no file, and comparing two `undefined`s would never invalidate.
 	 */
 	#lastServed: { attribution: ServingModel; sessionId: string } | undefined;
+	/** Primary turns that settled with output on this recovery; see {@link primaryServed}. */
+	#primaryTurns = 0;
 	/**
 	 * Session whose current model was reached by fallback routing rather than by
 	 * the configured primary, or `undefined` when it was not. Tracked separately
@@ -640,6 +642,23 @@ export class TurnRecovery {
 	}
 
 	/**
+	 * Evidence a primary turn produced output on the model it ran on: never the configured model
+	 * {@link servingModel} falls back to before anything answered. `turns` counts the output-producing
+	 * turns, so a caller that read it before a unit of work can tell whether one settled since.
+	 * Undefined until a turn of the current session settled with output.
+	 */
+	get primaryServed(): { serving: ServingModel; turns: number } | undefined {
+		const served = this.#lastServed;
+		if (!served || served.sessionId !== this.#host.sessionManager.getSessionId()) return undefined;
+		return { serving: served.attribution, turns: this.#primaryTurns };
+	}
+
+	/** Output-producing primary turns settled so far (see {@link primaryServed}). */
+	get primaryTurns(): number {
+		return this.#primaryTurns;
+	}
+
+	/**
 	 * Carries attribution onto a new session id that continues this conversation.
 	 *
 	 * The session-id anchor assumes a new id means an unrelated transcript, which
@@ -747,6 +766,7 @@ export class TurnRecovery {
 		this.#requestBodyReadTimeoutRecoveryPromptSequence = undefined;
 		const model = this.#host.model();
 		if (model) {
+			this.#primaryTurns++;
 			const level = this.#host.thinkingLevel();
 			this.#lastServed = {
 				attribution: {

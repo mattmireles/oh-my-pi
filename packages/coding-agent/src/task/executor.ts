@@ -188,7 +188,7 @@ import {
 import { managedGateOf } from "./managed/authorization";
 import { ManagedRoutingError } from "./managed/policy";
 import { adoptManagedRoot, managedRootById, type ManagedRootSnapshot, managedRootSnapshot } from "./managed/roots";
-import type { ManagedAuthorization } from "./managed/types";
+import type { ManagedAuthorization, ManagedServedEvidence } from "./managed/types";
 import { assembleYieldResult, endsRunOnYield, yieldItem } from "./yield-sections";
 import {
 	cfgTaskPrewalk,
@@ -1634,6 +1634,8 @@ interface RunMonitorArgs {
 	completionProbe: boolean;
 	/** Fires each time a terminal `yield` is recorded for this run. */
 	onYieldAccepted?: () => void;
+	/** Managed routing: record which model the session's primary turns served, as evidence for this run only. */
+	trackPrimaryServing?: boolean;
 }
 
 /**
@@ -1695,6 +1697,11 @@ interface SubagentRunMonitor {
 	takeActiveSession(): AgentSession | null;
 	/** Subscribe the monitor to a session's events. Returns the unsubscribe function. */
 	attach(session: AgentSession): () => void;
+	/**
+	 * Managed routing: what the attached session's primary turns served during this run. Undefined unless
+	 * the monitor tracks it (`trackPrimaryServing`) and a session attached.
+	 */
+	primaryEvidence(): ManagedServedEvidence | undefined;
 	/** Best-effort capture of the last assistant text for cancelled-run salvage. */
 	captureSalvage(session: AgentSession): void;
 	lastAssistantSalvageText(): string | undefined;
@@ -2832,7 +2839,38 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		}
 	};
 
+	/** The session whose primary turns are this run's serving evidence, and its turn count when it attached. */
+	let evidence: { session: AgentSession; baseline: number; last: ManagedServedEvidence } | undefined;
+	/** Re-read the session's primary-turn evidence; the last read survives the session's teardown. */
+	const readPrimaryEvidence = (): ManagedServedEvidence | undefined => {
+		if (!evidence) return undefined;
+		const { session, baseline } = evidence;
+		try {
+			const sessionId = session.sessionId;
+			const primary = session.primaryServed;
+			// A turn that settled before this run attached (an earlier turn of a kept-alive child) is not this run's.
+			if (!primary || primary.turns <= baseline) {
+				evidence.last = { sessionId, served: null };
+			} else {
+				const { serving } = primary;
+				evidence.last = {
+					sessionId,
+					served: {
+						route: serving.modelIdentity ?? serving.selector,
+						...(serving.thinkingLevel && serving.thinkingLevel !== "off" ? { level: serving.thinkingLevel } : {}),
+						isFallback: serving.isFallback,
+					},
+				};
+			}
+		} catch {
+			// The session was torn down: the last read stands.
+		}
+		return evidence.last;
+	};
 	const attach = (session: AgentSession): (() => void) => {
+		if (args.trackPrimaryServing && evidence?.session !== session) {
+			evidence = { session, baseline: session.primaryTurns, last: { sessionId: session.sessionId, served: null } };
+		}
 		// The session owns attribution: it knows which model produced its output
 		// and withholds an armed-but-unproven fallback. Re-deriving that here from
 		// the event stream got it wrong twice over — the stream also carries
@@ -2868,6 +2906,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 			emitSubagentEvent(event);
 			publishAdvisorState(session);
 			publishServingModel();
+			if (event.type === "agent_end") readPrimaryEvidence();
 			if (event.type === "auto_retry_start") {
 				progress.retryState = {
 					attempt: event.attempt,
@@ -3020,6 +3059,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 			return session;
 		},
 		attach,
+		primaryEvidence: readPrimaryEvidence,
 		captureSalvage,
 		lastAssistantSalvageText: () => lastAssistantSalvageText,
 		lastReportTurnText: reportTurnText,
@@ -3029,6 +3069,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		scheduleProgress,
 		finish: () => {
 			resolved = true;
+			readPrimaryEvidence();
 			listenerController.abort();
 			if (runtimeTimeoutId !== undefined) {
 				clearTimeout(runtimeTimeoutId);
@@ -3747,6 +3788,8 @@ async function finalizeRunResult(args: FinalizeRunArgs): Promise<SingleResult> {
 		}
 	}
 
+	const managedEvidence = monitor.primaryEvidence();
+
 	// Update final progress. A wall-clock timeout always wins: if the runtime
 	// limit fired we report aborted/failed regardless of whether a yield landed
 	// while we were tearing the session down. The yield data is still surfaced
@@ -3826,6 +3869,7 @@ async function finalizeRunResult(args: FinalizeRunArgs): Promise<SingleResult> {
 		retryFailure: progress.retryFailure,
 		outputMeta,
 		handedOffJobs: done.handedOffJobs,
+		...(managedEvidence ? { managedEvidence } : {}),
 	};
 }
 
@@ -4871,6 +4915,7 @@ async function driveFollowUpTurn(
 		parentToolCallId: options.parentToolCallId,
 		detached: true,
 		sessionFile,
+		trackPrimaryServing: managedGate?.grant?.kind === "route",
 		softRequestBudget,
 		softRequestBudgetNotice,
 		maxRuntimeMs: options.maxRuntimeMs ?? 0,
@@ -5708,6 +5753,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		parentToolCallId: options.parentToolCallId,
 		detached: options.detached,
 		sessionFile: subtaskSessionFile,
+		trackPrimaryServing: options.managedAuthorization?.kind === "route",
 		softRequestBudget,
 		softRequestBudgetNotice,
 		maxRuntimeMs,

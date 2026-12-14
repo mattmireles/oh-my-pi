@@ -9,8 +9,10 @@
  */
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ToolSession } from "../../tools";
-import { cfgTaskAgentModelOverrides, perCallModelEnabled } from "../settings";
+import { cfgTaskAgentModelOverrides, cfgTaskManagedGrants, perCallModelEnabled } from "../settings";
 import type { EffectiveSubagentPolicy, StructuredSubagentRequest } from "../structured-subagent";
+import type { SingleResult } from "../task-details";
+import type { AgentDefinition } from "../types";
 import {
 	authorizationsFromAnswer,
 	authorizedSelector,
@@ -18,6 +20,8 @@ import {
 	type DispatchItemContext,
 	holdIdsIn,
 } from "./authorization";
+import { judgeServing, managedResultBlock, type SettledResult } from "./evidence";
+import type { ManagedAttempt } from "./journal";
 import { buildAgentOffers } from "./offers";
 import {
 	isManagedRoutingError,
@@ -32,6 +36,7 @@ import {
 	type ManagedAuthorization,
 	type ManagedExemptAuthorization,
 	type ManagedOffer,
+	type ManagedResultBlock,
 	type ManagedRouteAuthorization,
 	UNMANAGED_SPECIALIST_AGENTS,
 } from "./types";
@@ -70,6 +75,8 @@ export interface PreparedManagedSpawn {
 	root: ManagedRoot;
 	/** Give back this item's plan-row claims; for an item that never spent. */
 	releaseRows: () => void;
+	/** The journal attempt of an item claiming plan rows. */
+	attempt?: ManagedAttempt;
 }
 
 /** Policy resolution and the spawn hook, supplied by `structured-subagent` (which owns both). */
@@ -89,7 +96,7 @@ export interface ManagedPreparationDeps {
  */
 export function managedExemption(
 	session: Pick<ToolSession, "systemJob">,
-	policy: EffectiveSubagentPolicy,
+	policy: { agent: Pick<AgentDefinition, "name" | "source"> },
 ): ManagedExemptAuthorization["reason"] | undefined {
 	if (session.systemJob) return "system-job";
 	if (Object.hasOwn(UNMANAGED_SPECIALIST_AGENTS, policy.agent.name) && policy.agent.source !== "project") {
@@ -112,7 +119,7 @@ function ownerPin(
 }
 
 /** Settle hold ids with `outcome`; failures are logged (the policy expires orphaned holds). */
-async function settleHoldIds(root: ManagedRoot, holds: readonly string[], outcome: HoldOutcome): Promise<void> {
+export async function settleHoldIds(root: ManagedRoot, holds: readonly string[], outcome: HoldOutcome): Promise<void> {
 	if (holds.length === 0) return;
 	let argv: readonly string[];
 	try {
@@ -140,8 +147,58 @@ export async function settleHolds(
 
 /** A released item that will never run: its holds settle `refused-pre-spend` and its row claims go back. */
 export async function discardPreparedSpawn(prepared: PreparedManagedSpawn): Promise<void> {
+	// The journal decides whether this attempt is still the live one: a phase that already ended it owns its holds.
+	const attempt = prepared.attempt;
+	if (
+		attempt &&
+		!prepared.root.journal.settle(attempt.id, { state: "failed", reason: "refused before it ran" }).applied
+	) {
+		return;
+	}
 	prepared.releaseRows();
 	await settleHolds(prepared.root, prepared.authorization, "refused-pre-spend");
+}
+
+/**
+ * Settle a managed item once its run ended: judge the serving evidence, record the attempt in the
+ * journal, give the rows of a failed or cancelled attempt back (only those are replaceable) and settle
+ * the holds. Returns the result's `managed` block. A late settlement of an attempt the phase already
+ * ended (or replaced) changes nothing, including its holds.
+ */
+export function finishManagedSpawn(
+	prepared: PreparedManagedSpawn,
+	outcome: {
+		spendPossible: boolean;
+		result?: SettledResult & Pick<SingleResult, "requests" | "usage">;
+		failure?: string;
+	},
+): ManagedResultBlock | undefined {
+	const { authorization, attempt, root } = prepared;
+	if (authorization.kind !== "route") return undefined;
+	const { result } = outcome;
+	const verdict = result
+		? judgeServing(authorization, result)
+		: { state: "failed" as const, reason: outcome.failure ?? "the attempt ended without a result" };
+	const state: ManagedResultBlock["state"] = verdict.state;
+	if (attempt) {
+		const settled = root.journal.settle(attempt.id, {
+			state: verdict.state,
+			served: result?.managedEvidence?.served ?? null,
+			...(result?.managedEvidence ? { child: result.managedEvidence.sessionId } : {}),
+			...(verdict.reason ? { reason: verdict.reason } : {}),
+		});
+		if (!settled.applied) {
+			return managedResultBlock(
+				authorization,
+				settled.state === "active" || settled.state === "unknown" ? "abandoned" : settled.state,
+				result ?? { requests: 0, usage: undefined },
+			);
+		}
+		if (verdict.state === "failed" || verdict.state === "cancelled") prepared.releaseRows();
+	}
+	if (!attempt && !outcome.spendPossible) prepared.releaseRows();
+	void settleHolds(root, authorization, outcome.spendPossible ? "spent" : "refused-pre-spend");
+	return managedResultBlock(authorization, state, result ?? { requests: 0, usage: undefined });
 }
 
 /** Renew `authorization`'s holds while its child runs; returns the stop. */
@@ -175,7 +232,12 @@ export async function runAuthorizedFollowUp<T>(
 	}
 }
 
-function dispatchBinding(root: ManagedRoot, cwd: string) {
+/**
+ * The binding of `cwd` and its wire form. `rows` are the rows the dispatch claims: replacing an ended
+ * attempt of one of them raises the generation the policy sees, so it can reclaim a row whose old
+ * attempt already settled (B3).
+ */
+function dispatchBinding(root: ManagedRoot, cwd: string, rows: readonly number[] = []) {
 	const binding = root.bindings.get(cwd);
 	if (!binding) return { binding: undefined, wire: null };
 	return {
@@ -185,7 +247,7 @@ function dispatchBinding(root: ManagedRoot, cwd: string) {
 			path: binding.path,
 			phase: binding.phase,
 			digest: binding.digest,
-			generation: binding.generation,
+			generation: binding.generation + root.journal.generationFor(binding, rows) - 1,
 			unclaimedRows: unclaimedRows(binding),
 		},
 	};
@@ -252,7 +314,8 @@ function rowProblem(
 			? "Plan execution is armed but no phase is bound. Call begin_plan_phase(path, phase) before claiming rows."
 			: "No plan phase is bound. Call begin_plan_phase(path, phase) before claiming rows.";
 	}
-	return undefined;
+	const binding = root.bindings.get(session.cwd);
+	return binding ? root.journal.pauseReason(binding, spec.rows) : undefined;
 }
 
 /** The wire form of one dispatch item: row work carries only its rows; the bound rows decide the rest (B4). */
@@ -269,6 +332,15 @@ function wireItem(item: DispatchItemContext, request: StructuredSubagentRequest)
 		...(item.pin ? { pin: item.pin, ownerPin: true } : {}),
 		...(effort ? { effort } : {}),
 	};
+}
+
+/** Why no route was offered for `agents`, and the one corrective action (amendment C1). */
+function noOfferHint(session: ToolSession, agents: readonly string[]): string {
+	const granted = cfgTaskManagedGrants.get(session.settings.grantAuthority());
+	const subject = `No route is offered for ${agents.join(", ")}`;
+	return granted.length === 0
+		? `${subject} (no-grant): task.managedGrants is empty. Add exact provider/model routes to task.managedGrants in the operator's ~/.omp/agent/config.yml; project settings, roles and the parent model never grant in a managed session.`
+		: `${subject}: none of task.managedGrants (${granted.join(", ")}) is an available chat model for it within the effort ceiling and approved by task.perCallModelAllow. Fix that list in ~/.omp/agent/config.yml.`;
 }
 
 /**
@@ -292,7 +364,11 @@ export async function prepareManagedSpawns(args: {
 		}
 		policies.push(spec.policy ?? (await deps.resolve(spec.request)));
 	}
-	const { binding, wire: bindingWire } = dispatchBinding(root, cwd);
+	const { binding, wire: bindingWire } = dispatchBinding(
+		root,
+		cwd,
+		specs.flatMap(spec => spec.rows ?? []),
+	);
 	const authorizations: Array<ManagedAuthorization | undefined> = [];
 	const routeIndexes: number[] = [];
 	for (const [index, spec] of specs.entries()) {
@@ -327,6 +403,7 @@ export async function prepareManagedSpawns(args: {
 		if (binding && itemRows[index]!.length > 0) releaseRows(binding, itemRows[index]!);
 	};
 
+	const attempts: Array<ManagedAttempt | undefined> = [];
 	try {
 		if (routeIndexes.length > 0) {
 			const offersByAgent = new Map<string, ManagedOffer[]>();
@@ -367,19 +444,49 @@ export async function prepareManagedSpawns(args: {
 					]),
 				),
 			};
-			const decided = await dispatchDecisions(root, payload, { root: rootId, cwd, call, attempt: 1, items }, signal);
+			let decided: ManagedRouteAuthorization[];
+			try {
+				decided = await dispatchDecisions(root, payload, { root: rootId, cwd, call, attempt: 1, items }, signal);
+			} catch (error) {
+				const unoffered = [...offersByAgent].filter(([, offers]) => offers.length === 0).map(([agent]) => agent);
+				if (error instanceof ManagedRoutingError && unoffered.length > 0) {
+					throw new ManagedRoutingError(`${error.message}\n${noOfferHint(session, unoffered)}`, { cause: error });
+				}
+				throw error;
+			}
 			for (const [position, index] of routeIndexes.entries()) authorizations[index] = decided[position];
+			// Every item that claims rows is a journaled attempt from here on.
+			if (binding) {
+				for (const index of routeIndexes) {
+					const authorization = authorizations[index];
+					const rows = specs[index]!.rows;
+					if (authorization?.kind !== "route" || !rows?.length) continue;
+					attempts[index] = root.journal.beginAttempt({
+						binding,
+						rows,
+						call,
+						item: specs[index]!.item,
+						authorization,
+					});
+				}
+			}
 		}
 		return await releaseSpawns({
 			root,
 			specs,
 			policies,
 			authorizations: authorizations.map(authorization => authorization!),
+			attempts,
 			rowRelease,
 			deps,
 		});
 	} catch (error) {
 		releaseAllRows();
+		// A refused batch never ran: its attempts end failed (replaceable), not active forever.
+		for (const attempt of attempts) {
+			if (attempt)
+				root.journal.settle(attempt.id, { state: "failed", reason: "the batch was refused before any spend" });
+		}
 		await Promise.all(
 			authorizations.map(authorization =>
 				authorization ? settleHolds(root, authorization, "refused-pre-spend") : undefined,
@@ -398,10 +505,11 @@ async function releaseSpawns(args: {
 	specs: readonly ManagedSpawnSpec[];
 	policies: EffectiveSubagentPolicy[];
 	authorizations: ManagedAuthorization[];
+	attempts: ReadonlyArray<ManagedAttempt | undefined>;
 	rowRelease: (index: number) => () => void;
 	deps: ManagedPreparationDeps;
 }): Promise<PreparedManagedSpawn[]> {
-	const { root, specs, policies, authorizations, rowRelease, deps } = args;
+	const { root, specs, policies, authorizations, attempts, rowRelease, deps } = args;
 	const resolved: Array<{ request: StructuredSubagentRequest; policy: EffectiveSubagentPolicy; selector?: string }> =
 		[];
 	for (const [index, spec] of specs.entries()) {
@@ -434,6 +542,7 @@ async function releaseSpawns(args: {
 			policy: await deps.runHook(request, policy, authorization.kind === "route"),
 			root,
 			releaseRows: rowRelease(index),
+			...(attempts[index] ? { attempt: attempts[index] } : {}),
 		});
 	}
 	return prepared;

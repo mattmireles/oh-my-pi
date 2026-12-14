@@ -196,7 +196,9 @@ async function harness(options: {
 	await Bun.write(script, FAKE_POLICY);
 	await Bun.write(
 		configPath,
-		JSON.stringify({ binding: { path: PLAN, phase: 3, difficulty: "Hard", rows: options.rows ?? 2, digest: "digest-1" } }),
+		JSON.stringify({
+			binding: { path: PLAN, phase: 3, difficulty: "Hard", rows: options.rows ?? 2, digest: "digest-1" },
+		}),
 	);
 	await Bun.write(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
 	await fs.chmod(wrapper, 0o755);
@@ -318,7 +320,9 @@ describe("managed task results and the phase journal", () => {
 
 	it("a child that never produced a primary turn serves nothing: unverified or failed, row not covered, replaceable only when failed", async () => {
 		const parent = routeModel(OPUS);
-		const sonnet = routeModel(SONNET, [{ stopReason: "error", errorMessage: "500 provider exploded", responseStatus: 500 }]);
+		const sonnet = routeModel(SONNET, [
+			{ stopReason: "error", errorMessage: "500 provider exploded", responseStatus: 500 },
+		]);
 		const h = await harness({ parent, models: [sonnet], rows: 1 });
 		await h.bind();
 		const failed = await h.runTask([{ name: "Row", rows: [1] }]);
@@ -374,14 +378,26 @@ describe("phase journal state machine (contract §2)", () => {
 	it("replaces only a terminal failed, cancelled or abandoned attempt, bumping its generation and ignoring late frames", () => {
 		const journal = journalOver(memory());
 		const b = binding();
-		const first = journal.beginAttempt({ binding: b, rows: [1], call: "c1", item: "0", authorization: authorization() });
+		const first = journal.beginAttempt({
+			binding: b,
+			rows: [1],
+			call: "c1",
+			item: "0",
+			authorization: authorization(),
+		});
 		expect(first.generation).toBe(1);
 		// Active: no replacement.
 		expect(() =>
 			journal.beginAttempt({ binding: b, rows: [1], call: "c2", item: "0", authorization: authorization() }),
 		).toThrow(/active|already/);
 		expect(journal.settle(first.id, { state: "cancelled", child: "child-a" })).toMatchObject({ applied: true });
-		const second = journal.beginAttempt({ binding: b, rows: [1], call: "c3", item: "0", authorization: authorization() });
+		const second = journal.beginAttempt({
+			binding: b,
+			rows: [1],
+			call: "c3",
+			item: "0",
+			authorization: authorization(),
+		});
 		expect(second.generation).toBe(2);
 		// A late success of the replaced attempt changes nothing.
 		expect(
@@ -396,7 +412,13 @@ describe("phase journal state machine (contract §2)", () => {
 		expect(() =>
 			journal.beginAttempt({ binding: b, rows: [1], call: "c4", item: "0", authorization: authorization() }),
 		).toThrow(/verified|already/);
-		const unverified = journal.beginAttempt({ binding: b, rows: [2], call: "c5", item: "0", authorization: authorization() });
+		const unverified = journal.beginAttempt({
+			binding: b,
+			rows: [2],
+			call: "c5",
+			item: "0",
+			authorization: authorization(),
+		});
 		journal.settle(unverified.id, { state: "unverified", served: null });
 		expect(() =>
 			journal.beginAttempt({ binding: b, rows: [2], call: "c6", item: "0", authorization: authorization() }),
@@ -408,7 +430,13 @@ describe("phase journal state machine (contract §2)", () => {
 		const journal = journalOver(memory());
 		const b = binding();
 		expect(journal.coverage(b)).toMatchObject({ ok: false, reason: expect.stringMatching(/row 1/) });
-		const both = journal.beginAttempt({ binding: b, rows: [1, 2], call: "c1", item: "0", authorization: authorization({ rows: [1, 2], holds: ["h1", "h2"] }) });
+		const both = journal.beginAttempt({
+			binding: b,
+			rows: [1, 2],
+			call: "c1",
+			item: "0",
+			authorization: authorization({ rows: [1, 2], holds: ["h1", "h2"] }),
+		});
 		expect(journal.coverage(b)).toMatchObject({ ok: false, reason: expect.stringMatching(/still running|active/) });
 		journal.settle(both.id, { state: "verified", served: { route: SONNET, level: "medium", isFallback: false } });
 		expect(journal.coverage(b).ok).toBe(true);
@@ -420,9 +448,21 @@ describe("phase journal state machine (contract §2)", () => {
 		const store = memory();
 		const before = journalOver(store);
 		const b = binding();
-		const done = before.beginAttempt({ binding: b, rows: [1], call: "c1", item: "0", authorization: authorization() });
+		const done = before.beginAttempt({
+			binding: b,
+			rows: [1],
+			call: "c1",
+			item: "0",
+			authorization: authorization(),
+		});
 		before.settle(done.id, { state: "verified", served: { route: SONNET, level: "medium", isFallback: false } });
-		const inFlight = before.beginAttempt({ binding: b, rows: [2], call: "c2", item: "0", authorization: authorization({ rows: [2] }) });
+		const inFlight = before.beginAttempt({
+			binding: b,
+			rows: [2],
+			call: "c2",
+			item: "0",
+			authorization: authorization({ rows: [2] }),
+		});
 		expect(inFlight.state).toBe("active");
 
 		// Process restart: a new root reads the same session entries.
@@ -433,12 +473,24 @@ describe("phase journal state machine (contract §2)", () => {
 		expect(after.coverage(b).ok).toBe(false);
 		// The in-flight attempt of a dead process is unknown, not replaceable.
 		expect(() =>
-			after.beginAttempt({ binding: b, rows: [2], call: "c3", item: "0", authorization: authorization({ rows: [2] }) }),
+			after.beginAttempt({
+				binding: b,
+				rows: [2],
+				call: "c3",
+				item: "0",
+				authorization: authorization({ rows: [2] }),
+			}),
 		).toThrow(/unknown|already/);
 		// A failed attempt is replaceable after a restart and its row is spendable again.
 		const failedStore = memory();
 		const failedBefore = journalOver(failedStore);
-		const failed = failedBefore.beginAttempt({ binding: b, rows: [1], call: "c1", item: "0", authorization: authorization() });
+		const failed = failedBefore.beginAttempt({
+			binding: b,
+			rows: [1],
+			call: "c1",
+			item: "0",
+			authorization: authorization(),
+		});
 		failedBefore.settle(failed.id, { state: "failed", reason: "boom" });
 		expect(journalOver(failedStore).restore(b)).toEqual({ claimed: [], pause: undefined });
 	});
@@ -471,14 +523,24 @@ describe("end_plan_phase (contract §4)", () => {
 		const result = await createEndPlanPhaseTool(h.root).execute("end", {}, undefined, {
 			sessionManager: { getCwd: () => h.session.cwd },
 		} as never);
-		expect(result.content.map(block => (block.type === "text" ? block.text : "")).join("")).toMatch(/ended|released/i);
+		expect(result.content.map(block => (block.type === "text" ? block.text : "")).join("")).toMatch(
+			/ended|released/i,
+		);
 		expect(h.root.armed).toBe(false);
 		expect(h.root.bindings.size).toBe(0);
 		const settles = (await settledHolds(h, 2)).map(op => [op.hold, op.outcome]);
-		expect(settles).toEqual(expect.arrayContaining([["hold-unspent", "refused-pre-spend"], ["hold-spent", "abandoned"]]));
+		expect(settles).toEqual(
+			expect.arrayContaining([
+				["hold-unspent", "refused-pre-spend"],
+				["hold-spent", "abandoned"],
+			]),
+		);
 		// The old children's late frames change nothing.
 		expect(
-			h.root.journal.settle(spent.id, { state: "verified", served: { route: SONNET, level: "medium", isFallback: false } }),
+			h.root.journal.settle(spent.id, {
+				state: "verified",
+				served: { route: SONNET, level: "medium", isFallback: false },
+			}),
 		).toMatchObject({ applied: false, state: "abandoned" });
 		expect(h.root.journal.settle(unspent.id, { state: "failed" })).toMatchObject({ applied: false });
 		// With the root disarmed and no phase bound, row work is refused again.

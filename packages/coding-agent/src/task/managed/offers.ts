@@ -28,6 +28,8 @@ export function managedGrantsFor(session: ToolSession, policy: EffectiveSubagent
 		agentSource: policy.agent.source,
 		parentModelPattern: parent ? parentModelGrantPattern(parent) : session.getActiveModelString?.(),
 		matchPreferences: structuredClone(getModelMatchPreferences(session.settings.grantAuthority())),
+		// Managed offers come only from the operator's task.managedGrants (amendment C1).
+		managed: true,
 	};
 }
 

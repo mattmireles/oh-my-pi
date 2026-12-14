@@ -3,6 +3,7 @@ import type { Usage } from "@oh-my-pi/pi-ai";
 import type { AgentProgress as WireAgentProgress } from "@oh-my-pi/pi-wire";
 import type { HandedOffJob } from "../session/agent-session-types";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
+import type { ManagedResultBlock, ManagedServedEvidence } from "./managed/types";
 import { sanitizeText } from "@oh-my-pi/pi-utils";
 
 /** Formats sanitized task identifiers as hierarchy breadcrumbs. */
@@ -394,6 +395,10 @@ export interface SingleResult {
 	outputMeta?: { lineCount: number; charCount: number };
 	/** Bash jobs still running when the agent finished, now the parent's (`task.pendingJobs: handoff`). */
 	handedOffJobs?: HandedOffJob[];
+	/** Managed routing only: what the child session observed serving this run (see `./managed/evidence`). */
+	managedEvidence?: ManagedServedEvidence;
+	/** Managed routing only: the policy's choice, what served and how the attempt settled. */
+	managed?: ManagedResultBlock;
 }
 
 /** Tool details for TUI rendering */

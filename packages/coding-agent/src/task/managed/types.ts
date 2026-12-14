@@ -67,6 +67,15 @@ export interface ManagedRouteAuthorization {
 	credentials?: ManagedCredentials;
 	/** One-based plan rows this item claimed. */
 	rows?: number[];
+	/** What the policy said about its choice (class, tier, reason); informational, never authority. */
+	decision?: ManagedDecisionFacts;
+}
+
+/** The policy's own description of a decision, echoed into the task result. */
+export interface ManagedDecisionFacts {
+	class?: string;
+	tier?: string;
+	reason?: string;
 }
 
 /**
@@ -106,3 +115,35 @@ export interface ManagedPhaseBinding {
 
 /** Hold settlement outcomes (`op: "settle"`). */
 export type HoldOutcome = "live" | "refused-pre-spend" | "spent" | "abandoned";
+
+/** Route, level and fallback flag a child's primary turn actually ran on. */
+export interface ServedRoute {
+	/** Exact `provider/id[@upstream]` identity. */
+	route: string;
+	/** Effective thinking level; absent for a model without an effort surface. */
+	level?: string;
+	isFallback: boolean;
+}
+
+/**
+ * What the executor observed of one attempt: the child session and the primary turn that produced
+ * output in it (`served: null` = no primary turn settled with output, whatever the bootstrap selector says).
+ */
+export interface ManagedServedEvidence {
+	sessionId: string;
+	served: ServedRoute | null;
+}
+
+/** How one attempt ended. `verified` is the only state that covers a plan row. */
+export type SettlementState = "verified" | "unverified" | "failed" | "cancelled" | "abandoned";
+
+/** The `managed` block of a settled task result: no quota percentages, account identifiers or pool keys. */
+export interface ManagedResultBlock {
+	class?: string;
+	tier?: string;
+	reason?: string;
+	chosen: { route: string; level?: string };
+	served: { route: string; level?: string } | null;
+	usage: "unknown" | { requests: number; input: number; output: number; cacheRead: number; cacheWrite: number };
+	state: SettlementState;
+}

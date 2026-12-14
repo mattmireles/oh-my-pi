@@ -37,8 +37,12 @@ const [configPath, dir] = process.argv.slice(2);
 })();
 `;
 
+/** Every root a test opened: a root left attached would answer for the next test's session id. */
+const liveRoots: ManagedRoot[] = [];
+
 afterEach(async () => {
 	vi.restoreAllMocks();
+	for (const managed of liveRoots.splice(0)) managed.detach();
 	await cleanupTempDirs();
 });
 
@@ -131,9 +135,10 @@ async function setup(options: { rows?: number; digest?: string } = {}) {
 		} as never);
 		return managed.bindings.get(root)!;
 	};
-	const prelude = () => createCommitPrelude(session);
+	// One prelude holds the session's drafts; it finds the managed root through the session on every call.
+	const prelude = createCommitPrelude(session);
 	const call = (parameters: object, toolCallId = "t") =>
-		prelude().invoke(parameters, { session, toolCallId } as never) as Promise<{
+		prelude.invoke(parameters, { session, toolCallId } as never) as Promise<{
 			content: Array<{ type: string; text?: string }>;
 			details: unknown;
 		}>;
@@ -171,6 +176,7 @@ async function setup(options: { rows?: number; digest?: string } = {}) {
 		open: (storeToUse?: JournalStore) => {
 			const managed = open(storeToUse);
 			cleanups.push(managed);
+			liveRoots.push(managed);
 			return managed;
 		},
 		bind,
@@ -182,7 +188,11 @@ async function setup(options: { rows?: number; digest?: string } = {}) {
 		verify,
 		write,
 		policyOps: async () =>
-			(await Bun.file(path.join(policyDir, "ops.jsonl")).text().catch(() => ""))
+			(
+				await Bun.file(path.join(policyDir, "ops.jsonl"))
+					.text()
+					.catch(() => "")
+			)
 				.split("\n")
 				.filter(Boolean)
 				.map(line => JSON.parse(line) as { op: string }),
@@ -191,9 +201,6 @@ async function setup(options: { rows?: number; digest?: string } = {}) {
 		},
 	};
 }
-
-const text = (result: { content: Array<{ type: string; text?: string }> }) =>
-	result.content.map(block => block.text ?? "").join("");
 
 describe("managed phase commit gate", () => {
 	it("refuses a phase commit while a row has no verified settlement, and commits nothing", async () => {
@@ -236,7 +243,9 @@ describe("managed phase commit gate", () => {
 		});
 		const before = await w.head();
 		const { id } = await w.draftId();
-		await expect(w.call({ action: "commit", draft: id, subject: "feat: phase 3" })).rejects.toThrow(/still running|active/);
+		await expect(w.call({ action: "commit", draft: id, subject: "feat: phase 3" })).rejects.toThrow(
+			/still running|active/,
+		);
 		expect(await w.head()).toBe(before);
 		w.detach();
 	});
@@ -290,7 +299,10 @@ describe("managed phase commit gate", () => {
 		await w.call({ action: "commit", draft: id, subject: "feat: phase 3", body: ["- done"], fixes: [7] });
 		const message = await w.message();
 		const trailers = message.split("\n").filter(line => line.startsWith("Model-Route:"));
-		expect(trailers).toEqual([`Model-Route: claude-sonnet-5-5 effort=medium`, `Model-Route: claude-opus-5-5 effort=max`]);
+		expect(trailers).toEqual([
+			`Model-Route: claude-sonnet-5-5 effort=medium`,
+			`Model-Route: claude-opus-5-5 effort=max`,
+		]);
 		expect(message).toContain("Fixes #7");
 		expect(managed.bindings.has(w.root)).toBe(false);
 		// The rows are consumed: another commit on this armed root needs a fresh bound phase.
@@ -381,7 +393,9 @@ describe("managed phase commit gate", () => {
 			await git(w.root, ["commit", "-qm", "unrelated\n\nModel-Route: claude-sonnet-5-5 effort=medium"]);
 			throw new Error("process interrupted");
 		});
-		await expect(w.call({ action: "commit", draft: id, subject: "feat: phase 3" })).rejects.toThrow(/ambig|cannot be proven/i);
+		await expect(w.call({ action: "commit", draft: id, subject: "feat: phase 3" })).rejects.toThrow(
+			/ambig|cannot be proven/i,
+		);
 		vi.restoreAllMocks();
 		const count = await w.commitCount();
 		const again = await w.draftId();
