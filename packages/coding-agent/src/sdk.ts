@@ -340,7 +340,7 @@ import { bindManagedGate, ManagedSessionGate } from "./task/managed/authorizatio
 import { createBeginPlanPhaseTool } from "./task/managed/begin-plan-phase";
 import { createEndPlanPhaseTool } from "./task/managed/end-plan-phase";
 import type { SubagentPolicy } from "./task/managed/policy-argv";
-import { ManagedRoot } from "./task/managed/roots";
+import { ManagedRoot, managedRootById } from "./task/managed/roots";
 import { managedChildSessionOptions } from "./task/managed/session";
 import type { ManagedAuthorization } from "./task/managed/types";
 import { AgentOutputManager } from "./task/output-manager";
@@ -5461,7 +5461,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			createSessionDateCwdReminderJournal(sessionManager),
 		);
 		const managedGate = managedChildOptions
-			? new ManagedSessionGate(options.managedAuthorization, settings)
+			? new ManagedSessionGate(
+					options.managedAuthorization,
+					settings,
+					managedRootById(options.rootSessionId)?.journal,
+				)
 			: undefined;
 		const onPayload = async (payload: unknown, model?: Model, signal?: AbortSignal) => {
 			// Snapshot first: a hook may mutate the payload in place instead of returning a replacement.
@@ -5687,7 +5691,16 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			interruptMode: cfgInterruptMode.get(settings),
 			...cfgSampling.get(settings),
 			getToolContext: tc => toolContextStore.getContext(tc),
-			getApiKey: effectiveGetApiKey,
+			// A managed child records the pool of every stored login its requests resolve: serving evidence.
+			getApiKey: managedGate
+				? managedGate.trackCredentials(
+						effectiveGetApiKey,
+						(provider, credentialId) =>
+							modelRegistry.authStorage.usage
+								.credentialPools(provider)
+								.find(login => login.credentialId === credentialId)?.pool ?? null,
+					)
+				: effectiveGetApiKey,
 			streamFn: (streamModel, context, streamOptions) => {
 				mainRequestProvider = undefined;
 				options.assertDispatchModel?.(streamModel);
@@ -6237,10 +6250,13 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		if (managedGate) bindManagedGate(session, managedGate);
 		if (managedRoot) {
 			const rootSession = session;
-			// The phase journal persists in the root session itself, so a restart reads it back.
-			managedRoot.journal.attach(sessionManager);
+			// The phase journal persists in the root session itself, so a restart reads it back (restored
+			// phases stay unconfirmed until begin_plan_phase binds them again).
+			managedRoot.attachSession(sessionManager);
 			managedRoot.attach(() => rootSession.sessionId);
 			session.addDisposer(() => managedRoot.detach());
+			// /new and switchSession move the session onto another transcript: its journal is the one that counts.
+			session.registerSessionChangeCallback(() => managedRoot.attachSession(rootSession.sessionManager));
 		}
 		session.captureInitialToolSignature();
 		// The session now owns its cost gate; the interactive TUI starts compression after its first frame.

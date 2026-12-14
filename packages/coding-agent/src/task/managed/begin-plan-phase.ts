@@ -3,19 +3,25 @@
  * root through the policy's `phase` operation (Borg's `bindPlanPhase`). Only
  * managed main sessions get the tool, so unmanaged tool lists are unchanged.
  * One phase is active per root and worktree; rebinding the same phase keeps its
- * row claims.
+ * row claims. The policy's answer names the phase's attempt generation and the rows it
+ * already holds (amendment C2); they merge with the durable journal, so a restarted worker,
+ * `/new` or a resumed session continues the phase instead of re-spending its rows. `rebind`
+ * abandons the live holds of a worker the owner confirmed gone and starts the next generation.
  */
 import { type } from "@oh-my-pi/omptype";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import type { CustomTool } from "../../extensibility/custom-tools/types";
 import description from "../../prompts/tools/begin-plan-phase.md" with { type: "text" };
 import { ManagedRoutingError, runPolicyOperation } from "./policy";
-import { type ManagedRoot, restoreClaimedRows, unclaimedRows } from "./roots";
-import type { ManagedPhaseBinding } from "./types";
+import type { ManagedRoot } from "./roots";
+import type { HeldRow, ManagedPhaseBinding } from "./types";
 
 const beginPlanPhaseSchema = type({
 	path: type("string").describe("Repository-relative path of the tracked plan"),
 	phase: type("number.integer > 0").describe("Phase number to implement"),
+	"rebind?": type("boolean").describe(
+		"Abandon the live holds of the previous worker of this phase and start the next generation; only after confirming that worker is gone",
+	),
 });
 
 /** The row ordinals a `phase` answer describes: row objects with `ordinal`, a row list, or a count. */
@@ -28,6 +34,45 @@ function bindingOrdinals(rows: unknown): number[] | undefined {
 		isRecord(row) && typeof row.ordinal === "number" ? row.ordinal : index + 1,
 	);
 	return ordinals.every(ordinal => Number.isSafeInteger(ordinal) && ordinal >= 1) ? ordinals : undefined;
+}
+
+const HELD_STATES: Readonly<Record<string, true>> = { live: true, spent: true, released: true, abandoned: true };
+
+/** The attempt generation a `phase` answer reports (1 until a rebind); a malformed one blocks the bind. */
+function answerGeneration(answer: Record<string, unknown>): number {
+	if (answer.generation === undefined) return 1;
+	if (typeof answer.generation !== "number" || !Number.isSafeInteger(answer.generation) || answer.generation < 1) {
+		throw new ManagedRoutingError("The routing policy's phase answer carries a malformed generation.");
+	}
+	return answer.generation;
+}
+
+/** The rows a `phase` answer reports Borg holds; absent means none. */
+export function heldRowsFromAnswer(answer: Record<string, unknown>): HeldRow[] {
+	if (answer.held === undefined) return [];
+	const malformed = () => new ManagedRoutingError("The routing policy's phase answer carries malformed held rows.");
+	if (!Array.isArray(answer.held)) throw malformed();
+	return answer.held.map(entry => {
+		if (
+			!isRecord(entry) ||
+			typeof entry.ordinal !== "number" ||
+			!Number.isSafeInteger(entry.ordinal) ||
+			entry.ordinal < 1 ||
+			typeof entry.generation !== "number" ||
+			!Number.isSafeInteger(entry.generation) ||
+			typeof entry.hold !== "string" ||
+			typeof entry.state !== "string" ||
+			!Object.hasOwn(HELD_STATES, entry.state)
+		) {
+			throw malformed();
+		}
+		return {
+			ordinal: entry.ordinal,
+			generation: entry.generation,
+			hold: entry.hold,
+			state: entry.state as HeldRow["state"],
+		};
+	});
 }
 
 /** Normalize the policy's `phase` answer into a binding for `cwd`, or throw its refusal. */
@@ -53,7 +98,7 @@ export function phaseBindingFromAnswer(answer: Record<string, unknown>, cwd: str
 		path: binding.path,
 		phase: binding.phase,
 		digest: binding.digest,
-		generation: typeof binding.generation === "number" ? binding.generation : 1,
+		generation: answerGeneration(answer),
 		...(typeof binding.difficulty === "string" ? { difficulty: binding.difficulty } : {}),
 		ordinals,
 	};
@@ -75,7 +120,7 @@ export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof b
 			if (
 				active &&
 				(active.path !== params.path || active.phase !== params.phase) &&
-				unclaimedRows(active).length > 0
+				root.unclaimedRows(active).length > 0
 			) {
 				throw new ManagedRoutingError(
 					`Phase ${active.phase} of ${active.path} is still active in this worktree with unclaimed rows; finish it before binding another phase.`,
@@ -83,24 +128,35 @@ export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof b
 			}
 			const answer = await runPolicyOperation(
 				argv,
-				{ op: "phase", cwd, plan: params.path, phase: params.phase },
+				{ op: "phase", cwd, plan: params.path, phase: params.phase, ...(params.rebind ? { rebind: true } : {}) },
 				signal,
 			);
 			const binding = phaseBindingFromAnswer(answer, cwd);
-			root.bindings.set(cwd, binding);
+			const held = heldRowsFromAnswer(answer);
+			if (params.rebind) {
+				// The policy abandoned the live holds of the old worker: end its attempts here too, so a
+				// child still running for it sends nothing more, and the journal frees the rows with it.
+				root.revoke(root.journal.endPhase(binding).map(attempt => attempt.id));
+			}
+			root.bindPhase(binding, held);
 			// Reopening a phase restores what the journal recorded for it: covered rows stay covered and
 			// claimed, never fresh spendable rows; an attempt of a dead process pauses the phase.
-			const restored = root.journal.restore(binding);
-			restoreClaimedRows(binding, restored.claimed);
-			const outstanding = unclaimedRows(binding);
+			const outstanding = root.unclaimedRows(binding);
+			const pause = root.pauseReason(binding, binding.ordinals);
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Bound phase ${binding.phase} of ${binding.path} (${binding.ordinals.length} rows${binding.difficulty ? `, ${binding.difficulty}` : ""}). Outstanding rows: ${outstanding.length > 0 ? outstanding.join(", ") : "none"}.${restored.pause ? ` Paused: ${restored.pause}.` : ""}`,
+						text: `Bound phase ${binding.phase} of ${binding.path} (${binding.ordinals.length} rows${binding.difficulty ? `, ${binding.difficulty}` : ""}, generation ${binding.generation}). Outstanding rows: ${outstanding.length > 0 ? outstanding.join(", ") : "none"}.${pause ? ` Paused: ${pause}.` : ""}`,
 					},
 				],
-				details: { path: binding.path, phase: binding.phase, digest: binding.digest, outstanding },
+				details: {
+					path: binding.path,
+					phase: binding.phase,
+					digest: binding.digest,
+					generation: binding.generation,
+					outstanding,
+				},
 			};
 		},
 	};

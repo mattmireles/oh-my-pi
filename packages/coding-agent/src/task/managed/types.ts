@@ -65,6 +65,11 @@ export interface ManagedRouteAuthorization {
 	holds: string[];
 	/** Strict credential binding; absent for a key-only provider. */
 	credentials?: ManagedCredentials;
+	/**
+	 * Journal attempt of an item that claims plan rows. The send gate asks the journal whether that
+	 * attempt is still live, so a phase that ended (or replaced it) stops the child before a byte is sent.
+	 */
+	journalAttempt?: string;
 	/** One-based plan rows this item claimed. */
 	rows?: number[];
 	/** What the policy said about its choice (class, tier, reason); informational, never authority. */
@@ -123,6 +128,22 @@ export interface ServedRoute {
 	/** Effective thinking level; absent for a model without an effort surface. */
 	level?: string;
 	isFallback: boolean;
+	/**
+	 * Opaque subscription pool of the credential the auth layer resolved for the request: a pool key,
+	 * `null` when that login's pool is unprovable, absent when no stored login served it (a key-only
+	 * provider). When requests used different pools, the first that differs from the authorized one.
+	 * Never shown to the coordinator.
+	 */
+	pool?: string | null;
+}
+
+/** One row of the phase Borg already holds (policy `phase` answer, amendment C2). */
+export interface HeldRow {
+	ordinal: number;
+	/** Attempt generation the claim was made at. */
+	generation: number;
+	hold: string;
+	state: "live" | "spent" | "released" | "abandoned";
 }
 
 /**

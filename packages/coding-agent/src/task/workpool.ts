@@ -16,7 +16,9 @@ import {
 	reserveStructuredSubagentId,
 	runStructuredSubagent,
 } from "./structured-subagent";
-import { managedExemption, runAuthorizedFollowUp } from "./managed/dispatch";
+import { attachManagedBlock, managedExemption, runAuthorizedFollowUp } from "./managed/dispatch";
+import { managedBlockView } from "./managed/evidence";
+import type { ManagedResultBlock } from "./managed/types";
 import { managedRootFor } from "./managed/roots";
 import { type AgentProgress, oneLineLabel, type SingleResult, type TaskToolDetails } from "./task-details";
 import { buildWorkPoolOutputSchema, type WorkPoolYieldItem } from "./workpool-yield";
@@ -108,6 +110,8 @@ interface TurnOutcome {
 	aborted?: boolean;
 	extractedToolData?: Record<string, unknown[]>;
 	abortReason?: string;
+	/** Managed routing: what chose, served and used this turn (`task/managed`). */
+	managed?: ManagedResultBlock;
 }
 
 const DELIVERY_OUTPUT_LIMIT = 6_000;
@@ -425,8 +429,8 @@ export class WorkPool {
 										}),
 									}
 								: undefined;
-						const followUp = () =>
-							runSubagentFollowUpTurn({
+						const followUp = async () => {
+							const turn = await runSubagentFollowUpTurn({
 								...(managed ? { managedAuthorization: managed.authorization } : {}),
 								id: agent.id,
 								agent: this.policy.agent,
@@ -444,6 +448,8 @@ export class WorkPool {
 								completionProbe: isCompletionProbeEnabled(this.session.settings, this.session.taskDepth ?? 0),
 								...softRequestBudgetFor(this.policy.agent.name, this.session.settings),
 							});
+							return managed ? attachManagedBlock(managed.authorization, turn) : turn;
+						};
 						result = managed
 							? await runAuthorizedFollowUp(managed.root, managed.authorization, followUp)
 							: await followUp();
@@ -576,6 +582,7 @@ export class WorkPool {
 			count: batch.items.length,
 			multiple: batch.items.length !== 1,
 			items: batch.items.map(item => ({ id: item.id, status: item.status, text: oneLineLabel(item.text) })),
+			managed: result.managed ? managedBlockView(result.managed) : undefined,
 			output: renderedOutput,
 			remaining,
 		});

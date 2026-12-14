@@ -713,14 +713,18 @@ export class UsageService implements UsageApi {
 		// Indexes into the provider's stored rows, as credential blocks are keyed.
 		const logins = this.#deps.pool
 			.entries(provider)
-			.map((entry, index) => ({ credential: entry.credential, index }))
-			.filter((login): login is { credential: OAuthCredential; index: number } => login.credential.type === "oauth");
+			.map((entry, index) => ({ credential: entry.credential, index, id: entry.id }))
+			.filter(
+				(login): login is { credential: OAuthCredential; index: number; id: number } =>
+					login.credential.type === "oauth",
+			);
 		if (logins.length === 0) return [];
 		const secret = usagePoolSecret(this.#deps.poolKeyPath);
 		const blockKey = providerTypeKey(provider, "oauth");
-		return logins.map(({ credential, index }) => {
+		return logins.map(({ credential, index, id }) => {
 			const identity = secret ? usageStableIdentity(buildUsageCredential(credential)) : undefined;
 			return {
+				credentialId: id,
 				identityKey: resolveCredentialIdentityKey(provider, credential),
 				...(secret && identity !== undefined ? { pool: usagePoolKey(secret, provider, identity) } : {}),
 				...(this.#deps.blocks.isBlocked(provider, blockKey, index) ? { blocked: true as const } : {}),

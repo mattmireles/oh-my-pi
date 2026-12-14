@@ -30,7 +30,7 @@ import {
 	PolicyProtocolError,
 	runReconciledPolicyOperation,
 } from "./policy";
-import { claimRows, type ManagedRoot, releaseRows, unclaimedRows } from "./roots";
+import type { ManagedRoot } from "./roots";
 import {
 	type HoldOutcome,
 	type ManagedAuthorization,
@@ -149,11 +149,9 @@ export async function settleHolds(
 export async function discardPreparedSpawn(prepared: PreparedManagedSpawn): Promise<void> {
 	// The journal decides whether this attempt is still the live one: a phase that already ended it owns its holds.
 	const attempt = prepared.attempt;
-	if (
-		attempt &&
-		!prepared.root.journal.settle(attempt.id, { state: "failed", reason: "refused before it ran" }).applied
-	) {
-		return;
+	if (attempt) {
+		const settled = prepared.root.journal.settle(attempt.id, { state: "failed", reason: "refused before it ran" });
+		if (!settled.applied && settled.known) return;
 	}
 	prepared.releaseRows();
 	await settleHolds(prepared.root, prepared.authorization, "refused-pre-spend");
@@ -187,7 +185,8 @@ export function finishManagedSpawn(
 			...(result?.managedEvidence ? { child: result.managedEvidence.sessionId } : {}),
 			...(verdict.reason ? { reason: verdict.reason } : {}),
 		});
-		if (!settled.applied) {
+		// An attempt this journal never recorded belongs to another session transcript: its holds still settle below.
+		if (!settled.applied && settled.known) {
 			return managedResultBlock(
 				authorization,
 				settled.state === "active" || settled.state === "unknown" ? "abandoned" : settled.state,
@@ -233,6 +232,18 @@ export async function runAuthorizedFollowUp<T>(
 }
 
 /**
+ * Judge a settled follow-up turn against its serving evidence like any item and attach the `managed`
+ * block to its result. A follow-up is no journaled attempt, so it never covers a plan row.
+ */
+export function attachManagedBlock<T extends SettledResult & Pick<SingleResult, "requests" | "usage" | "managed">>(
+	authorization: ManagedRouteAuthorization,
+	result: T,
+): T {
+	result.managed = managedResultBlock(authorization, judgeServing(authorization, result).state, result);
+	return result;
+}
+
+/**
  * The binding of `cwd` and its wire form. `rows` are the rows the dispatch claims: replacing an ended
  * attempt of one of them raises the generation the policy sees, so it can reclaim a row whose old
  * attempt already settled (B3).
@@ -248,7 +259,7 @@ function dispatchBinding(root: ManagedRoot, cwd: string, rows: readonly number[]
 			phase: binding.phase,
 			digest: binding.digest,
 			generation: binding.generation + root.journal.generationFor(binding, rows) - 1,
-			unclaimedRows: unclaimedRows(binding),
+			unclaimedRows: root.unclaimedRows(binding),
 		},
 	};
 }
@@ -315,7 +326,8 @@ function rowProblem(
 			: "No plan phase is bound. Call begin_plan_phase(path, phase) before claiming rows.";
 	}
 	const binding = root.bindings.get(session.cwd);
-	return binding ? root.journal.pauseReason(binding, spec.rows) : undefined;
+	if (!binding) return undefined;
+	return root.restoreProblem(session.cwd) ?? root.pauseReason(binding, spec.rows);
 }
 
 /** The wire form of one dispatch item: row work carries only its rows; the bound rows decide the rest (B4). */
@@ -394,13 +406,13 @@ export async function prepareManagedSpawns(args: {
 	const releaseAllRows =
 		binding === undefined
 			? () => {}
-			: claimRows(
+			: root.claimRows(
 					binding,
 					routeIndexes.map(index => itemRows[index]!),
 				);
 	if (typeof releaseAllRows === "string") throw new ManagedRoutingError(`Row claim refused: ${releaseAllRows}.`);
 	const rowRelease = (index: number) => () => {
-		if (binding && itemRows[index]!.length > 0) releaseRows(binding, itemRows[index]!);
+		if (binding && itemRows[index]!.length > 0) root.releaseRows(binding, itemRows[index]!);
 	};
 
 	const attempts: Array<ManagedAttempt | undefined> = [];
@@ -471,17 +483,27 @@ export async function prepareManagedSpawns(args: {
 			for (const [position, index] of routeIndexes.entries()) authorizations[index] = decided[position];
 			// Every item that claims rows is a journaled attempt from here on.
 			if (binding) {
+				// end_plan_phase (or a rebind to another phase) may have run while the policy decided: that
+				// batch belongs to no live phase and must not start; its holds settle below.
+				if (root.bindings.get(cwd)?.digest !== binding.digest || root.bindings.get(cwd)?.phase !== binding.phase) {
+					throw new ManagedRoutingError(
+						"The plan phase was ended or changed while this batch was being authorized; nothing was started. Call begin_plan_phase again.",
+					);
+				}
 				for (const index of routeIndexes) {
 					const authorization = authorizations[index];
 					const rows = specs[index]!.rows;
 					if (authorization?.kind !== "route" || !rows?.length) continue;
-					attempts[index] = root.journal.beginAttempt({
+					const attempt = root.journal.beginAttempt({
 						binding,
 						rows,
 						call,
 						item: specs[index]!.item,
 						authorization,
 					});
+					attempts[index] = attempt;
+					// The send gate reads the attempt's journal state through this id.
+					authorizations[index] = { ...authorization, journalAttempt: attempt.id };
 				}
 			}
 		}

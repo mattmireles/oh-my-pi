@@ -5,16 +5,18 @@
  * built by any entry (task, eval, workpool, Vibe, restore, revival) is found
  * managed even when that entry forgot to carry an authorization.
  *
- * Phase row claims are process-wide, keyed by worktree, plan path, phase and
- * digest, so two worktrees on the same plan revision claim independently and
- * two calls in one worktree serialize on the same set.
+ * The phase state of a root (armed flag, bound phases, attempts, commit intents) lives in its journal,
+ * which persists in the root session's transcript. A row is claimed when the journal holds a
+ * non-replaceable attempt for it or Borg reports it held (`begin_plan_phase`); between the claim of a
+ * batch and its journaled attempts the batch's rows sit in an in-memory in-flight set.
  */
+import type { FileLockHandle } from "@oh-my-pi/pi-utils/file-lock";
 import type { ToolSession } from "../../tools";
 import { spawnRootSessionId } from "../root-session";
-import { ManagedJournal } from "./journal";
+import { type JournalStore, ManagedJournal, phaseKey, REBIND_REMEDY } from "./journal";
 import { type SubagentPolicy, subagentPolicyBlocked } from "./policy-argv";
 import { ManagedRoutingError } from "./policy";
-import type { ManagedPhaseBinding, ManagedRouteAuthorization } from "./types";
+import type { HeldRow, ManagedPhaseBinding, ManagedRouteAuthorization } from "./types";
 
 /** Live state of one managed root. */
 export class ManagedRoot {
@@ -23,12 +25,18 @@ export class ManagedRoot {
 	/** Every session id this root has held; a child spawned before `/new` still names the old one. */
 	readonly #ids = new Set<string>();
 	#currentId: (() => string | undefined) | undefined;
-	/** An admitted user invocation of a plan-executing skill armed this root. */
-	armed = false;
-	/** The bound phase per worktree. */
-	readonly bindings = new Map<string, ManagedPhaseBinding>();
-	/** Durable record of this root's phase attempts and commit consumption (persisted once a session store attaches). */
+	/** Durable record of this root's armed state, bound phases, attempts and commit consumption (persisted once a session store attaches). */
 	readonly journal = new ManagedJournal();
+	/** Worktrees whose bound phase this root has confirmed with the policy since its session was attached. */
+	readonly #confirmed = new Set<string>();
+	/** Rows of each phase in flight: claimed by a batch whose attempts are not journaled yet. */
+	readonly #inflight = new Map<string, Set<number>>();
+	/** What Borg reported holding for each bound phase at its last `begin_plan_phase`. */
+	readonly #held = new Map<string, readonly HeldRow[]>();
+	/** Commit locks held by commits in flight; released with the root. */
+	readonly #leases = new Set<FileLockHandle>();
+	/** Aborts of the running children of journaled attempts: a child on another thread cannot read the journal. */
+	readonly #revocations = new Map<string, AbortController>();
 	/** Latest authorization of each child agent, for reauthorizing its follow-up work. */
 	readonly children = new Map<string, ManagedRouteAuthorization>();
 
@@ -54,9 +62,179 @@ export class ManagedRoot {
 		roots.add(this);
 	}
 
-	/** Stop answering for any session (the root session ended). */
+	/** Stop answering for any session (the root session ended); a commit lock its in-flight commits hold is released. */
 	detach(): void {
 		roots.delete(this);
+		for (const lease of this.#leases) lease.release();
+		this.#leases.clear();
+	}
+
+	/**
+	 * Signal that aborts the child of journal attempt `id` once the phase ends (`end_plan_phase`) or a
+	 * rebind replaces it. The send gate reads the journal on this thread; a child placed on a worker
+	 * thread has no view of it, so it is stopped through this signal instead.
+	 */
+	revocation(id: string): AbortSignal {
+		if (this.journal.attemptRevoked(id)) return AbortSignal.abort(new ManagedRoutingError("The plan phase ended."));
+		let controller = this.#revocations.get(id);
+		if (!controller) {
+			controller = new AbortController();
+			this.#revocations.set(id, controller);
+		}
+		return controller.signal;
+	}
+
+	/** The child of attempt `id` finished: its revocation signal is no longer needed. */
+	forgetRevocation(id: string): void {
+		this.#revocations.delete(id);
+	}
+
+	/** Abort the children of the journal attempts `ids` (their phase ended). */
+	revoke(ids: readonly string[]): void {
+		for (const id of ids) {
+			this.#revocations.get(id)?.abort(new ManagedRoutingError("The plan phase ended."));
+			this.#revocations.delete(id);
+		}
+	}
+
+	/** The bound phase per worktree. */
+	get bindings(): ReadonlyMap<string, ManagedPhaseBinding> {
+		return this.journal.bindings;
+	}
+
+	/** An admitted user invocation of a plan-executing skill armed this root, and nothing has disarmed it. */
+	get armed(): boolean {
+		return this.journal.armed;
+	}
+
+	arm(): void {
+		this.journal.setArmed(true);
+	}
+
+	disarm(): void {
+		this.journal.setArmed(false);
+	}
+
+	/**
+	 * Move this root onto another session transcript (`/new`, switching sessions): the journal folds
+	 * that transcript's entries, so session A's armed state, phases, attempts and intents never reach
+	 * B's file, and every phase B's journal records must be confirmed with the policy again.
+	 */
+	attachSession(store: JournalStore): void {
+		this.#confirmed.clear();
+		this.#inflight.clear();
+		this.#held.clear();
+		this.journal.attach(store);
+	}
+
+	/** Record `binding` as bound and confirmed with the policy, with the rows the policy reported held. */
+	bindPhase(binding: ManagedPhaseBinding, held: readonly HeldRow[]): void {
+		this.journal.bind(binding);
+		this.#confirmed.add(binding.cwd);
+		this.#held.set(phaseKey(binding), held);
+	}
+
+	/** Forget the phase bound in `cwd` (consumed or ended), with its in-memory claims. */
+	unbindPhase(cwd: string): void {
+		const binding = this.journal.bindings.get(cwd);
+		if (binding) {
+			this.#inflight.delete(phaseKey(binding));
+			this.#held.delete(phaseKey(binding));
+		}
+		this.#confirmed.delete(cwd);
+		this.journal.unbind(cwd);
+	}
+
+	/**
+	 * Why the phase bound in `cwd` cannot be used yet: it was restored from the session journal and the
+	 * policy has not confirmed it (its held rows and generation are unknown), so row work and phase
+	 * commits are refused until `begin_plan_phase` binds it again.
+	 */
+	restoreProblem(cwd: string): string | undefined {
+		const binding = this.journal.bindings.get(cwd);
+		if (!binding || this.#confirmed.has(cwd)) return undefined;
+		return `Phase ${binding.phase} of ${binding.path} was restored from the session journal and is not confirmed with the routing policy yet. Call begin_plan_phase(path, phase) to resume it before row work or a phase commit.`;
+	}
+
+	/** Hold a commit lock until it is released or the root detaches. */
+	holdLease(lease: FileLockHandle): () => void {
+		this.#leases.add(lease);
+		return () => {
+			this.#leases.delete(lease);
+			lease.release();
+		};
+	}
+
+	/**
+	 * Rows of `binding` the policy holds live that no attempt in this journal owns (a dead worker's, or
+	 * another session's), as the last `begin_plan_phase` learned them.
+	 */
+	rowsHeldElsewhere(binding: ManagedPhaseBinding): number[] {
+		return (this.#held.get(phaseKey(binding)) ?? [])
+			.filter(row => row.state === "live" && !this.journal.hasAttempt(binding, row.ordinal))
+			.map(row => row.ordinal);
+	}
+
+	/** Why new work on `rows` must wait (an unknown attempt, or a live hold nothing here owns), or undefined. */
+	pauseReason(binding: ManagedPhaseBinding, rows: readonly number[]): string | undefined {
+		const journaled = this.journal.pauseReason(binding, rows);
+		if (journaled) return journaled;
+		const elsewhere = this.rowsHeldElsewhere(binding).filter(ordinal => rows.includes(ordinal));
+		return elsewhere.length > 0
+			? `row${elsewhere.length === 1 ? "" : "s"} ${elsewhere.join(", ")} of this phase ${elsewhere.length === 1 ? "is" : "are"} held live by the routing policy for a worker that is not running here; ${REBIND_REMEDY}`
+			: undefined;
+	}
+
+	/** Ordinals of `binding` not yet claimed, in plan order. */
+	unclaimedRows(binding: ManagedPhaseBinding): number[] {
+		const key = phaseKey(binding);
+		const inflight = this.#inflight.get(key);
+		const claimed = new Set(this.journal.restore(binding).claimed);
+		// The journal decides every row it has an attempt for; the policy's hold decides the rest.
+		for (const row of this.#held.get(key) ?? []) {
+			if ((row.state === "live" || row.state === "spent") && !this.journal.hasAttempt(binding, row.ordinal)) {
+				claimed.add(row.ordinal);
+			}
+		}
+		return binding.ordinals.filter(ordinal => !claimed.has(ordinal) && !inflight?.has(ordinal));
+	}
+
+	/** Give back `rows` of `binding` claimed by an item that never spent (refused, discarded or aborted before it ran). */
+	releaseRows(binding: ManagedPhaseBinding, rows: readonly number[]): void {
+		const inflight = this.#inflight.get(phaseKey(binding));
+		if (inflight) for (const ordinal of rows) inflight.delete(ordinal);
+	}
+
+	/**
+	 * Claim the rows of one batch: each item's rows ascending and adjacent, and all of them together
+	 * the next outstanding rows in plan order. Returns the release for a batch refused before spend,
+	 * or a reason the claim is invalid.
+	 */
+	claimRows(binding: ManagedPhaseBinding, itemRows: readonly (readonly number[])[]): (() => void) | string {
+		const requested = itemRows.flat();
+		if (requested.length === 0) return () => {};
+		for (const rows of itemRows) {
+			for (let index = 1; index < rows.length; index++) {
+				if (rows[index] !== rows[index - 1]! + 1) {
+					return `rows ${JSON.stringify(rows)} are not adjacent; one item may only take consecutive rows`;
+				}
+			}
+		}
+		const outstanding = this.unclaimedRows(binding);
+		const expected = outstanding.slice(0, requested.length);
+		if (requested.length > outstanding.length || requested.some((ordinal, index) => ordinal !== expected[index])) {
+			return outstanding.length === 0
+				? `every row of ${binding.path} phase ${binding.phase} is already claimed`
+				: `rows must be claimed in order; the next outstanding rows are ${JSON.stringify(expected.length > 0 ? expected : outstanding.slice(0, 1))}`;
+		}
+		const key = phaseKey(binding);
+		let inflight = this.#inflight.get(key);
+		if (!inflight) {
+			inflight = new Set();
+			this.#inflight.set(key, inflight);
+		}
+		for (const ordinal of requested) inflight.add(ordinal);
+		return () => this.releaseRows(binding, requested);
 	}
 
 	/** Remember a root id seen from another thread (worker adoption). */
@@ -113,7 +291,7 @@ const PLAN_EXECUTION_SKILLS: Readonly<Record<string, true>> = { "execute-plan": 
  * text): until `begin_plan_phase` binds a phase, its row work and phase commits are refused.
  */
 export function armManagedRootForSkill(root: ManagedRoot | undefined, skillName: string): void {
-	if (root && Object.hasOwn(PLAN_EXECUTION_SKILLS, skillName)) root.armed = true;
+	if (root && Object.hasOwn(PLAN_EXECUTION_SKILLS, skillName)) root.arm();
 }
 
 /**
@@ -156,76 +334,4 @@ export class ManagedSkillArming<M extends object> {
 		// A run ended: whatever it delivered was recorded; a pending message no longer queued was removed.
 		for (const message of this.#pending.keys()) if (!this.#isQueued(message)) this.#pending.delete(message);
 	}
-}
-
-const claims = new Map<string, Set<number>>();
-
-function claimKey(binding: ManagedPhaseBinding): string {
-	return [binding.cwd, binding.path, String(binding.phase), binding.digest].join("\0");
-}
-
-/** Ordinals of `binding` not yet claimed, in plan order. */
-export function unclaimedRows(binding: ManagedPhaseBinding): number[] {
-	const claimed = claims.get(claimKey(binding));
-	return claimed ? binding.ordinals.filter(ordinal => !claimed.has(ordinal)) : [...binding.ordinals];
-}
-
-/** Mark `rows` of `binding` claimed, as the journal restored them after a restart or reopening. */
-export function restoreClaimedRows(binding: ManagedPhaseBinding, rows: readonly number[]): void {
-	if (rows.length === 0) return;
-	const key = claimKey(binding);
-	let claimed = claims.get(key);
-	if (!claimed) {
-		claimed = new Set();
-		claims.set(key, claimed);
-	}
-	for (const ordinal of rows) claimed.add(ordinal);
-}
-
-/** Forget every claim of `binding`'s phase (it ended). */
-export function clearClaimedRows(binding: ManagedPhaseBinding): void {
-	claims.delete(claimKey(binding));
-}
-
-/** Release `rows` of `binding` claimed by an item that never spent (refused, discarded or aborted before it ran). */
-export function releaseRows(binding: ManagedPhaseBinding, rows: readonly number[]): void {
-	const claimed = claims.get(claimKey(binding));
-	if (claimed) for (const ordinal of rows) claimed.delete(ordinal);
-}
-
-/**
- * Claim the rows of one batch: each item's rows ascending and adjacent, and all of them together
- * the next outstanding rows in plan order. Returns the release for a batch refused before spend,
- * or a reason the claim is invalid.
- */
-export function claimRows(
-	binding: ManagedPhaseBinding,
-	itemRows: readonly (readonly number[])[],
-): (() => void) | string {
-	const requested = itemRows.flat();
-	if (requested.length === 0) return () => {};
-	for (const rows of itemRows) {
-		for (let index = 1; index < rows.length; index++) {
-			if (rows[index] !== rows[index - 1]! + 1) {
-				return `rows ${JSON.stringify(rows)} are not adjacent; one item may only take consecutive rows`;
-			}
-		}
-	}
-	const outstanding = unclaimedRows(binding);
-	const expected = outstanding.slice(0, requested.length);
-	if (requested.length > outstanding.length || requested.some((ordinal, index) => ordinal !== expected[index])) {
-		return outstanding.length === 0
-			? `every row of ${binding.path} phase ${binding.phase} is already claimed`
-			: `rows must be claimed in order; the next outstanding rows are ${JSON.stringify(expected.length > 0 ? expected : outstanding.slice(0, 1))}`;
-	}
-	const key = claimKey(binding);
-	let claimed = claims.get(key);
-	if (!claimed) {
-		claimed = new Set();
-		claims.set(key, claimed);
-	}
-	for (const ordinal of requested) claimed.add(ordinal);
-	return () => {
-		for (const ordinal of requested) claimed.delete(ordinal);
-	};
 }

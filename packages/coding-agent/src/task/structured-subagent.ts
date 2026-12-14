@@ -1094,9 +1094,14 @@ export async function runStructuredSubagent(
 			signal: spawnRequest.signal,
 		});
 	}
+	// A journaled attempt's child also stops when its phase ends (`end_plan_phase`), whichever thread runs it.
+	const revocation = managed?.attempt ? managed.root.revocation(managed.attempt.id) : undefined;
+	const revocable: Partial<StructuredSubagentRequest> = revocation
+		? { signal: spawnRequest.signal ? AbortSignal.any([spawnRequest.signal, revocation]) : revocation }
+		: {};
 	const request: StructuredSubagentRequest = managed?.selector
-		? { ...spawnRequest, perCallModel: managed.selector, effort: undefined, managedSelector: true }
-		: spawnRequest;
+		? { ...spawnRequest, ...revocable, perCallModel: managed.selector, effort: undefined, managedSelector: true }
+		: { ...spawnRequest, ...revocable };
 	// Spend is possible from the child's first provider dispatch on; a refusal before it (an executor
 	// route check, a missing authorization, a failed setup) gives the holds and row claims back.
 	let spendPossible = false;
@@ -1107,6 +1112,7 @@ export async function runStructuredSubagent(
 		if (!managed || finished) return undefined;
 		finished = true;
 		stopRenewal?.();
+		if (managed?.attempt) managed.root.forgetRevocation(managed.attempt.id);
 		return finishManagedSpawn(managed, { spendPossible, result, failure });
 	};
 	try {

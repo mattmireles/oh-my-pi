@@ -6,10 +6,12 @@
  * account never sends a byte.
  */
 import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { type ApiKey, isApiKeyResolver } from "@oh-my-pi/pi-ai/auth-retry";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { formatModelStringWithRouting } from "../../config/model-resolver";
 import type { Settings } from "../../config/settings";
 import type { AgentSession } from "../../session/agent-session";
+import type { ManagedJournal } from "./journal";
 import { offeredLevels } from "./offers";
 import { ManagedRoutingError } from "./policy";
 import type { ManagedAuthorization, ManagedDecisionFacts, ManagedOffer, ManagedRouteAuthorization } from "./types";
@@ -240,10 +242,53 @@ function routingSnapshot(payload: unknown, api: string | undefined): string {
 export class ManagedSessionGate {
 	#grant: ManagedAuthorization | undefined;
 	readonly #settings: Settings;
+	/** The root's journal, which says whether this child's attempt was revoked; absent on a thread without the root. */
+	readonly #journal: Pick<ManagedJournal, "attemptRevoked"> | undefined;
+	/** Pools of the credentials this child's requests resolved (`null`: a login whose pool is unprovable). */
+	readonly #pools = new Set<string | null>();
 
-	constructor(grant: ManagedAuthorization | undefined, settings: Settings) {
+	constructor(
+		grant: ManagedAuthorization | undefined,
+		settings: Settings,
+		journal?: Pick<ManagedJournal, "attemptRevoked">,
+	) {
 		this.#grant = grant;
 		this.#settings = settings;
+		this.#journal = journal;
+	}
+
+	/**
+	 * Wrap the session's key source so the credential each request resolves is recorded with its pool,
+	 * read from the auth layer (`poolOf`) at the moment the key is chosen: the serving evidence of the
+	 * subscription, never inferred from the schedule. A static or runtime key names no stored login and
+	 * records nothing.
+	 */
+	trackCredentials(
+		getApiKey: (model: Model<Api>) => ApiKey | undefined | Promise<ApiKey | undefined>,
+		poolOf: (provider: string, credentialId: number) => string | null,
+	): (model: Model<Api>) => Promise<ApiKey | undefined> {
+		return async model => {
+			const key = await getApiKey(model);
+			if (!isApiKeyResolver(key)) return key;
+			return async context => {
+				const resolved = await key(context);
+				const credentialId = typeof resolved === "object" ? resolved.credentialId : undefined;
+				if (credentialId !== undefined) this.#pools.add(poolOf(model.provider, credentialId));
+				return resolved;
+			};
+		};
+	}
+
+	/**
+	 * The pool this child was served from: absent while no request resolved a stored login; otherwise the
+	 * first pool that is not the authorized one when requests used several, else the one pool used.
+	 */
+	servedPool(): string | null | undefined {
+		if (this.#pools.size === 0) return undefined;
+		const authorized = this.#grant?.kind === "route" ? this.#grant.pool : undefined;
+		const pools = [...this.#pools];
+		const unexpected = pools.findIndex(pool => pool !== authorized);
+		return pools[unexpected === -1 ? 0 : unexpected];
 	}
 
 	get grant(): ManagedAuthorization | undefined {
@@ -278,6 +323,12 @@ export class ManagedSessionGate {
 			);
 		}
 		if (grant.kind === "exempt") return;
+		// The phase that authorized this child ended (or replaced its attempt): nothing more is sent.
+		if (grant.journalAttempt !== undefined && this.#journal?.attemptRevoked(grant.journalAttempt)) {
+			throw new ManagedRoutingError(
+				"Managed routing refused this request: the plan phase that authorized this subagent ended, so it sends nothing more.",
+			);
+		}
 		const route = formatModelStringWithRouting(model);
 		if (route !== grant.route) {
 			throw new ManagedRoutingError(

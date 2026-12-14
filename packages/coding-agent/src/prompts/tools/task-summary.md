@@ -6,6 +6,9 @@
 {% if error %}
 <error>{{error}}</error>
 {% endif %}
+{% if managed %}
+<managed state="{{managed.state}}"{% if managed.class %} class="{{managed.class}}"{% endif %}{% if managed.tier %} tier="{{managed.tier}}"{% endif %}{% if managed.reason %} reason="{{managed.reason}}"{% endif %} chosen="{{managed.chosen}}" served="{{managed.served}}" usage="{{managed.usage}}" />
+{% endif %}
 {% if truncated %}
 <preview full-output="agent://{{id}}">
 {{preview}}

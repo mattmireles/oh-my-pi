@@ -6,6 +6,7 @@
  * advisor or a model's own claim is never evidence. Anything else that succeeded is `unverified`
  * and covers no row.
  */
+import { escapeHarnessTags } from "../../session/harness-tags";
 import type { SingleResult } from "../task-details";
 import type {
 	ManagedResultBlock,
@@ -33,6 +34,12 @@ function servedAsAuthorized(authorization: ManagedRouteAuthorization, served: Se
 	}
 	if (served.level !== authorization.level) {
 		return `it was served at level ${served.level ?? "none"}, not the authorized ${authorization.level ?? "none"}`;
+	}
+	// A scheduled subscription must be the one that served it; the reason never names a pool key.
+	if (authorization.pool !== null && served.pool !== authorization.pool) {
+		return served.pool === undefined
+			? "nothing proves which subscription served it"
+			: "it was served from a different subscription than the one scheduled";
 	}
 	return undefined;
 }
@@ -77,6 +84,37 @@ export function managedResultBlock(
 					}
 				: "unknown",
 		state,
+	};
+}
+
+/** The `managed` block as a coordinator reads it in a task result: plain strings, nothing the policy supplied unescaped. */
+export interface ManagedBlockView {
+	state: string;
+	class?: string;
+	tier?: string;
+	reason?: string;
+	chosen: string;
+	served: string;
+	usage: string;
+}
+
+const routeAndLevel = (route: { route: string; level?: string }): string =>
+	route.level ? `${route.route}:${route.level}` : route.route;
+
+/** Render `block` for the coordinator-visible task result text. */
+export function managedBlockView(block: ManagedResultBlock): ManagedBlockView {
+	const { usage } = block;
+	return {
+		state: block.state,
+		...(block.class ? { class: escapeHarnessTags(block.class) } : {}),
+		...(block.tier ? { tier: escapeHarnessTags(block.tier) } : {}),
+		...(block.reason ? { reason: escapeHarnessTags(block.reason) } : {}),
+		chosen: routeAndLevel(block.chosen),
+		served: block.served ? routeAndLevel(block.served) : "none",
+		usage:
+			usage === "unknown"
+				? "unknown"
+				: `${usage.requests} request${usage.requests === 1 ? "" : "s"}, ${usage.input} in, ${usage.output} out, ${usage.cacheRead} cache read, ${usage.cacheWrite} cache write`,
 	};
 }
 

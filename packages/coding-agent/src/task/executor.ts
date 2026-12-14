@@ -2853,12 +2853,15 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 				evidence.last = { sessionId, served: null };
 			} else {
 				const { serving } = primary;
+				// The pool comes from the auth layer's own record of the credentials this session's requests resolved.
+				const pool = managedGateOf(session)?.servedPool();
 				evidence.last = {
 					sessionId,
 					served: {
 						route: serving.modelIdentity ?? serving.selector,
 						...(serving.thinkingLevel && serving.thinkingLevel !== "off" ? { level: serving.thinkingLevel } : {}),
 						isFallback: serving.isFallback,
+						...(pool === undefined ? {} : { pool }),
 					},
 				};
 			}

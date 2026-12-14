@@ -20,9 +20,20 @@ export const MANAGED_JOURNAL_TYPE = "managed-routing";
 export interface JournalStore {
 	appendCustomEntry(customType: string, data?: unknown): string;
 	getEntries(): readonly unknown[];
+	/** Id of the transcript appends land in; a store that omits it never moves between transcripts. */
+	getSessionId?(): string;
+	/**
+	 * Resolves once every appended entry is on disk and rejects when a write failed (a session manager
+	 * latches its first write error and rethrows it here). A store that keeps nothing on disk omits it.
+	 */
+	flush?(): Promise<void>;
 }
 
 export type AttemptState = "active" | "unknown" | SettlementState;
+
+/** What the owner does when attempts or holds of a worker that is not running here keep rows from being reused. */
+export const REBIND_REMEDY =
+	"call begin_plan_phase with rebind after confirming the old worker is gone, which abandons those holds and starts the next generation";
 
 /** A settled attempt may be replaced only in these states. */
 const REPLACEABLE: Readonly<Record<string, true>> = { failed: true, cancelled: true, abandoned: true };
@@ -102,6 +113,12 @@ export function phaseKey(binding: Pick<ManagedPhaseBinding, "cwd" | "path" | "ph
 
 export class ManagedJournal {
 	#store: JournalStore | undefined;
+	/** Transcript the store was attached to: appends stop once the store moved to another one. */
+	#sessionId: string | undefined;
+	/** The bound phase per worktree, as the session last recorded it. */
+	readonly #bindings = new Map<string, ManagedPhaseBinding>();
+	/** An admitted plan-executing skill armed the root and nothing has disarmed it. */
+	#armed = false;
 	readonly #attempts = new Map<string, ManagedAttempt>();
 	/** Attempts of rows, oldest generation first, keyed `<phase>\0<ordinal>`. */
 	readonly #rows = new Map<string, ManagedAttempt[]>();
@@ -118,6 +135,9 @@ export class ManagedJournal {
 	/** Persist through `store` from now on, first folding in the entries it already holds. */
 	attach(store: JournalStore): void {
 		this.#store = store;
+		this.#sessionId = store.getSessionId?.();
+		this.#bindings.clear();
+		this.#armed = false;
 		this.#attempts.clear();
 		this.#rows.clear();
 		this.#intents.clear();
@@ -131,11 +151,25 @@ export class ManagedJournal {
 
 	#record(data: Record<string, unknown>): void {
 		this.#apply(data);
+		// A store that moved to another transcript (`/new`, a session switch) before the root re-attached to
+		// it must not receive this session's attempts and intents.
+		if (this.#store?.getSessionId?.() !== this.#sessionId) return;
 		this.#store?.appendCustomEntry(MANAGED_JOURNAL_TYPE, data);
 	}
 
 	#apply(data: Record<string, unknown>): void {
 		switch (data.k) {
+			case "bind": {
+				const binding = structuredClone(data.binding as ManagedPhaseBinding);
+				this.#bindings.set(binding.cwd, binding);
+				return;
+			}
+			case "unbind":
+				this.#bindings.delete(String(data.cwd));
+				return;
+			case "armed":
+				this.#armed = data.value === true;
+				return;
 			case "attempt": {
 				// Folded state is detached from the stored entry, which must stay as it was written.
 				const attempt = structuredClone(data.attempt as ManagedAttempt);
@@ -180,6 +214,34 @@ export class ManagedJournal {
 		}
 	}
 
+	/** The bound phase per worktree. */
+	get bindings(): ReadonlyMap<string, ManagedPhaseBinding> {
+		return this.#bindings;
+	}
+
+	get armed(): boolean {
+		return this.#armed;
+	}
+
+	/** Record `binding` as its worktree's bound phase. */
+	bind(binding: ManagedPhaseBinding): void {
+		this.#record({ k: "bind", binding });
+	}
+
+	/** Record that `cwd` has no bound phase any more (consumed or ended). */
+	unbind(cwd: string): void {
+		if (this.#bindings.has(cwd)) this.#record({ k: "unbind", cwd });
+	}
+
+	setArmed(value: boolean): void {
+		if (this.#armed !== value) this.#record({ k: "armed", value });
+	}
+
+	/** Resolve once everything recorded so far is on disk; reject when the store latched a write failure. */
+	async #durable(): Promise<void> {
+		await this.#store?.flush?.();
+	}
+
 	#stateOf(attempt: ManagedAttempt): AttemptState {
 		return attempt.state === "active" && !this.#live.has(attempt.id) ? "unknown" : attempt.state;
 	}
@@ -216,10 +278,24 @@ export class ManagedJournal {
 			if (Object.hasOwn(REPLACEABLE, state)) continue;
 			claimed.push(ordinal);
 			if (state === "unknown") {
-				pause ??= `row ${ordinal} has an attempt (call ${latest.call}, item ${latest.item}) whose outcome is unknown after a restart; end the phase with end_plan_phase and begin it again`;
+				pause ??= `row ${ordinal} has an attempt (call ${latest.call}, item ${latest.item}) whose outcome is unknown after a restart; ${REBIND_REMEDY}`;
 			}
 		}
 		return { claimed, pause };
+	}
+
+	/** Whether the journal knows any attempt for `ordinal` of `binding`. */
+	hasAttempt(binding: ManagedPhaseBinding, ordinal: number): boolean {
+		return this.#latest(phaseKey(binding), ordinal) !== undefined;
+	}
+
+	/**
+	 * Whether the phase ended attempt `id` (or it failed or was cancelled): a live child of it must send
+	 * nothing more. An attempt this journal never recorded (another session's) is not revoked.
+	 */
+	attemptRevoked(id: string): boolean {
+		const state = this.#attempts.get(id)?.state;
+		return state !== undefined && Object.hasOwn(REPLACEABLE, state);
 	}
 
 	/** Why new work on `rows` must wait, or undefined. */
@@ -228,7 +304,7 @@ export class ManagedJournal {
 		for (const ordinal of rows) {
 			const latest = this.#latest(phase, ordinal);
 			if (latest && this.#stateOf(latest) === "unknown") {
-				return `row ${ordinal} has an attempt whose outcome is unknown after a restart; end the phase with end_plan_phase and begin it again`;
+				return `row ${ordinal} has an attempt whose outcome is unknown after a restart; ${REBIND_REMEDY}`;
 			}
 		}
 		return undefined;
@@ -284,10 +360,11 @@ export class ManagedJournal {
 	}
 
 	/** Settle an attempt still active; a late settlement of an attempt that ended (or was replaced) changes nothing. */
-	settle(id: string, settlement: AttemptSettlement): { applied: boolean; state: AttemptState } {
+	settle(id: string, settlement: AttemptSettlement): { applied: boolean; state: AttemptState; known: boolean } {
 		const attempt = this.#attempts.get(id);
-		if (!attempt) return { applied: false, state: "unknown" };
-		if (attempt.state !== "active") return { applied: false, state: attempt.state };
+		// Unknown: another session's attempt (the root moved to a new transcript); nothing here records it.
+		if (!attempt) return { applied: false, state: "unknown", known: false };
+		if (attempt.state !== "active") return { applied: false, state: attempt.state, known: true };
 		this.#record({
 			k: "settle",
 			id,
@@ -297,7 +374,7 @@ export class ManagedJournal {
 			...(settlement.reason === undefined ? {} : { reason: settlement.reason }),
 		});
 		this.#live.delete(id);
-		return { applied: true, state: settlement.state };
+		return { applied: true, state: settlement.state, known: true };
 	}
 
 	/**
@@ -375,11 +452,13 @@ export class ManagedJournal {
 	}
 
 	/**
-	 * Record the single-use intent of a commit about to consume the phase. Refuses (returns the reason)
-	 * while another intent is pending or the phase was already consumed; the check and the write are
-	 * one synchronous step, so of two racing commits at most one opens.
+	 * Record the single-use intent of a commit about to consume the phase, and confirm it is on disk
+	 * before returning. Refuses (returns the reason) while another intent is pending or the phase was
+	 * already consumed; the check and the write are one synchronous step, so of two racing callers in
+	 * this process at most one opens. An intent the store could not persist is closed `no-write` (Git
+	 * was never touched) and refused: nothing may be written to Git on an unrecorded intent.
 	 */
-	openIntent(binding: ManagedPhaseBinding, request: IntentRequest): ConsumptionIntent | string {
+	async openIntent(binding: ManagedPhaseBinding, request: IntentRequest): Promise<ConsumptionIntent | string> {
 		const consumed = this.consumedBy(binding);
 		if (consumed) return `this phase was already consumed by commit ${consumed.slice(0, 10)}`;
 		if (this.pendingIntent(binding)) return "another commit is already consuming this phase";
@@ -394,16 +473,28 @@ export class ManagedJournal {
 			outcome: "pending",
 		};
 		this.#record({ k: "intent", intent });
+		try {
+			await this.#durable();
+		} catch (error) {
+			this.#apply({ k: "intent-closed", id: intent.id, outcome: "no-write" });
+			return `the commit intent could not be persisted (${error instanceof Error ? error.message : String(error)}); nothing was written to Git`;
+		}
 		return { ...intent };
 	}
 
-	/** Record how an intent ended: `no-write` frees the phase for a retry, `committed` consumes it for good. */
-	closeIntent(id: string, close: IntentClose): void {
+	/**
+	 * Record how an intent ended: `no-write` frees the phase for a retry, `committed` consumes it for
+	 * good and resolves only once that is on disk (rejects when the store could not persist it).
+	 * An intent this journal does not hold (another session's) is ignored.
+	 */
+	async closeIntent(id: string, close: IntentClose): Promise<void> {
+		if (!this.#intents.has(id)) return;
 		this.#record({
 			k: "intent-closed",
 			id,
 			outcome: close.outcome,
 			...(close.outcome === "committed" ? { sha: close.sha } : {}),
 		});
+		if (close.outcome === "committed") await this.#durable();
 	}
 }

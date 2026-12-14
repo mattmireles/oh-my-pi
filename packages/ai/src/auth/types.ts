@@ -1350,6 +1350,8 @@ export interface SessionRestrictionOptions {
 
 /** One stored OAuth login of a provider: its restriction identity key and, when provable, its pool key. */
 export interface UsageCredentialPool {
+	/** Durable stored-credential row id: the `credentialId` a resolved request key reports for this login. */
+	credentialId: number;
 	/** Identity key {@link SessionsApi.restrict} accepts; null when the login has none. */
 	identityKey: string | null;
 	/** Opaque pool key of the login's subscription ({@link UsageApi.pools}); absent when unprovable. */

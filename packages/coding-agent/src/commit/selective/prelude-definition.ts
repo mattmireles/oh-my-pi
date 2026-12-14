@@ -11,7 +11,7 @@ import { resolveToCwd } from "../../tools/path-utils";
 import { owningSessionId } from "../../tools/session-id";
 import { cfgCommitEnabled } from "../../tools/settings";
 import { commitManagedPhase, sameWorktree } from "../../task/managed/commit-gate";
-import { managedRootFor } from "../../task/managed/roots";
+import { type ManagedRoot, managedRootFor } from "../../task/managed/roots";
 import { commitSelection } from "./apply";
 import { createDraft, type Draft, type ScopeSpec } from "./draft";
 import { ChangeJournal } from "./journal";
@@ -97,35 +97,38 @@ function describeCall(parameters: unknown): string | undefined {
 }
 
 /**
+ * The managed phase a commit of `repoRoot` consumes, or undefined for a commit the managed gate never
+ * touches (unrelated work, another repository, an unmanaged session). A commit is a phase commit
+ * whenever the session's managed root has a bound phase in that worktree (whichever directory the
+ * session or the call named it by); an armed root with no phase bound there refuses the commit, as does
+ * a managed-blocked root with the host's reason.
+ */
+function managedPhaseFor(session: ToolSession, repoRoot: string) {
+	const root = managedRootFor(session);
+	if (!root) return undefined;
+	const binding = [...root.bindings.values()].find(candidate => sameWorktree(candidate.cwd, repoRoot));
+	if (binding) return { root, binding };
+	if (root.armed) throw unboundPhaseRefusal(root);
+	return undefined;
+}
+
+function unboundPhaseRefusal(root: ManagedRoot): ToolError {
+	if (root.blocked !== undefined) return new ToolError(`Managed routing is blocked: ${root.blocked}`);
+	return new ToolError(
+		"Plan execution is armed but no phase is bound in this worktree. Call begin_plan_phase(path, phase) before committing phase work.",
+	);
+}
+
+/** An armed root with no phase bound anywhere refuses a commit before any draft is read (nothing could consume one). */
+function assertPhaseCommitAllowed(session: ToolSession): void {
+	const root = managedRootFor(session);
+	if (root?.armed && root.bindings.size === 0) throw unboundPhaseRefusal(root);
+}
+
+/**
  * Create the `commit` eval prelude: draft the session agent tree's changes from its change
  * journal, adjust the selection, and commit it without touching other agents' work.
  */
-/**
- * An armed managed root (`task/managed`) commits a plan phase only once that phase is bound in this
- * worktree; a managed-blocked root refuses phase commits with the host's reason.
- */
-function assertPhaseCommitAllowed(session: ToolSession): void {
-	const managedRoot = managedRootFor(session);
-	if (!managedRoot?.armed) return;
-	if (managedRoot.blocked !== undefined) throw new ToolError(`Managed routing is blocked: ${managedRoot.blocked}`);
-	if (!managedRoot.bindings.has(session.cwd)) {
-		throw new ToolError(
-			"Plan execution is armed but no phase is bound in this worktree. Call begin_plan_phase(path, phase) before committing phase work.",
-		);
-	}
-}
-
-/**
- * The managed root and bound phase a commit of `repoRoot` consumes: a phase is bound in this session's
- * worktree and the commit is made in that worktree. Undefined for every other commit (unrelated work,
- * another repository, an unmanaged session), which the managed gate never touches.
- */
-function boundPhaseFor(session: ToolSession, repoRoot: string) {
-	const root = managedRootFor(session);
-	const binding = root?.bindings.get(session.cwd);
-	return root && binding && sameWorktree(binding.cwd, repoRoot) ? { root, binding } : undefined;
-}
-
 export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefinition {
 	const drafts = new Map<string, { draft: Draft; scope: ScopeSpec }>();
 	const remember = (draft: Draft, scope: ScopeSpec) => {
@@ -201,7 +204,7 @@ export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefini
 					signal,
 				};
 				// A bound managed phase is consumed by exactly one verified, gated commit.
-				const phase = boundPhaseFor(session, draft.root);
+				const phase = managedPhaseFor(session, draft.root);
 				const outcome = phase
 					? await commitManagedPhase({
 							...phase,
