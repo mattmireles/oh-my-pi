@@ -102,6 +102,7 @@ import {
 } from "./model-approval";
 import {
 	discardPreparedSpawn,
+	managedExemption,
 	type ManagedSpawnSpec,
 	type PreparedManagedSpawn,
 	prepareManagedSpawns,
@@ -452,6 +453,8 @@ function preflightPerCallModel(
 		agentSource: agent.source,
 		parentModelPattern,
 		matchPreferences: structuredClone(getModelMatchPreferences(settings.grantAuthority())),
+		// A managed child is granted only through the operator's task.managedGrants (amendment C1).
+		...(managedRootFor(request.session) && !managedExemption(request.session, { agent }) ? { managed: true } : {}),
 	};
 	// A cold registry is checked again in the executor once models are loaded.
 	const available = modelRegistry?.getAvailable("all");

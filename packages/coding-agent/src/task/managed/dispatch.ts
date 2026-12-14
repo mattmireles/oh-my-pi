@@ -9,7 +9,7 @@
  */
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ToolSession } from "../../tools";
-import { cfgTaskAgentModelOverrides, perCallModelEnabled } from "../settings";
+import { cfgTaskAgentModelOverrides, cfgTaskManagedGrants, perCallModelEnabled } from "../settings";
 import type { EffectiveSubagentPolicy, StructuredSubagentRequest } from "../structured-subagent";
 import {
 	authorizationsFromAnswer,
@@ -89,7 +89,7 @@ export interface ManagedPreparationDeps {
  */
 export function managedExemption(
 	session: Pick<ToolSession, "systemJob">,
-	policy: EffectiveSubagentPolicy,
+	policy: Pick<EffectiveSubagentPolicy, "agent">,
 ): ManagedExemptAuthorization["reason"] | undefined {
 	if (session.systemJob) return "system-job";
 	if (Object.hasOwn(UNMANAGED_SPECIALIST_AGENTS, policy.agent.name) && policy.agent.source !== "project") {
@@ -271,6 +271,15 @@ function wireItem(item: DispatchItemContext, request: StructuredSubagentRequest)
 	};
 }
 
+/** Why no route was offered for `agents`, and the one corrective action (amendment C1). */
+function noOfferHint(session: ToolSession, agents: readonly string[]): string {
+	const granted = cfgTaskManagedGrants.get(session.settings.grantAuthority());
+	const subject = `No route is offered for ${agents.join(", ")}`;
+	return granted.length === 0
+		? `${subject} (no-grant): task.managedGrants is empty. Add exact provider/model routes to task.managedGrants in the operator's ~/.omp/agent/config.yml; project settings, roles and the parent model never grant in a managed session.`
+		: `${subject}: none of task.managedGrants (${granted.join(", ")}) is an available chat model for it within the effort ceiling and approved by task.perCallModelAllow. Fix that list in ~/.omp/agent/config.yml.`;
+}
+
 /**
  * Run the barrier for `specs` and return every item prepared, or throw a {@link ManagedRoutingError}
  * (nothing released, every hold settled and every row claim undone).
@@ -381,7 +390,16 @@ export async function prepareManagedSpawns(args: {
 					]),
 				),
 			};
-			const decided = await dispatchDecisions(root, payload, { root: rootId, cwd, call, attempt: 1, items }, signal);
+			let decided: ManagedRouteAuthorization[];
+			try {
+				decided = await dispatchDecisions(root, payload, { root: rootId, cwd, call, attempt: 1, items }, signal);
+			} catch (error) {
+				const unoffered = [...offersByAgent].filter(([, offers]) => offers.length === 0).map(([agent]) => agent);
+				if (error instanceof ManagedRoutingError && unoffered.length > 0) {
+					throw new ManagedRoutingError(`${error.message}\n${noOfferHint(session, unoffered)}`, { cause: error });
+				}
+				throw error;
+			}
 			for (const [position, index] of routeIndexes.entries()) authorizations[index] = decided[position];
 		}
 		return await releaseSpawns({

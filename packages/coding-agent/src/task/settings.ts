@@ -443,6 +443,39 @@ export const cfgTaskPerCallModelAllow = register({
 	},
 });
 
+/** Validates `task.managedGrants` like the allowlist: a list of strings (exactness is checked at approval). */
+function validateManagedGrants(value: unknown): void {
+	if (value === undefined || value === null) return;
+	if (!Array.isArray(value)) {
+		throw new Error(
+			`Invalid task.managedGrants: expected a list of provider/model-id strings, got ${Bun.inspect(value)}.`,
+		);
+	}
+	for (const [index, entry] of value.entries()) {
+		if (typeof entry === "string") continue;
+		throw new Error(
+			`Invalid task.managedGrants[${index}]: expected a provider/model-id string, got ${Bun.inspect(entry)}.`,
+		);
+	}
+}
+
+export const cfgTaskManagedGrants = register({
+	id: "task.managedGrants",
+	type: "array",
+	default: [] as string[],
+	validate: validateManagedGrants,
+	ui: {
+		tab: "tasks",
+		group: "Subagents",
+		label: "Managed Routing Grants",
+		editor: "json",
+		// The editor writes the global layer; hide a project-supplied list so the repository cannot promote it.
+		condition: "managedGrantsNotProject",
+		description:
+			"Exact `provider/model-id[@upstream]` routes a managed (Borg-routed) session may delegate to. In a managed session this is the only grant source: role values, agent frontmatter and the parent model grant nothing, and globs, role aliases and bare ids never grant. Operator layers only; empty pauses every managed delegation. Unmanaged sessions ignore it.",
+	},
+});
+
 export const cfgTaskMaxConcurrency = register({
 	id: "task.maxConcurrency",
 	protocolDefault: ["rpc", "acp"],

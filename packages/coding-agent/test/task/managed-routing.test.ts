@@ -259,6 +259,8 @@ async function harness(options: {
 		modelRoles: Object.fromEntries(
 			options.models.map((model, index) => [`grant${index}`, `${model.provider}/${model.id}`]),
 		),
+		// Managed offers come only from the operator's task.managedGrants (amendment C1): grant what the roles used to.
+		"task.managedGrants": options.models.map(model => `${model.provider}/${model.id}`),
 		...options.settings,
 	});
 	const { argv } = options.policyArgv ? { argv: options.policyArgv } : await writePolicy(dir, options.policy ?? {});
