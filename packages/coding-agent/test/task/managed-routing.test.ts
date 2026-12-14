@@ -96,6 +96,8 @@ interface FakePolicy {
 	holdless?: boolean;
 	/** Decisions list one hold more than the item's rows (an answer the engine must reject and release). */
 	extraHold?: boolean;
+	/** A `live` settlement takes this long to apply; every settlement records when it applied in applied.jsonl. */
+	slowLiveMs?: number;
 }
 
 const FAKE_POLICY = `
@@ -113,7 +115,11 @@ const reservationsPath = dir + "/reservations.json";
 	const echo = config.protocol === undefined ? 1 : config.protocol;
 	const reply = value => process.stdout.write(JSON.stringify(echo === null ? value : { protocol: echo, ...value }));
 	if (input.op === "phase") return reply(config.phase ?? { refused: { reason: "no plan" } });
-	if (input.op === "settle") return reply({ state: input.outcome, changed: true });
+	if (input.op === "settle") {
+		if (config.slowLiveMs && input.outcome === "live") await Bun.sleep(config.slowLiveMs);
+		fs.appendFileSync(dir + "/applied.jsonl", JSON.stringify({ hold: input.hold, outcome: input.outcome }) + "\\n");
+		return reply({ state: input.outcome, changed: true });
+	}
 	if (config.refuse) return reply({ refused: { reason: config.refuse } });
 	const reservations = fs.existsSync(reservationsPath) ? JSON.parse(fs.readFileSync(reservationsPath, "utf8")) : {};
 	const key = [input.root, input.call, input.attempt].join("|");
@@ -343,6 +349,16 @@ async function settledHolds(h: Harness, count: number): Promise<PolicyOp[]> {
 	for (;;) {
 		const settles = await h.ops("settle");
 		if (settles.length >= count || Date.now() > deadline) return settles;
+		await Bun.sleep(25);
+	}
+}
+
+/** Settle ops once `done` holds for them (or after 10 s). */
+async function settledUntil(h: Harness, done: (ops: PolicyOp[]) => boolean): Promise<PolicyOp[]> {
+	const deadline = Date.now() + 10_000;
+	for (;;) {
+		const settles = await h.ops("settle");
+		if (done(settles) || Date.now() > deadline) return settles;
 		await Bun.sleep(25);
 	}
 }
@@ -1575,9 +1591,44 @@ describe("barrier order, refusals before spend and follow-ups", () => {
 		expect(sonnet.calls).toHaveLength(1);
 		// A long follow-up keeps its holds live while it runs, then settles them spent.
 		await runAuthorizedFollowUp(h.root!, fresh, () => Bun.sleep(200));
-		const after = (await settledHolds(h, 4)).slice(2);
+		const after = (await settledUntil(h, ops => ops.slice(2).some(op => op.outcome === "spent"))).slice(2);
 		expect(after.some(op => op.outcome === "live")).toBe(true);
-		expect((await settledHolds(h, after.length + 3)).at(-1)?.outcome).toBe("spent");
+		// Settlements apply in the order they were made: no renewal lands after the final `spent`.
+		await Bun.sleep(4 * managedPolicyLimits.liveRenewalMs);
+		expect((await h.ops("settle")).at(-1)?.outcome).toBe("spent");
+	});
+
+	it("a renewal still in flight when the follow-up ends applies before its final spent", async () => {
+		const renewal = managedPolicyLimits.liveRenewalMs;
+		managedPolicyLimits.liveRenewalMs = 40;
+		cleanups.push(() => {
+			managedPolicyLimits.liveRenewalMs = renewal;
+		});
+		const sonnet = routeModel(SONNET);
+		const h = await harness({ parent: routeModel(OPUS), models: [sonnet], policy: { pick: { task: SONNET } } });
+		expect((await h.runTask([{ name: "Pooled" }])).isError).toBe(false);
+		await settledHolds(h, 1);
+		const fresh = await reauthorizeManagedSubagent({
+			root: h.root!,
+			session: h.session,
+			childId: "Pooled",
+			call: "pool-order",
+			item: "0",
+		});
+		await h.setPolicy({ pick: { task: SONNET }, slowLiveMs: 400 });
+		// The first renewal starts at 40 ms and applies at ~440 ms; the turn ends at 60 ms.
+		await runAuthorizedFollowUp(h.root!, fresh, () => Bun.sleep(60));
+		const applied = path.join(h.dir.path(), "applied.jsonl");
+		const read = async () =>
+			(await Bun.file(applied).text())
+				.split("\n")
+				.filter(Boolean)
+				.map(line => JSON.parse(line) as { hold: string; outcome: string })
+				.filter(entry => entry.hold === fresh.holds[0]);
+		const deadline = Date.now() + 10_000;
+		while (!(await read()).some(entry => entry.outcome === "spent") && Date.now() < deadline) await Bun.sleep(25);
+		await Bun.sleep(600);
+		expect((await read()).map(entry => entry.outcome)).toEqual(["live", "spent"]);
 	});
 
 	it("a specialist's follow-up turn keeps working without an authorization", async () => {
