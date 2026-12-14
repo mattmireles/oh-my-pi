@@ -165,6 +165,20 @@ export const USER_INTERRUPT_LABEL = "Interrupted by user";
  *  {@link USER_INTERRUPT_LABEL}, with distinct transcript text. */
 export const AGENT_KILL_LABEL = "Stopped by parent agent";
 
+// Programmatic stops must hold the run stopped like Esc, but must not carry
+// UserInterrupt: that flag hides the explanation on live and replayed messages.
+const AUTOMATIC_STOP_PREFIX = "Automatic stop (";
+
+export function automaticStopReason(source: "extension" | "host" | "tool", detail?: string): string {
+	const label = `${AUTOMATIC_STOP_PREFIX}${source})`;
+	const reason = detail?.trim();
+	return reason ? `${label}: ${reason}` : label;
+}
+
+export function isAutomaticStopReason(reason: string | undefined): boolean {
+	return reason?.startsWith(AUTOMATIC_STOP_PREFIX) === true;
+}
+
 /** An abort reason that marks a deliberate interrupt by a person or a parent agent. */
 export type InterruptReason = typeof USER_INTERRUPT_LABEL | typeof AGENT_KILL_LABEL;
 
@@ -174,6 +188,10 @@ export function isInterruptReason(reason: unknown): reason is InterruptReason {
 
 export function isUserInterruptAbort(message: Pick<AssistantMessage, "errorId" | "errorMessage">): boolean {
 	return AIError.is(message.errorId, AIError.Flag.UserInterrupt) || isInterruptReason(message.errorMessage);
+}
+
+export function isDeliberateAbort(message: Pick<AssistantMessage, "errorId" | "errorMessage">): boolean {
+	return isUserInterruptAbort(message) || isAutomaticStopReason(message.errorMessage);
 }
 
 export function shouldRenderAbortReason(message: Pick<AssistantMessage, "errorId" | "errorMessage">): boolean {

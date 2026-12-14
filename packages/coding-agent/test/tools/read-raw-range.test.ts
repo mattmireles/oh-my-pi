@@ -209,9 +209,13 @@ describe("read tool raw range exactness", () => {
 		const normal = wrapToolWithMetaNotice(new ReadTool(makeSession(testDir)));
 		await normal.execute("normal-first", { path: filePath });
 		await normal.execute("normal-second", { path: filePath });
-		expect(getTextOutput(await normal.execute("normal-third", { path: filePath }))).toContain(
-			"identical output 3 times",
-		);
+		const warning = getTextOutput(await normal.execute("normal-third", { path: filePath }));
+		expect(warning).toContain("identical output 3 times");
+		expect(getTextOutput(await normal.execute("normal-fourth", { path: filePath }))).toBe(warning);
+		await Bun.write(filePath, "Changed\n");
+		const changed = getTextOutput(await normal.execute("changed", { path: filePath }));
+		expect(changed).toContain("Changed");
+		expect(changed).not.toContain("identical output");
 	});
 
 	it.each([

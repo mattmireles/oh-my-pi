@@ -200,7 +200,7 @@ describe("integrations thread service", () => {
 				if (Reflect.get(Object(params), "hang") === true && signal) {
 					const { promise, reject } = Promise.withResolvers<never>();
 					const fail = (): void => {
-						ctx.abort();
+						ctx.abort("Tool lost its connection");
 						reject(signal.reason);
 					};
 					if (signal.aborted) fail();
@@ -229,6 +229,7 @@ describe("integrations thread service", () => {
 		const aborted = await probe.customCall(view, registry, { hang: true }, true);
 		expect(aborted.errorName).toBe("AbortError");
 		expect(aborted.abortsSeen).toBe(1);
+		expect(aborted.abortReason).toBe("Tool lost its connection");
 	}, 20_000);
 
 	it("makes bridged executor options and local-protocol getters synchronous in the worker", async () => {

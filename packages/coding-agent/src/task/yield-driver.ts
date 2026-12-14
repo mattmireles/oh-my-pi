@@ -8,7 +8,7 @@ import { isRecord, prompt } from "@oh-my-pi/pi-utils";
 import submitReminderTemplate from "../prompts/system/subagent-yield-reminder.md" with { type: "text" };
 import type { AgentSession, PromptOptions } from "../session/agent-session";
 import { ASYNC_RESULT_MESSAGE_TYPE } from "../session/async-job-delivery";
-import { isUserInterruptAbort } from "../session/messages";
+import { isDeliberateAbort } from "../session/messages";
 import { buildNamedToolChoice } from "../utils/tool-choice";
 
 const MAX_YIELD_RETRIES = 3;
@@ -41,11 +41,11 @@ export function supersedesYield(message: AgentMessage | undefined): boolean {
 /**
  * Whether the session's last turn was a deliberate stop (Esc, an extension's `ctx.abort()`, a parent's
  * kill). A reminder would restart the run it ended and let a later yield hide the stop. The
- * session's own pauses and a budget stop abort without the user-interrupt flag, so they do not count.
+ * session's own pauses and a budget stop do not count.
  */
 export function endedByDeliberateStop(session: Pick<AgentSession, "getLastAssistantMessage">): boolean {
 	const last = session.getLastAssistantMessage();
-	return last?.stopReason === "aborted" && isUserInterruptAbort(last);
+	return last?.stopReason === "aborted" && isDeliberateAbort(last);
 }
 
 export interface YieldReminderLoop {

@@ -148,7 +148,11 @@ describe("rpc-shard: two sessions in one engine", () => {
 		const readyA = client.framesOf("a").find(frame => frame.type === "ready");
 		expect(readyA?.protocolVersion).toBe(1);
 		expect(readyA?.maxFrameBytes).toBe(1024 * 1024 - 128);
-		expect(readyA?.capabilities).toEqual({ durableMessageIds: true, pendingInteractions: true });
+		expect(readyA?.capabilities).toMatchObject({
+			durableMessageIds: true,
+			pendingInteractions: true,
+			inputCancellation: true,
+		});
 	});
 
 	test("a session's streamed text reaches the host as text deltas", async () => {

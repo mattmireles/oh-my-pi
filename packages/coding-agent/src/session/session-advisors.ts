@@ -115,6 +115,7 @@ import { resolveCompactionMethodOrder, resolveMethodSettings } from "./compactio
 import {
 	type CustomMessage,
 	type CustomMessagePayload,
+	automaticStopReason,
 	isUserAuthoredMessage,
 	isUserTurnInitiator,
 	replaceLiveMessages,
@@ -1521,7 +1522,7 @@ export class SessionAdvisors {
 				if (!context) return undefined;
 				return {
 					...context,
-					abort: () => advisorAgent.abort(),
+					abort: reason => advisorAgent.abort(automaticStopReason("tool", reason)),
 					toolNames: advisorAgent.state.tools.map(tool => tool.name),
 				};
 			};

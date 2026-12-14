@@ -4692,6 +4692,8 @@ pub struct RpcReconnectCapabilities {
 	pub durable_message_ids: Option<bool>,
 	#[serde(rename = "pendingInteractions", default, skip_serializing_if = "Option::is_none")]
 	pub pending_interactions: Option<bool>,
+	#[serde(rename = "inputCancellation", default, skip_serializing_if = "Option::is_none")]
+	pub input_cancellation: Option<bool>,
 }
 
 /// First frame after startup; transport fields are absent on servers without protocol v2.
@@ -5876,6 +5878,17 @@ pub struct FollowUpParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CancelInputParams {
+	#[serde(rename = "requestId")]
+	pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CancelInputResult {
+	pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoveQueuedMessageParams {
 	pub message: String,
 	pub queue: QueuedMessageQueue,
@@ -5884,6 +5897,13 @@ pub struct RemoveQueuedMessageParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PromoteQueuedMessageParams {
 	pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AbortParams {
+	/// Automatic host stop reason. Omit for a user interrupt.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7046,6 +7066,23 @@ impl Command for FollowUpCommand {
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		let _ = data;
 		Ok(())
+	}
+}
+
+/// Withdraw a preparing input by request id without stopping the active turn. False if no longer pending.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CancelInputCommand {
+	#[serde(rename = "requestId")]
+	pub request_id: String,
+}
+
+impl Command for CancelInputCommand {
+	const NAME: &'static str = "cancel_input";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = CancelInputResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<CancelInputResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

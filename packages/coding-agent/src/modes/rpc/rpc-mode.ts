@@ -87,7 +87,7 @@ import {
 	resolveResumeTarget,
 } from "../../session/session-listing";
 import { probeSessionLeases } from "../../session/session-storage";
-import { USER_INTERRUPT_LABEL } from "../../session/messages";
+import { automaticStopReason, USER_INTERRUPT_LABEL } from "../../session/messages";
 import { createSkillPromptMessage } from "../skill-command";
 import { executeAcpBuiltinSlashCommand } from "../../slash-commands/acp-builtins";
 import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
@@ -352,10 +352,12 @@ export async function runRpcSkillCommand(
 	onPromptAdmitted?: () => void,
 	images?: ImageContent[],
 	onPromptQueued?: (queued: readonly AgentMessage[]) => void,
+	admission?: RpcPromptTicket["admission"],
 ): Promise<boolean> {
 	const built = prebuilt ?? (await session.buildUserSkillPrompt(invocation.skill, invocation));
 	return session.promptCustomMessage(createSkillPromptMessage(built, images), {
 		streamingBehavior,
+		admission,
 		queueChipText: built.details.prompt,
 		onPromptAdmitted,
 		onPromptQueued,
@@ -422,6 +424,7 @@ export async function dispatchRpcSkillPrompt(input: {
 					queuedMessage = queued.at(-1);
 					input.results.queued(input.ticket, queued);
 				},
+				input.ticket.admission,
 			),
 		results: input.results,
 		onError: input.onError,
@@ -2010,7 +2013,7 @@ async function serveRpcSessionFlow(
 			maxFrameBytes: MAX_RPC_FRAME_BYTES - (transport?.reserveBytes ?? 0),
 			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
 			supportsBashExcludeFromContext: true,
-			capabilities: { durableMessageIds: true, pendingInteractions: true },
+			capabilities: { durableMessageIds: true, pendingInteractions: true, inputCancellation: true },
 			...(managedRootById(session.sessionId) ? { managedRouting: MANAGED_ROUTING_VERSION } : {}),
 		}),
 	);
@@ -2543,11 +2546,15 @@ async function serveRpcSessionFlow(
 	const dispatchOrderedUserInput = (
 		command: OrderedUserInput,
 		ticket: RpcPromptTicket | undefined,
+		admission = ticket?.admission,
 	): Promise<OrderedInputOutcome> =>
 		inputGate.enqueue(async () => {
 			const sessionId = session.sessionId;
 			const isCurrent = async () =>
-				(await isCurrentInput(command)) && !shutdownState.requested && session.sessionId === sessionId;
+				(await isCurrentInput(command)) &&
+				!admission?.signal.aborted &&
+				!shutdownState.requested &&
+				session.sessionId === sessionId;
 			if (!(await isCurrent())) return "cancelled";
 			let text = command.message;
 			let images = command.images;
@@ -2555,7 +2562,7 @@ async function serveRpcSessionFlow(
 			if (text.trim() || images?.length) agentMesh()?.noteUserInput();
 			const runner = session.extensionRunner;
 			if (runner?.hasHandlers("input")) {
-				const result = await runner.emitInput(text, images, "rpc");
+				const result = await runner.emitInput(text, images, "rpc", admission?.signal);
 				if (!(await isCurrent())) return "cancelled";
 				if (result.handled) return "local";
 				if (result.text !== undefined) text = result.text;
@@ -2564,11 +2571,11 @@ async function serveRpcSessionFlow(
 			if (!(await isCurrent())) return "cancelled";
 			if (!text.trim() && !images?.length) return "local";
 			if (command.type === "steer") {
-				await session.steer(text, images);
+				await session.steer(text, images, { admission });
 				return "admitted";
 			}
 			if (command.type === "follow_up") {
-				await session.followUp(text, images);
+				await session.followUp(text, images, { admission });
 				return "admitted";
 			}
 			if (command.type === "prompt") {
@@ -2595,43 +2602,47 @@ async function serveRpcSessionFlow(
 				// it leads to, come before session_settled. Released before a returned prompt is dispatched.
 				const releaseSettle = settleWatcher.hold();
 				try {
-					const builtinResult = await executeAcpBuiltinSlashCommand(text, {
-						session,
-						sessionManager: session.sessionManager,
-						settings: session.settings,
-						cwd: session.sessionManager.getCwd(),
-						output: commandOutput => output({ type: "command_output", text: commandOutput }),
-						refreshCommands: emitAvailableCommandsUpdate,
-						reloadPlugins: reloadPluginState,
-						mcpManager: options.mcpManager,
-						reconnectMcpServer: options.mcpManager
-							? async (mcpName, selected) => {
-									const manager = options.mcpManager!;
-									const state = await reconnectMcpManagerServer(manager, mcpName, selected);
-									if (state) {
-										// RPC mode wires no tools-changed callback; refresh the
-										// session binding so later prompts see the recovered tools.
-										await session.refreshMCPTools(manager.getTools());
+					const builtinResult = await executeAcpBuiltinSlashCommand(
+						text,
+						{
+							session,
+							sessionManager: session.sessionManager,
+							settings: session.settings,
+							cwd: session.sessionManager.getCwd(),
+							output: commandOutput => output({ type: "command_output", text: commandOutput }),
+							refreshCommands: emitAvailableCommandsUpdate,
+							reloadPlugins: reloadPluginState,
+							mcpManager: options.mcpManager,
+							reconnectMcpServer: options.mcpManager
+								? async (mcpName, selected) => {
+										const manager = options.mcpManager!;
+										const state = await reconnectMcpManagerServer(manager, mcpName, selected);
+										if (state) {
+											// RPC mode wires no tools-changed callback; refresh the
+											// session binding so later prompts see the recovered tools.
+											await session.refreshMCPTools(manager.getTools());
+										}
+										return state;
 									}
-									return state;
-								}
-							: undefined,
-						signal: builtinAbort.signal,
-						runCommandInBackground: task => {
-							backgroundedBuiltin = true;
-							shutdownCoordinator.track(task().finally(() => builtinCommandAborts.delete(builtinAbort)));
+								: undefined,
+							signal: builtinAbort.signal,
+							runCommandInBackground: task => {
+								backgroundedBuiltin = true;
+								shutdownCoordinator.track(task().finally(() => builtinCommandAborts.delete(builtinAbort)));
+							},
+							notifyTitleChanged: async () => {
+								output({
+									type: "session_info_update",
+									title: session.sessionName,
+									sessionId: session.sessionManager.getSessionId(),
+								});
+							},
+							notifyConfigChanged: async () => {
+								output({ type: "config_update", model: session.model, thinkingLevel: session.thinkingLevel });
+							},
 						},
-						notifyTitleChanged: async () => {
-							output({
-								type: "session_info_update",
-								title: session.sessionName,
-								sessionId: session.sessionManager.getSessionId(),
-							});
-						},
-						notifyConfigChanged: async () => {
-							output({ type: "config_update", model: session.model, thinkingLevel: session.thinkingLevel });
-						},
-					});
+						admission?.commit,
+					);
 					if (!backgroundedBuiltin) builtinCommandAborts.delete(builtinAbort);
 					if (!(await isCurrent())) return "cancelled";
 					if (builtinResult !== false) {
@@ -2660,6 +2671,7 @@ async function serveRpcSessionFlow(
 				ticket,
 				startPrompt: onPromptAdmitted =>
 					session.prompt(text, {
+						admission,
 						images,
 						...(command.type === "prompt" ? { streamingBehavior: command.streamingBehavior } : {}),
 						onPromptAdmitted,
@@ -2728,8 +2740,20 @@ async function serveRpcSessionFlow(
 
 			case "steer":
 			case "follow_up": {
-				await dispatchOrderedUserInput(command, undefined);
-				return success(id, command.type);
+				const admission = promptResults.prepare(id);
+				try {
+					await dispatchOrderedUserInput(command, undefined, admission);
+					return success(id, command.type);
+				} finally {
+					admission?.close();
+				}
+			}
+
+			case "cancel_input": {
+				if (typeof command.requestId !== "string" || !command.requestId) {
+					return error(id, command.type, "requestId must be a nonempty string");
+				}
+				return success(id, command.type, { cancelled: promptResults.cancelInput(command.requestId) });
 			}
 
 			case "remove_queued_message": {
@@ -2754,9 +2778,14 @@ async function serveRpcSessionFlow(
 			}
 
 			case "abort": {
+				if (command.reason !== undefined && typeof command.reason !== "string") {
+					return error(id, command.type, "reason must be a string");
+				}
+				const reason =
+					command.reason === undefined ? USER_INTERRUPT_LABEL : automaticStopReason("host", command.reason);
 				goalController.stopForHostAbort();
-				abortBuiltinCommands("RPC command aborted by host");
-				await session.abort({ reason: USER_INTERRUPT_LABEL });
+				abortBuiltinCommands(reason);
+				await session.abort({ reason });
 				return success(id, "abort");
 			}
 

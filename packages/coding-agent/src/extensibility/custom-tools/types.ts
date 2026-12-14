@@ -96,8 +96,8 @@ export interface CustomToolContext {
 	isIdle(): boolean;
 	/** Whether there are queued messages waiting to be processed */
 	hasQueuedMessages(): boolean;
-	/** Abort the current agent operation (fire-and-forget, does not wait) */
-	abort(): void;
+	/** Stop the current run with an optional operator-facing reason (fire-and-forget). */
+	abort(reason?: string): void;
 	/** Settings instance for the current session. Prefer over the global singleton. */
 	settings?: Settings;
 	/** Fetch implementation for outbound HTTP; defaults to global fetch when omitted. */

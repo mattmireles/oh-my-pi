@@ -18,6 +18,18 @@ import type { AgentSession, AgentSessionEvent } from "../../session/agent-sessio
 /** `goal.continuationModes` value that enables automatic continuation for RPC hosts. */
 export const RPC_GOAL_CONTINUATION_MODE = "rpc";
 
+/** `customType` of the visible transcript message that records why the controller paused a stalled goal. */
+export const RPC_GOAL_STALLED_MESSAGE_TYPE = "goal-stalled";
+
+/** Why a continuation turn counted as no progress. */
+export type RpcGoalStallReason = "no-activity" | "repeated-activity" | "not-started";
+
+const STALL_DESCRIPTION: Record<RpcGoalStallReason, string> = {
+	"no-activity": "the last automatic continuation turn ran no tools",
+	"repeated-activity": "the last automatic continuation turn repeated the previous turn's tool activity",
+	"not-started": "the engine could not start the next automatic turn",
+};
+
 export type RpcGoalOp = "get" | "edit" | "create" | "resume" | "pause" | "drop";
 
 export interface RpcGoalCommand {
@@ -46,6 +58,7 @@ export type RpcGoalSession = Pick<
 	| "sendGoalModeContext"
 	| "getTodoPhases"
 	| "promptCustomMessage"
+	| "sendCustomMessage"
 	| "waitForIdle"
 	| "isStreaming"
 	| "isRunActive"
@@ -70,6 +83,16 @@ export class RpcGoalController {
 	 * aborted turn's own end cannot schedule another goal turn whatever its activity.
 	 */
 	#hostStopped = false;
+	/**
+	 * Bumped by anything that makes a no-progress verdict stale: host input, abort, a turn that
+	 * was not a continuation, a goal start or exit. A queued stall pause is applied only if it
+	 * is unchanged. Session changes do not bump it: they wait for the queued pause instead.
+	 */
+	#stallEpoch = 0;
+	/** Stall pauses queued or running; the session is not settled while one is. */
+	#stallPauses = 0;
+	/** A stall seen while a session change was in progress; applied if the change keeps the transcript. */
+	#stallDuringChange: RpcGoalStallReason | undefined;
 	/** A continuation has been decided and is waiting for the session to go idle. */
 	#continuationScheduled = false;
 	/** Bumped by a host abort or session change; a waiting continuation from before is void. */
@@ -109,7 +132,9 @@ export class RpcGoalController {
 	 */
 	get continuationPending(): boolean {
 		// A change that is holding a goal turn may resume it when cancelled: not settled meanwhile.
-		return this.#continuationScheduled || (this.#sessionChanges > 0 && this.#heldDuringChange);
+		return (
+			this.#continuationScheduled || this.#stallPauses > 0 || (this.#sessionChanges > 0 && this.#heldDuringChange)
+		);
 	}
 
 	/**
@@ -120,6 +145,8 @@ export class RpcGoalController {
 	 */
 	stopForHostAbort(): void {
 		this.#hostStopped = true;
+		this.#stallDuringChange = undefined;
+		this.#stallEpoch++;
 		this.#suppressContinuation = true;
 		this.#continuationScheduled = false;
 		this.#continuationGeneration++;
@@ -184,6 +211,8 @@ export class RpcGoalController {
 		this.#changeOverlappedReconcile = false;
 		this.#sessionBeforeChange = undefined;
 		this.#heldDuringChange = false;
+		const stalledDuringChange = this.#stallDuringChange;
+		this.#stallDuringChange = undefined;
 		try {
 			if (switched && this.#reconcilesPending > 0) {
 				// A reconcile is running, possibly the one whose extension notification
@@ -196,6 +225,8 @@ export class RpcGoalController {
 				return;
 			}
 			if (switched) await this.reconcile({ preserveActiveGoal: true });
+			// The same transcript: its goal still owes the pause the change deferred.
+			else if (stalledDuringChange) this.#pauseStalledGoal(stalledDuringChange);
 			this.#scheduleContinuation();
 		} catch (error) {
 			reportControllerError(error);
@@ -215,7 +246,11 @@ export class RpcGoalController {
 			case "create":
 				return await this.#create(command);
 			case "edit": {
-				const state = await this.#session.goalRuntime.editGoal(command.goalId ?? "", command.objective ?? "", command.token_budget);
+				const state = await this.#session.goalRuntime.editGoal(
+					command.goalId ?? "",
+					command.objective ?? "",
+					command.token_budget,
+				);
 				if (state.enabled && state.goal.status === "active") {
 					this.#resetContinuation();
 					if (this.#session.isStreaming) await this.#session.sendGoalModeContext({ deliverAs: "steer" });
@@ -322,10 +357,12 @@ export class RpcGoalController {
 	}
 
 	#resetContinuation(): void {
+		this.#stallDuringChange = undefined;
 		this.#pendingContinuationTurns = 0;
 		this.#previousContinuationActivity = undefined;
 		this.#suppressContinuation = false;
 		this.#hostStopped = false;
+		this.#stallEpoch++;
 	}
 
 	/**
@@ -385,8 +422,7 @@ export class RpcGoalController {
 	 */
 	observe(event: AgentSessionEvent): void {
 		if (event.type === "message_start" && isHostUserMessage(event.message)) {
-			// A host prompt (including `/skill:...` custom prompts attributed to the user)
-			// re-arms continuation after a no-progress stop or host abort.
+			// Host input supersedes a pending verdict, but cannot resume a paused goal.
 			this.#resetContinuation();
 			return;
 		}
@@ -397,15 +433,18 @@ export class RpcGoalController {
 			return;
 		}
 		if (event.type !== "agent_end") return;
+		let stalled: RpcGoalStallReason | undefined;
 		if (this.#pendingContinuationTurns > 0) {
 			this.#pendingContinuationTurns--;
 			const activity = goalContinuationActivity(event.messages);
-			this.#suppressContinuation = activity.length === 0 || activity === this.#previousContinuationActivity;
+			if (activity.length === 0) stalled = "no-activity";
+			else if (activity === this.#previousContinuationActivity) stalled = "repeated-activity";
+			this.#suppressContinuation = stalled !== undefined;
 			this.#previousContinuationActivity = activity;
 		} else {
-			// As in the TUI: a turn that was not a goal continuation (a host prompt, a delivery
-			// or job wake, an extension-triggered turn) re-arms after a no-progress stop.
-			// A host abort stays in force (#hostStopped).
+			// Another turn ran since any pending stall verdict.
+			this.#stallEpoch++;
+			this.#stallDuringChange = undefined;
 			this.#suppressContinuation = false;
 			this.#previousContinuationActivity = undefined;
 		}
@@ -416,7 +455,52 @@ export class RpcGoalController {
 			this.#queueExit(() => this.#exit());
 			return;
 		}
+		// A host abort already paused the goal and says why itself; any other stall pauses it here.
+		if (stalled && !this.#hostStopped) {
+			if (this.#sessionChanges > 0) this.#stallDuringChange = stalled;
+			else this.#pauseStalledGoal(stalled);
+			return;
+		}
 		this.#scheduleContinuation();
+	}
+
+	/**
+	 * Pause the active goal after a continuation turn made no progress, record why in the
+	 * transcript (a visible message, which RPC hosts show, unlike hidden events), and drop the
+	 * goal tool the controller added. No model call. Queued with the other exits so host
+	 * commands wait for it; the verdict is void if the goal, the turn, or the transcript
+	 * changed first, checked inside the runtime's accounting lock right before the pause.
+	 */
+	#pauseStalledGoal(reason: RpcGoalStallReason): void {
+		const session = this.#session;
+		const state = session.getGoalModeState();
+		if (!state?.enabled || state.goal.status !== "active") return;
+		const goalId = state.goal.id;
+		const epoch = this.#stallEpoch;
+		this.#stallPauses++;
+		this.#queueExit(async () => {
+			try {
+				const paused = await session.goalRuntime.pauseActiveGoal(
+					goalId,
+					() => epoch === this.#stallEpoch && !session.isDisposed,
+				);
+				if (!paused) return;
+				try {
+					await session.sendCustomMessage({
+						customType: RPC_GOAL_STALLED_MESSAGE_TYPE,
+						content: `Goal paused: ${STALL_DESCRIPTION[reason]}. Resume the goal to continue, or drop it.`,
+						display: true,
+						details: { goalId, reason },
+						attribution: "agent",
+					});
+				} finally {
+					await this.#exit();
+				}
+			} finally {
+				this.#stallPauses--;
+				this.#onContinuationDropped?.();
+			}
+		});
 	}
 
 	/**
@@ -473,8 +557,22 @@ export class RpcGoalController {
 				return;
 			}
 			this.#pendingContinuationTurns++;
+			const epoch = this.#stallEpoch;
 			const unclaim = () => {
+				if (epoch !== this.#stallEpoch || generation !== this.#continuationGeneration) return;
 				this.#pendingContinuationTurns = Math.max(0, this.#pendingContinuationTurns - 1);
+				// A competing turn owns its own settlement. Only an idle refusal can strand this goal.
+				if (
+					!session.isStreaming &&
+					!session.isRunActive &&
+					!session.hasAdmittedSubmission &&
+					!session.isSessionTransitioning &&
+					session.queuedMessageCount === 0 &&
+					this.#continuationWanted()
+				) {
+					this.#pauseStalledGoal("not-started");
+					return;
+				}
 				// No run follows, so nothing else will end this activity stretch.
 				this.#onContinuationDropped?.();
 			};

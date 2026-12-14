@@ -11,6 +11,12 @@ import {
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-session-settle";
 import type { RpcSessionState } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
 import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import {
+	isDeliberateAbort,
+	isUserInterruptAbort,
+	resolveAbortLabel,
+	shouldRenderAbortReason,
+} from "@oh-my-pi/pi-coding-agent/session/messages";
 import { isSessionSettled, type SessionSettleState } from "@oh-my-pi/pi-coding-agent/session/session-settle";
 import type { GoalModeState } from "@oh-my-pi/pi-coding-agent/goals/state";
 import { removeWithRetries, withTimeout } from "@oh-my-pi/pi-utils";
@@ -58,6 +64,7 @@ describe("RPC goal command", () => {
 	async function start(options: {
 		continuation: boolean;
 		script?: "complete" | "idle" | "slow" | "slow-idle";
+		extensionStop?: "tool_call" | "turn_end" | "unnamed";
 		plan?: boolean;
 		persist?: boolean;
 		restrict?: boolean;
@@ -73,6 +80,7 @@ describe("RPC goal command", () => {
 				PI_NO_TITLE: "1",
 				GOAL_RPC_CONTINUATION: flag(options.continuation),
 				GOAL_RPC_SCRIPT: options.script ?? "complete",
+				GOAL_RPC_EXTENSION_STOP: options.extensionStop ?? "",
 				GOAL_RPC_PLAN: flag(options.plan),
 				GOAL_RPC_PERSIST: flag(options.persist),
 				GOAL_RPC_RESTRICT: flag(options.restrict),
@@ -172,13 +180,37 @@ describe("RPC goal command", () => {
 		30_000,
 	);
 
-	test("continuation stops after a turn with no progress and the goal stays active", async () => {
+	test("a continuation turn with no progress pauses the goal with a visible reason; resume continues it", async () => {
 		const rpc = await start({ continuation: true, script: "idle" });
-		await untilSettled(rpc, "No-progress continuation", () => rpc.goal("create", { objective: "loop forever" }));
+		const toolsBefore = toolsOf(await rpc.getState());
+		const updates: string[] = [];
+		const unsubscribe = rpc.onSessionEvent(event => {
+			if (event.type === "goal_updated") updates.push(event.state?.goal.status ?? "none");
+		});
+		try {
+			await untilSettled(rpc, "No-progress continuation", () => rpc.goal("create", { objective: "loop forever" }));
+		} finally {
+			unsubscribe();
+		}
 		const state = await rpc.getState();
-		expect(state.goal?.goal.status).toBe("active");
+		expect(state.goal).toMatchObject({ enabled: false, goal: { status: "paused" } });
+		expect(updates).toContain("paused");
 		expect(state.isSettled).toBe(true);
+		// The controller-owned goal tool is gone; the host's own tools are untouched.
+		expect(toolsOf(state)).toEqual(toolsBefore);
 		expect(await continuationCount(rpc)).toBe(1);
+		// The reason is a displayed transcript message, not a hidden event.
+		const stalled = (await rpc.getMessages()).filter(
+			message => message.role === "custom" && message.customType === "goal-stalled",
+		);
+		expect(stalled).toHaveLength(1);
+		expect(stalled[0]).toMatchObject({ display: true, details: { reason: "no-activity" } });
+		expect(JSON.stringify((stalled[0] as { content?: unknown }).content)).toContain("Goal paused");
+
+		// Resume is explicit: it re-enables the tool and runs one more continuation, which stalls again.
+		await untilSettled(rpc, "Resumed goal", () => rpc.goal("resume"));
+		expect(await continuationCount(rpc)).toBe(2);
+		expect((await rpc.getState()).goal?.goal.status).toBe("paused");
 	}, 30_000);
 
 	test("create refuses a second goal, a paused goal, and invalid input; pause/resume/drop restore tools", async () => {
@@ -235,20 +267,58 @@ describe("RPC goal command", () => {
 		).toBe(true);
 	}, 30_000);
 
-	test("host abort of a continuation turn pauses the goal and starts no further goal turn", async () => {
-		const rpc = await start({ continuation: true, script: "slow" });
-		let agentStarts = 0;
-		using started = nextEvent(rpc, event => event.type === "agent_start" && ++agentStarts > 0);
-		await rpc.goal("create", { objective: "long task" });
-		await withTimeout(started.promise, 10_000, "Continuation turn never started");
-		await rpc.abort();
-		// A continuation escaping the abort is admitted one macrotask after the aborted run's agent_end;
-		// this later round-trip would observe it as busy.
-		const state = await rpc.getState();
-		expect(agentStarts).toBe(1);
-		expect(state.goal?.goal.status).toBe("paused");
-		expect(state).toMatchObject({ isStreaming: false, isSettled: true });
-	}, 30_000);
+	test.each([
+		{ reason: undefined, label: "Interrupted by user" },
+		{ reason: "Admission timed out", label: "Automatic stop (host): Admission timed out" },
+	])(
+		"host abort pauses the goal without another continuation: $label",
+		async ({ reason, label }) => {
+			const rpc = await start({ continuation: true, script: "slow" });
+			let agentStarts = 0;
+			using started = nextEvent(rpc, event => event.type === "agent_start" && ++agentStarts > 0);
+			await rpc.goal("create", { objective: "long task" });
+			await withTimeout(started.promise, 10_000, "Continuation turn never started");
+			await rpc.promptAndWait("/goaltest-await-stall");
+			await rpc.abort(reason);
+			const state = await rpc.getState();
+			expect(agentStarts).toBe(1);
+			expect(state.goal?.goal.status).toBe("paused");
+			expect(state).toMatchObject({ isStreaming: false, isSettled: true });
+			const last = (await rpc.getMessages()).findLast(m => m.role === "assistant");
+			expect(last?.stopReason).toBe("aborted");
+			expect(last?.errorMessage).toBe(label);
+			expect(isUserInterruptAbort(last!)).toBe(reason === undefined);
+		},
+		30_000,
+	);
+
+	test.each([
+		{ hook: "tool_call", label: "Automatic stop (extension): Tool limit reached" },
+		{ hook: "turn_end", label: "Automatic stop (extension): No progress" },
+		{ hook: "unnamed", label: "Automatic stop (extension)" },
+	] as const)(
+		"extension stop at $hook is visible in the transcript and never impersonates Stop",
+		async ({ hook, label }) => {
+			const rpc = await start({ continuation: true, extensionStop: hook, persist: true });
+			await untilSettled(rpc, "Extension stop", () => rpc.goal("create", { objective: "long task" }));
+			expect((await rpc.getState()).goal?.goal.status).toBe("paused");
+			expect(await continuationCount(rpc)).toBe(1);
+			const messages = await rpc.getMessages();
+			const last = messages.findLast(m => m.role === "assistant");
+			expect(last?.stopReason).toBe("aborted");
+			expect(last?.errorMessage).toBe(label);
+			expect(isUserInterruptAbort(last!)).toBe(false);
+			expect(isDeliberateAbort(last!)).toBe(true);
+			expect(shouldRenderAbortReason(last!)).toBe(true);
+			expect(resolveAbortLabel(last!)).toBe(label);
+			if (hook !== "turn_end") {
+				const result = messages.find(m => m.role === "toolResult");
+				expect(result?.isError).toBe(true);
+				expect(JSON.stringify(result?.content)).toContain(label);
+			}
+		},
+		30_000,
+	);
 
 	test.each([
 		{
@@ -314,12 +384,13 @@ describe("RPC goal command", () => {
 			});
 		});
 		expect((await rpc.getState()).sessionId).toBe(sessionBefore);
-		// The stopped turn never ends, so the goal goes on with one more continuation turn, which makes no progress.
+		// The stopped turn never ends, so the goal goes on with one more continuation turn, which makes no
+		// progress and pauses the goal.
 		expect(await continuationCount(rpc)).toBe(2);
-		// A turn nobody prompted is not a goal turn, so it starts the loop again, as after any no-progress stop.
-		// Counting the stopped turn as still pending would take this turn for it and stop the loop instead.
+		expect((await rpc.getState()).goal?.goal.status).toBe("paused");
+		// A turn nobody prompted does not resume a paused goal.
 		await untilSettled(rpc, "Unprompted turn", () => rpc.promptAndWait("/goaltest-wake"));
-		expect(await continuationCount(rpc)).toBe(3);
+		expect(await continuationCount(rpc)).toBe(2);
 	}, 30_000);
 
 	test("a late-failing switch_session stops counting the stopped turn even when its hook starts another", async () => {
@@ -355,10 +426,11 @@ describe("RPC goal command", () => {
 			});
 		});
 		expect((await rpc.getState()).sessionId).toBe(sessionBefore);
-		// The stopped turn's agent_end counts it as a continuation turn without progress, so the loop stops.
+		// The stopped turn's agent_end counts it as a continuation turn without progress, so the goal pauses.
 		expect(await continuationCount(rpc)).toBe(1);
+		expect((await rpc.getState()).goal?.goal.status).toBe("paused");
 		await untilSettled(rpc, "Unprompted turn", () => rpc.promptAndWait("/goaltest-wake"));
-		expect(await continuationCount(rpc)).toBe(2);
+		expect(await continuationCount(rpc)).toBe(1);
 	}, 30_000);
 
 	test("a new session leaves the previous session's goal, goal tool and continuation behind", async () => {
@@ -406,18 +478,17 @@ describe("RPC goal command", () => {
 		expect(entries.flatMap(entry => (entry.type === "mode_change" ? [entry.mode] : []))).toEqual(["goal"]);
 	}, 30_000);
 
-	test("with rpc continuation opted in, the goal continues in the branch", async () => {
+	test("a goal paused for no progress stays paused, without continuing, in the branch", async () => {
 		const rpc = await start({ continuation: true, script: "idle", persist: true });
 		await untilSettled(rpc, "First prompt", () => rpc.promptAndWait("first"));
-		// Each goal turn makes no progress, so one continuation follows create and each host prompt.
-		await untilSettled(rpc, "Goal create", () => rpc.goal("create", { objective: "continues in the branch" }));
+		// The create's continuation makes no progress and pauses the goal; later host prompts do not resume it.
+		await untilSettled(rpc, "Goal create", () => rpc.goal("create", { objective: "pauses before the branch" }));
 		await untilSettled(rpc, "Second prompt", () => rpc.promptAndWait("second"));
-		// The branch keeps "first" and the create's continuation, and drops "second" and its continuation.
-		await untilSettled(rpc, "Branch", () => branchAt(rpc, "second"));
+		await branchAt(rpc, "second");
 		const state = await rpc.getState();
-		expect(state.goal?.goal.status).toBe("active");
+		expect(state.goal).toMatchObject({ enabled: false, goal: { status: "paused" } });
 		expect(state.isSettled).toBe(true);
-		expect(await continuationCount(rpc)).toBe(2);
+		expect(await continuationCount(rpc)).toBe(1);
 	}, 30_000);
 
 	test("an extension session change aborts the detached run's prompt; the command's own result is unaffected", async () => {
@@ -462,11 +533,12 @@ describe("RPC goal command", () => {
 		// Navigation within the session resumes the goal, but the run that holds the continuation turn is still open.
 		await rpc.promptAndWait("/goaltest-navigate-here");
 		await untilSettled(rpc, "Job-held continuation run", () => rpc.promptAndWait("/goaltest-release-job"));
-		// That turn made no progress, so the loop stops after it, as it does without the navigation.
+		// That turn made no progress, so the goal pauses after it, as it does without the navigation.
 		expect(await continuationCount(rpc)).toBe(1);
-		// A turn nobody prompted re-arms the loop, and one more continuation turn follows.
+		expect((await rpc.getState()).goal?.goal.status).toBe("paused");
+		// A turn nobody prompted does not resume it.
 		await untilSettled(rpc, "Unprompted turn", () => rpc.promptAndWait("/goaltest-wake"));
-		expect(await continuationCount(rpc)).toBe(2);
+		expect(await continuationCount(rpc)).toBe(1);
 	}, 30_000);
 
 	test("an extension reload detaches the live run and closes its prompt as aborted", async () => {
@@ -487,15 +559,15 @@ describe("RPC goal command", () => {
 			if (result.id) results.push(result.sessionSettled);
 		});
 		try {
-			// The first continuation makes no progress, so the loop stops and the session settles.
+			// The first continuation makes no progress, so the goal pauses and the session settles.
 			await untilSettled(rpc, "Initial continuation", () => rpc.goal("create", { objective: "keep going" }));
-			const events = await rpc.promptAndWait("host input re-arms the goal");
+			const events = await rpc.promptAndWait("host input does not resume a paused goal");
 			expect(events.some(event => event.type === "agent_end")).toBe(true);
 		} finally {
 			unsubscribe();
 		}
-		// The host prompt re-armed continuation; a goal turn follows it.
-		expect(results).toEqual([false]);
+		// The paused goal schedules no goal turn after the host prompt.
+		expect(results).toEqual([true]);
 	}, 30_000);
 });
 
@@ -508,6 +580,7 @@ describe("RpcGoalController continuation gate", () => {
 	function fakeSession(admit?: (customType: string) => Promise<boolean>) {
 		let state: GoalModeState | undefined = goalState("o");
 		const admitted: string[] = [];
+		const sent: { customType: string; content: string; display: boolean; details?: unknown }[] = [];
 		let idle = Promise.withResolvers<void>();
 		idle.resolve();
 		const journal: string[] = [];
@@ -593,6 +666,13 @@ describe("RpcGoalController continuation gate", () => {
 				pauseGoal: async () => {
 					if (state) state = goalState(state.goal.objective, "paused");
 				},
+				// The runtime's contract: only the named active goal, and only while the caller's verdict holds.
+				pauseActiveGoal: async (goalId: string, stillCurrent: () => boolean) => {
+					await nextMacrotask();
+					if (!state?.enabled || state.goal.id !== goalId || !stillCurrent()) return undefined;
+					state = goalState(state.goal.objective, "paused", goalId);
+					return state;
+				},
 				dropGoal: async () => {
 					if (!state) return undefined;
 					const dropped = { ...state.goal, status: "dropped" as const };
@@ -605,6 +685,15 @@ describe("RpcGoalController continuation gate", () => {
 					state = undefined;
 					return dropped;
 				},
+			},
+			sendCustomMessage: async (message: {
+				customType: string;
+				content: string;
+				display: boolean;
+				details?: unknown;
+			}) => {
+				sent.push(message);
+				return false;
 			},
 			promptCustomMessage: async ({ customType }: { customType: string }) => {
 				if (admit) return admit(customType);
@@ -624,6 +713,8 @@ describe("RpcGoalController continuation gate", () => {
 			session,
 			controller,
 			admitted,
+			/** Visible messages sent without a turn (the stall reason). */
+			sent,
 			journal,
 			transcript,
 			goalState: () => state,
@@ -716,34 +807,150 @@ describe("RpcGoalController continuation gate", () => {
 		expect(admitted).toEqual([C]);
 	});
 
-	test("a turn that was not a continuation re-arms after a no-progress stop, but never after a host abort", async () => {
-		const { controller, admitted, yields } = fakeSession();
-		// Continuation #1 makes no progress, so continuation stops.
-		await yields(agentEnd);
+	const toolTurn = (path: string) =>
+		({
+			type: "agent_end",
+			messages: [
+				{ role: "assistant", content: [{ type: "toolCall", id: "t", name: "read", arguments: { path } }] },
+				{ role: "toolResult", toolName: "read", content: [{ type: "text", text: path }], isError: false },
+			],
+		}) as unknown as AgentSessionEvent;
+
+	test("a continuation turn with no activity pauses the goal and records a visible reason; resume continues", async () => {
+		const { controller, admitted, sent, goalState, yields } = fakeSession();
 		await yields(agentEnd);
 		expect(admitted).toEqual([C]);
+		controller.observe(agentEnd);
+		// Not settled while the pause is queued.
+		expect(controller.continuationPending).toBe(true);
+		await controller.settled();
 		expect(controller.continuationPending).toBe(false);
-		// A turn nobody prompted (a delivery or job wake) ends: as in the TUI, the goal continues.
+		expect(goalState()).toMatchObject({ enabled: false, goal: { status: "paused" } });
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toMatchObject({
+			customType: "goal-stalled",
+			display: true,
+			details: { goalId: "g1", reason: "no-activity" },
+		});
+		expect(sent[0].content).toContain("Goal paused");
+		// Paused means paused: a turn nobody prompted does not continue it.
 		await yields(agentEnd);
+		expect(admitted).toEqual([C]);
+		await controller.handle({ op: "resume" });
+		await nextMacrotask();
+		expect(goalState()?.goal.status).toBe("active");
 		expect(admitted).toEqual([C, C]);
-		// After a host abort, such a turn does not re-arm; only host input does.
-		controller.stopForHostAbort();
-		await yields(agentEnd, agentEnd);
-		expect(admitted).toEqual([C, C]);
-		await yields(hostInput, agentEnd);
+	});
+
+	test("a continuation that repeats the previous turn's tool activity pauses with the repeated reason", async () => {
+		const { controller, admitted, sent, goalState, yields } = fakeSession();
+		await yields(agentEnd);
+		await yields(toolTurn("a"));
+		await yields(toolTurn("b"));
+		// New activity each time: progress, so the goal stays active and keeps continuing.
 		expect(admitted).toEqual([C, C, C]);
+		expect(sent).toEqual([]);
+		await yields(toolTurn("b"));
+		await controller.settled();
+		expect(admitted).toEqual([C, C, C]);
+		expect(goalState()?.goal.status).toBe("paused");
+		expect(sent.map(message => message.details)).toEqual([{ goalId: "g1", reason: "repeated-activity" }]);
+	});
+
+	test("a stall pause removes only the goal tool the controller added", async () => {
+		const owned = fakeSession();
+		owned.session.setGoalModeState(undefined);
+		await owned.controller.handle({ op: "create", objective: "owned tool" });
+		await nextMacrotask();
+		expect(owned.tools()).toEqual(["read", "goal"]);
+		await owned.yields(agentEnd);
+		await owned.controller.settled();
+		expect(owned.goalState()?.goal.status).toBe("paused");
+		expect(owned.tools()).toEqual(["read"]);
+
+		const host = fakeSession();
+		host.session.setGoalModeState(undefined);
+		await host.session.setActiveToolsByName(["read", "goal"]);
+		await host.controller.handle({ op: "create", objective: "host tool" });
+		await nextMacrotask();
+		await host.yields(agentEnd);
+		await host.controller.settled();
+		expect(host.goalState()?.goal.status).toBe("paused");
+		expect(host.tools()).toEqual(["read", "goal"]);
+	});
+
+	test("host input between a no-progress turn and its pause voids the pause", async () => {
+		const { controller, admitted, sent, goalState, yields } = fakeSession();
+		await yields(agentEnd);
+		controller.observe(agentEnd);
+		controller.observe(hostInput);
+		await controller.settled();
+		expect(goalState()?.goal.status).toBe("active");
+		expect(sent).toEqual([]);
+		// The host prompt re-armed continuation.
+		controller.observe(agentEnd);
+		await nextMacrotask();
+		expect(admitted).toEqual([C, C]);
+	});
+
+	test("a goal replaced before the queued pause lands is not paused", async () => {
+		const { session, controller, sent, goalState: current, yields } = fakeSession();
+		await yields(agentEnd);
+		controller.observe(agentEnd);
+		// Dropped and recreated (new id) before the pause runs; nothing here is the stalled goal.
+		session.setGoalModeState(goalState("replacement", "active", "g2"));
+		await controller.settled();
+		expect(current()?.goal).toMatchObject({ id: "g2", status: "active" });
+		expect(sent).toEqual([]);
+	});
+
+	test("a no-progress turn during a same-session change pauses the goal when the change ends", async () => {
+		const { controller, sent, goalState, yields } = fakeSession();
+		await yields(agentEnd);
+		await controller.beginSessionChange();
+		await yields(agentEnd);
+		expect(goalState()?.goal.status).toBe("active");
+		await controller.endSessionChange();
+		await controller.settled();
+		expect(goalState()?.goal.status).toBe("paused");
+		expect(sent).toHaveLength(1);
+	});
+
+	test("new input supersedes a stall deferred by same-session navigation", async () => {
+		const { controller, sent, goalState, yields } = fakeSession();
+		await yields(agentEnd);
+		await controller.beginSessionChange();
+		await yields(agentEnd);
+		controller.observe(hostInput);
+		await controller.endSessionChange();
+		await controller.settled();
+		expect(goalState()?.goal.status).toBe("active");
+		expect(sent).toEqual([]);
+	});
+
+	test("a host abort of a no-progress turn adds no stall message", async () => {
+		const { controller, sent, yields } = fakeSession();
+		await yields(agentEnd);
+		controller.stopForHostAbort();
+		await yields(agentEnd);
+		await controller.settled();
+		expect(sent).toEqual([]);
 	});
 
 	test("a rejected continuation does not claim the next run as its own", async () => {
 		let calls = 0;
-		const { yields } = fakeSession(async () => {
-			if (++calls === 1) throw new Error("Agent is busy");
+		const { session, yields } = fakeSession(async () => {
+			if (++calls === 1) {
+				session.isStreaming = true;
+				throw new Error("Agent is busy");
+			}
 			return true;
 		});
 		await yields(agentEnd);
 		await nextMacrotask();
 		expect(calls).toBe(1);
 		// Another source's run ends without tool activity: not a continuation turn, so not "no progress".
+		session.isStreaming = false;
 		await yields(agentEnd);
 		expect(calls).toBe(2);
 	});
@@ -751,7 +958,7 @@ describe("RpcGoalController continuation gate", () => {
 	test("a continuation that finds the session busy or is refused releases settlement", async () => {
 		let accept = true;
 		const admitted: string[] = [];
-		const { session, controller, dropped, yields } = fakeSession(async customType => {
+		const { session, controller, dropped, yields, sent, goalState } = fakeSession(async customType => {
 			admitted.push(customType);
 			return accept;
 		});
@@ -771,7 +978,10 @@ describe("RpcGoalController continuation gate", () => {
 		accept = false;
 		await yields(agentEnd);
 		await nextMacrotask();
+		await controller.settled();
 		expect(admitted).toEqual([C]);
+		expect(goalState()?.goal.status).toBe("paused");
+		expect(sent[0]).toMatchObject({ display: true, details: { reason: "not-started" } });
 		expect(dropped()).toBe(3);
 		expect(controller.continuationPending).toBe(false);
 	});
@@ -931,21 +1141,21 @@ describe("RpcGoalController continuation gate", () => {
 	});
 
 	test("a change that detached a continuation turn does not count the next turn as a continuation", async () => {
-		const { controller, admitted, yields } = fakeSession();
+		const { controller, admitted, goalState, yields } = fakeSession();
 		await yields(agentEnd);
 		expect(admitted).toEqual([C]);
 		// A reload reopens the same transcript and detaches that turn: its agent_end never comes.
 		await controller.beginSessionChange();
 		await controller.endSessionChange({ detachedRun: true });
 		await nextMacrotask();
-		// The goal resumes with continuation #2, which makes no progress, so continuation stops.
+		// The goal resumes with continuation #2, which makes no progress, so the goal pauses. Were #1 still
+		// counted, #2's end would be taken for #1's and no pause would follow it.
 		expect(admitted).toEqual([C, C]);
 		await yields(agentEnd);
-		expect(admitted).toHaveLength(2);
-		// A turn nobody prompted is not a continuation (#1 was detached), so as after any no-progress stop the
-		// goal continues.
+		await controller.settled();
+		expect(goalState()?.goal.status).toBe("paused");
 		await yields(agentEnd);
-		expect(admitted).toEqual([C, C, C]);
+		expect(admitted).toHaveLength(2);
 	});
 
 	test("a user-attributed skill prompt re-arms continuation after a host abort and clears a steered continuation turn", async () => {

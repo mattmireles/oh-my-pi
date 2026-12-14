@@ -192,6 +192,22 @@ describe("goal runtime", () => {
 		expect(h.getState()?.goal.status).toBe("active");
 	});
 
+	it("pauseActiveGoal pauses only the named active goal while the caller's verdict holds", async () => {
+		const h = createHarness(goalState());
+		expect(await h.runtime.pauseActiveGoal("other-goal", () => true)).toBeUndefined();
+		expect(await h.runtime.pauseActiveGoal("goal-1", () => false)).toBeUndefined();
+		expect(h.getState()).toMatchObject({ enabled: true, goal: { status: "active" } });
+		expect(h.persists).toEqual([]);
+
+		expect(await h.runtime.pauseActiveGoal("goal-1", () => true)).toMatchObject({
+			enabled: false,
+			goal: { status: "paused" },
+		});
+		expect(h.persists.at(-1)?.mode).toBe("goal_paused");
+		// Already paused: nothing further to pause.
+		expect(await h.runtime.pauseActiveGoal("goal-1", () => true)).toBeUndefined();
+	});
+
 	it("resuming a paused goal with budget left reactivates it", async () => {
 		const h = createHarness(goalState({ status: "paused", tokenBudget: 100_000, tokensUsed: 99_999 }, false));
 		const resumed = await h.runtime.resumeGoal();

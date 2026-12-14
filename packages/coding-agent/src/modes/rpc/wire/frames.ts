@@ -8,7 +8,11 @@ const JSON_OBJECT = "Record<string, unknown>";
 const UI = "'extension_ui_request'";
 
 export const frameDefs = {
-	RpcReconnectCapabilities: { "durableMessageIds?": "boolean", "pendingInteractions?": "boolean" },
+	RpcReconnectCapabilities: {
+		"durableMessageIds?": "boolean",
+		"pendingInteractions?": "boolean",
+		"inputCancellation?": "boolean",
+	},
 	ReadyEvent: doc(
 		{
 			type: "'ready'",

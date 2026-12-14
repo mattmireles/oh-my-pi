@@ -69,6 +69,10 @@ const extension = await loadExtensionFromFactory(
 			return undefined;
 		});
 		pi.on("input", event => {
+			if (event.text.startsWith("hold-input:")) {
+				session.emitNotice("info", "input held");
+				return new Promise<never>(() => {});
+			}
 			if (event.text.includes("hold-resume")) resumeHoldRequested = true;
 			if (event.text.includes("agent-followup")) agentFollowUpRequested = true;
 			return undefined;

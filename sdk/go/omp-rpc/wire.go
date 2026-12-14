@@ -5477,6 +5477,7 @@ func (v *RpcAgentEvent) decodeFrom(raw map[string]json.RawMessage) error {
 type RpcReconnectCapabilities struct {
 	DurableMessageIds   *bool `json:"durableMessageIds,omitempty"`
 	PendingInteractions *bool `json:"pendingInteractions,omitempty"`
+	InputCancellation   *bool `json:"inputCancellation,omitempty"`
 }
 
 func (v *RpcReconnectCapabilities) UnmarshalJSON(data []byte) error {
@@ -5488,6 +5489,7 @@ func (v *RpcReconnectCapabilities) decodeFrom(raw map[string]json.RawMessage) er
 	d := fieldDecoder{raw: raw, owner: "RpcReconnectCapabilities"}
 	d.optional("durableMessageIds", &out.DurableMessageIds)
 	d.optional("pendingInteractions", &out.PendingInteractions)
+	d.optional("inputCancellation", &out.InputCancellation)
 	if d.err != nil {
 		return d.err
 	}
@@ -8073,6 +8075,25 @@ func (v *NegotiateProtocolResult) decodeFrom(raw map[string]json.RawMessage) err
 	return nil
 }
 
+type CancelInputResult struct {
+	Cancelled bool `json:"cancelled"`
+}
+
+func (v *CancelInputResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "CancelInputResult", v.decodeFrom)
+}
+
+func (v *CancelInputResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out CancelInputResult
+	d := fieldDecoder{raw: raw, owner: "CancelInputResult"}
+	d.required("cancelled", &out.Cancelled)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type AbortAndDeliverQueueResult struct {
 	Aborted bool `json:"aborted"`
 }
@@ -8802,6 +8823,18 @@ type FollowUpCommand struct {
 // FollowUp sends "follow_up": Queue a follow-up message.
 func (c Commands) FollowUp(ctx context.Context, p FollowUpCommand) error {
 	return c.call(ctx, "follow_up", p, 0, nil)
+}
+
+// CancelInputCommand holds the parameters of "cancel_input".
+type CancelInputCommand struct {
+	RequestID string `json:"requestId"`
+}
+
+// CancelInput sends "cancel_input": Withdraw a preparing input by request id without stopping the active turn. False if no longer pending.
+func (c Commands) CancelInput(ctx context.Context, p CancelInputCommand) (CancelInputResult, error) {
+	var out CancelInputResult
+	err := c.call(ctx, "cancel_input", p, 0, &out)
+	return out, err
 }
 
 // RemoveQueuedMessageCommand holds the parameters of "remove_queued_message".

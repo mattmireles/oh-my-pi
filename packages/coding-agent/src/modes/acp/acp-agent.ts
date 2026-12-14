@@ -3547,8 +3547,8 @@ export class AcpAgent implements Agent {
 			{
 				getModel: () => record.session.model,
 				isIdle: () => !record.session.isStreaming,
-				abort: () => {
-					void record.session.abort({ reason: USER_INTERRUPT_LABEL });
+				abort: reason => {
+					void record.session.abort({ reason });
 				},
 				hasPendingMessages: () => record.session.queuedMessageCount > 0,
 				shutdown: () => {},

@@ -14,7 +14,6 @@ import { type PrintModeOptions, runPrintMode } from "@oh-my-pi/pi-coding-agent/m
 import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import * as telemetryExport from "../../src/telemetry-export";
@@ -257,17 +256,17 @@ describe("print mode with an output schema", () => {
 		});
 		const code = await run(mock, {
 			onSession: session => {
-				// What an extension's `ctx.abort()` does (modes/runtime-init.ts).
 				const unsubscribe = session.subscribe(event => {
 					if (event.type !== "message_start" || event.message.role !== "assistant") return;
 					unsubscribe();
-					void session.abort({ reason: USER_INTERRUPT_LABEL });
+					session.extensionRunner!.createContext().abort("Tool limit reached");
 				});
 			},
 		});
 		expect(code).toBe(1);
 		expect(mock.calls).toHaveLength(1);
 		expect(stdout.join("")).toBe("");
+		expect(stderr.join("")).toContain("Automatic stop (extension): Tool limit reached");
 	});
 
 	it("prints a string that is valid as submitted instead of decoding it as JSON", async () => {

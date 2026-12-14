@@ -1486,7 +1486,10 @@ function repeatReadNotice(
 	entry.count++;
 	if (entry.count < REPEAT_READ_HINT_THRESHOLD) return;
 	const next = acceptsLineSelector(path) ? "use a narrower selector (path:A-B), or proceed" : "proceed";
-	return `[You have received this identical output ${entry.count} times. Re-reading '${path}' will not change it — ${next} with the edit.]`;
+	// A changing counter in model-visible text makes a stalled goal look productive.
+	// Raw reads keep their exact count in diagnostic metadata, outside the body.
+	const repeats = result.details?.raw ? `${entry.count} times` : `${REPEAT_READ_HINT_THRESHOLD} times or more`;
+	return `[You have received this identical output ${repeats}. Re-reading '${path}' will not change it — ${next} with the edit.]`;
 }
 
 /**

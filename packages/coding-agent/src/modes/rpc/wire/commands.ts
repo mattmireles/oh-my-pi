@@ -48,6 +48,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{ name: "steer", doc: "Queue a steering message.", params: { message: "string", "images?": IMAGES } },
 	{ name: "follow_up", doc: "Queue a follow-up message.", params: { message: "string", "images?": IMAGES } },
 	{
+		name: "cancel_input",
+		doc: "Withdraw a preparing input by request id without stopping the active turn. False if no longer pending.",
+		params: { requestId: "string" },
+		result: { cancelled: "boolean" },
+	},
+	{
 		name: "remove_queued_message",
 		doc: "Remove one pending queued message by its queue-chip text.",
 		params: { message: "string", queue: "QueuedMessageQueue" },
@@ -59,7 +65,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		params: { message: "string" },
 		result: "PromoteQueuedMessageResult",
 	},
-	{ name: "abort", doc: "Abort the current run." },
+	{
+		name: "abort",
+		doc: "Abort the current run.",
+		params: { "reason?": doc("string", "Automatic host stop reason. Omit for a user interrupt.") },
+		clientOmit: ["reason"],
+	},
 	{
 		name: "abort_and_prompt",
 		doc: "Abort the current run and submit a prompt; completed by its `prompt_result`.",

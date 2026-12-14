@@ -213,7 +213,7 @@ describe("AskTool form dialog", () => {
 		const outcome = ask({ formDialog: async () => undefined, abort });
 
 		await expect(outcome).rejects.toThrow(new ToolAbortError("Ask tool was cancelled by the user"));
-		expect(abort).toHaveBeenCalledTimes(1);
+		expect(abort).toHaveBeenCalledWith("Interrupted by user");
 	});
 
 	it("surfaces a failed form dialog as a tool error without aborting the turn", async () => {
@@ -596,6 +596,7 @@ describe("AskTool without an interactive UI", () => {
 			if (advertiseHeadlessAsk) await expect(outcome).rejects.toBeInstanceOf(ToolError);
 			else await expect(outcome).rejects.toThrow(new ToolAbortError("Ask tool requires interactive mode"));
 			expect(abort).toHaveBeenCalledTimes(advertiseHeadlessAsk ? 0 : 1);
+			if (!advertiseHeadlessAsk) expect(abort).toHaveBeenCalledWith("Ask tool requires interactive mode");
 		},
 	);
 });

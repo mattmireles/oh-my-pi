@@ -27,6 +27,16 @@ import type { RpcPromptError, RpcPromptResultFrame, RpcPromptStatus } from "./rp
 /** A prompt accepted by RPC mode whose `prompt_result` is still owed; see {@link RpcPromptResults.begin}. */
 export interface RpcPromptTicket {
 	readonly id: string | undefined;
+	readonly admission?: RpcInputAdmission;
+}
+
+/** A host can withdraw an input during preparation, never after its first irreversible action.
+ * Queue insertion and command dispatch close this gate synchronously. For a fresh turn the
+ * early prompt ACK is not that boundary: the model can still be in usage preflight. */
+interface RpcInputAdmission {
+	readonly signal: AbortSignal;
+	commit(): void;
+	close(): void;
 }
 
 interface RunOutcome {
@@ -74,6 +84,7 @@ interface OpenPrompt {
 export class RpcPromptResults {
 	#agentStarts = 0;
 	#open = new Map<RpcPromptTicket, OpenPrompt>();
+	#preparing = new Map<string, AbortController>();
 	readonly #session: SessionSettleState;
 	readonly #output: (frame: RpcPromptResultFrame) => void;
 	readonly #scheduledTurn: RpcScheduledTurnProbe | undefined;
@@ -115,9 +126,35 @@ export class RpcPromptResults {
 		this.#settledWithoutRun = hooks?.settledWithoutRun;
 	}
 
+	prepare(id: string | undefined): RpcInputAdmission | undefined {
+		if (!id) return undefined;
+		if (this.#preparing.has(id)) throw new Error("Input request id already in use");
+		const controller = new AbortController();
+		this.#preparing.set(id, controller);
+		const close = () => {
+			if (this.#preparing.get(id) === controller) this.#preparing.delete(id);
+		};
+		return {
+			signal: controller.signal,
+			commit: () => {
+				controller.signal.throwIfAborted();
+				close();
+			},
+			close,
+		};
+	}
+
+	cancelInput(id: string): boolean {
+		const input = this.#preparing.get(id);
+		if (!input) return false;
+		this.#preparing.delete(id);
+		input.abort(new PromptDroppedError());
+		return true;
+	}
+
 	/** Open a ticket before the prompt starts any work. Close it with exactly one report or {@link discard}. */
 	begin(id: string | undefined): RpcPromptTicket {
-		const ticket: RpcPromptTicket = { id };
+		const ticket: RpcPromptTicket = { id, admission: this.prepare(id) };
 		this.#open.set(ticket, {
 			startsAtBegin: this.#agentStarts,
 			refusalAtBegin: this.#costCapRefusal?.(),
@@ -129,6 +166,7 @@ export class RpcPromptResults {
 
 	/** Drop a ticket whose command was rejected before it was accepted (no `prompt_result` is owed). */
 	discard(ticket: RpcPromptTicket): void {
+		ticket.admission?.close();
 		this.#open.delete(ticket);
 	}
 
@@ -272,6 +310,7 @@ export class RpcPromptResults {
 
 	#report(ticket: RpcPromptTicket, agentInvoked: boolean, outcome: RunOutcome): void {
 		if (!this.#open.delete(ticket)) return;
+		ticket.admission?.close();
 		// A prompt command's response is written after the handler's remaining
 		// microtasks; deferring to the next macrotask keeps every prompt_result
 		// behind the response for the same id and lets queue drains land before
@@ -419,6 +458,7 @@ export function reportPromptResult(input: {
 			else input.results.completeLocal(input.ticket);
 		})
 		.catch(cause => {
+			if (input.ticket.admission?.signal.aborted) return input.results.dropped(input.ticket);
 			if (cause instanceof PromptDroppedError) return input.results.dropped(input.ticket, cause.refusal);
 			const error = toError(cause);
 			input.onError(error);

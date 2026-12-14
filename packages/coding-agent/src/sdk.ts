@@ -264,6 +264,7 @@ import { recoverInlineSloppyEdit } from "./session/inline-edit-recovery";
 import { PersistentThinking } from "./session/persistent-thinking";
 import {
 	type CustomMessage,
+	automaticStopReason,
 	convertToLlm,
 	LSP_LATE_DIAGNOSTIC_MESSAGE_TYPE,
 	replaceLlmImagesWithText,
@@ -4423,8 +4424,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			model: agent.state.model,
 			isIdle: () => !session.isStreaming,
 			hasQueuedMessages: () => session.queuedMessageCount > 0,
-			abort: () => {
-				session.abort({ reason: USER_INTERRUPT_LABEL });
+			abort: (reason?: string) => {
+				void session.abort({
+					reason: reason === USER_INTERRUPT_LABEL ? reason : automaticStopReason("tool", reason),
+				});
 			},
 			settings,
 			localProtocolOptions,

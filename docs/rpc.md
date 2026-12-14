@@ -137,7 +137,8 @@ Important edge behavior from runtime:
 - `{ id?, type: "follow_up", message: string, images?: ImageContent[] }`
 - `{ id?, type: "remove_queued_message", message: string, queue: "steering" | "followUp" }`
 - `{ id?, type: "promote_queued_message", message: string }`
-- `{ id?, type: "abort" }`
+- `{ id?, type: "abort", reason?: string }` — omit `reason` for a user Stop. For an automatic cancellation, supply an operator-facing explanation. The transcript identifies the host as the source. Both forms pause active goals.
+- `{ id?, type: "cancel_input", requestId: string }` → `{ cancelled: boolean }`. When `ready.capabilities.inputCancellation` is true, withdraw one preparing `prompt`, `steer` or `follow_up` by its original unique request ID. An idle prompt can still be withdrawn during startup after its early acknowledgement. A queued message, dispatched command or live turn is never interrupted. False means the request is no longer pending or unknown, not permission to resend. Never substitute `abort` on an older engine.
 - `{ id?, type: "abort_and_prompt", message: string, images?: ImageContent[] }`
 - `{ id?, type: "abort_and_restore_queue" }`
 - `{ id?, type: "abort_and_deliver_queue" }`
@@ -658,9 +659,7 @@ turn, sent as a hidden `goal-continuation` message.
 - `abort` stops continuation before the abort takes effect and pauses the
   interrupted goal, so a later prompt does not restart it; only `goal resume` does
   (or `drop` and a new `create`).
-- Continuation also stops after a goal turn with no new tool activity. The next
-  turn that is not itself a goal continuation (a host prompt, steer or follow-up,
-  for example) re-arms it.
+- A continuation with no tool activity, the same calls and results as its predecessor, or a refusal to start while idle pauses the goal. A visible `goal-stalled` message explains why. Only `goal resume` restarts that goal; a room delivery or background wake does not.
 - A session change leaves the previous goal and its tool behind and restores a goal
   journaled in the target session. This covers `new_session`, `switch_session`,
   `branch`, `fork` and `open_session`, and the same changes made by extension commands. As

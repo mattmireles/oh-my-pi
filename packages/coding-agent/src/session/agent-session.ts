@@ -522,6 +522,9 @@ import {
 	BACKGROUND_TAN_DISPATCH_MESSAGE_TYPE,
 	TAN_RESULT_MESSAGE_TYPE,
 	RESTORED_SUBAGENTS_MESSAGE_TYPE,
+	automaticStopReason,
+	isAutomaticStopReason,
+	isDeliberateAbort,
 	isEmptyErrorTurn,
 	isInterruptReason,
 	titleContextWordCount,
@@ -1937,16 +1940,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * IRC wake, a background delivery, a continuation), so it takes the next turn instead of
 	 * failing busy. Returns at once while another client prompt is in flight: that stays busy.
 	 */
-	async #waitOutAgentStartedRuns(): Promise<void> {
+	async #waitOutAgentStartedRuns(signal?: AbortSignal): Promise<void> {
 		while (this.isStreaming && this.#clientPromptInFlightCount <= 1 && !this.#isDisposed) {
+			signal?.throwIfAborted();
 			// Agent activity outside any in-flight bracket has no drain to wake on.
 			if (this.#promptInFlightCount === 0) {
-				await this.agent.waitForIdle();
+				await untilAborted(signal, this.agent.waitForIdle());
 				continue;
 			}
 			const { promise, resolve } = Promise.withResolvers<void>();
 			this.#inFlightDrainWaiters.add(resolve);
-			await promise;
+			try {
+				await untilAborted(signal, promise);
+			} finally {
+				this.#inFlightDrainWaiters.delete(resolve);
+			}
 		}
 	}
 
@@ -2556,11 +2564,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Remove the queued messages an abort must not auto-resume on and return them in queue
 	 *  order: the agent work an editor-restoring interrupt withdrew ({@link clearQueue} with
-	 *  `forInterrupt`), and on a user interrupt also advisor cards. Real user input stays queued.
+	 *  `forInterrupt`), and on a deliberate stop also advisor cards. Real user input stays queued.
 	 *  Synchronous and await-free so it runs before the abort path polls the queue. */
-	#extractInterruptedQueuedMessages(userInterrupt: boolean): AgentMessage[] {
+	#extractInterruptedQueuedMessages(deliberateStop: boolean): AgentMessage[] {
 		const interrupted = (m: AgentMessage) =>
-			this.#interruptWithdrawnMessages.has(m) || (userInterrupt && isAdvisorCard(m));
+			this.#interruptWithdrawnMessages.has(m) || (deliberateStop && isAdvisorCard(m));
 		const steering = this.agent.peekSteeringQueue();
 		const followUp = this.agent.peekFollowUpQueue();
 		const extracted = [...steering, ...followUp].filter(interrupted);
@@ -6331,7 +6339,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				return;
 			}
 			// A turn that ended on its own (not the interrupt's aborted message) closes the stopped run.
-			if (!isUserInterruptAbort(msg)) this.#turnSettledSinceUserInterrupt = true;
+			if (!isDeliberateAbort(msg)) this.#turnSettledSinceUserInterrupt = true;
 			if (msg.stopReason !== "aborted" && msg.stopReason !== "error") this.#maybeRefreshTitleAfterPrompts();
 
 			const yieldOnThisMessage = this.#assistantEndedWithSuccessfulYield(msg);
@@ -10810,6 +10818,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		outcome: PromptDispatchOutcome,
 		followUps: PromptFollowUps | undefined,
 	): Promise<boolean> {
+		const admission = options?.admission;
+		admission?.signal.throwIfAborted();
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		// Slash/custom-command handling below rewrites `text`; keep the original
 		// so a dropped prompt is handed back exactly as the user typed it.
@@ -10842,7 +10852,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// Handle extension commands first (execute immediately, even during streaming)
 		if (expandPromptTemplates && text.startsWith("/")) {
 			if (options?.runCommands !== false) {
-				const command = await this.#tryExecuteExtensionCommand(text, options?.onPromptAdmitted);
+				const command = await this.#tryExecuteExtensionCommand(text, () => {
+					admission?.commit();
+					options?.onPromptAdmitted?.();
+				});
 				if (command) {
 					// Queued only now, so whatever the command sent runs before them. A failed
 					// command hands them back with itself instead of letting them run without it.
@@ -10852,7 +10865,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				}
 
 				// Try custom commands (TypeScript slash commands)
-				const customResult = await this.#tryExecuteCustomCommand(text);
+				admission?.signal.throwIfAborted();
+				const customResult = await this.#tryExecuteCustomCommand(text, admission?.commit);
 				if (customResult !== null) {
 					if (customResult === "") {
 						followUps?.release();
@@ -10899,7 +10913,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 		// A turn the agent started on its own (an IRC wake, a background delivery, a continuation)
 		// does not make a prompt that asked for a turn of its own busy: it takes the next turn.
-		if (!options?.streamingBehavior) await this.#waitOutAgentStartedRuns();
+		if (!options?.streamingBehavior) await this.#waitOutAgentStartedRuns(admission?.signal);
+		admission?.signal.throwIfAborted();
 
 		// A `^` mention in a non-synthetic prompt mints a new alias. The hidden
 		// session-agent notice (which tells the model about the alias) must ride
@@ -10932,6 +10947,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// dropped instead of queued (same contract as the idle drop below).
 			const queueGeneration = this.#promptGeneration;
 			const queued = await this.#queueUserMessage(expandedText, options?.images, streamingBehavior, {
+				admission,
 				timestamp: submittedAt,
 				attribution: promptAttribution,
 				prependMessages: prependNotices,
@@ -10988,7 +11004,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 
 		// An agent-started run may have begun during the awaits above.
-		if (!options?.streamingBehavior) await this.#waitOutAgentStartedRuns();
+		if (!options?.streamingBehavior) await this.#waitOutAgentStartedRuns(admission?.signal);
+		admission?.signal.throwIfAborted();
 		// abort() bumps #promptGeneration and can land while waiting or while image
 		// normalization above is still in flight. #promptWithMessage below
 		// captures its own generation fresh at entry, so it cannot see this race and
@@ -11017,6 +11034,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				throw new AgentBusyError();
 			}
 			const queued = await this.#queueUserMessage(expandedText, imagesWithKeptVideos, streamingBehavior, {
+				admission,
 				timestamp: submittedAt,
 				attribution: promptAttribution,
 				prependMessages: prependNotices,
@@ -11130,7 +11148,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "attribution">,
 		options?: Pick<
 			PromptOptions,
-			"streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "followUps" | "throwOnDrop"
+			"streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "followUps" | "throwOnDrop" | "admission"
 		> & {
 			queueChipText?: string;
 			queueOnly?: boolean;
@@ -11144,7 +11162,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "attribution">,
 		options?: Pick<
 			PromptOptions,
-			"streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "followUps" | "throwOnDrop"
+			"streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "followUps" | "throwOnDrop" | "admission"
 		> & {
 			queueChipText?: string;
 			queueOnly?: boolean;
@@ -11202,7 +11220,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		options:
 			| (Pick<
 					PromptOptions,
-					"streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "followUps" | "throwOnDrop"
+					"streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "followUps" | "throwOnDrop" | "admission"
 			  > & {
 					queueChipText?: string;
 					queueOnly?: boolean;
@@ -11212,6 +11230,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		outcome: PromptDispatchOutcome,
 		followUps: PromptFollowUps | undefined,
 	): Promise<boolean> {
+		options?.admission?.signal.throwIfAborted();
 		// A prompt that lands on a queue reaches the agent there: its follow-ups queue right behind it.
 		const onPromptQueuedAdmitted = followUps
 			? () => {
@@ -11249,6 +11268,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 
 			const queued = await this.#queueCustomMessage(message, streamingBehavior, {
+				admission: options?.admission,
 				queueChipText: options?.queueChipText,
 				prependMessages: queuedNotices,
 				onPromptAdmitted: onPromptQueuedAdmitted,
@@ -11301,6 +11321,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				throw new AgentBusyError();
 			}
 			const queued = await this.#queueCustomMessage(message, streamingBehavior, {
+				admission: options?.admission,
 				queueChipText: options?.queueChipText,
 				preprocessed: { content: preparedMessage.content },
 				prependMessages: queuedNotices,
@@ -11515,7 +11536,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const basePreparation = await this.#tools.buildSystemPromptForAgentStart(recallText, isCurrent, signal);
 			laps.lap("systemPromptMs");
 			if (!isCurrent()) return cancelled;
-			const result = await this.#extensionRunner?.emitBeforeAgentStart(prompt, images, basePreparation.systemPrompt);
+			const result = await this.#extensionRunner?.emitBeforeAgentStart(
+				prompt,
+				images,
+				basePreparation.systemPrompt,
+				"prompt",
+				signal,
+			);
 			laps.lap("hooksMs");
 			if (!isCurrent()) return cancelled;
 			// Overrides are opaque replacements, not string patches. Re-run only policy preparation
@@ -11598,7 +11625,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		expandedText: string,
 		options?: Pick<
 			PromptOptions,
-			"toolChoice" | "images" | "skipCompactionCheck" | "solutionSpace" | "onPromptAdmitted"
+			"toolChoice" | "images" | "skipCompactionCheck" | "solutionSpace" | "onPromptAdmitted" | "admission"
 		> & {
 			prependMessages?: AgentMessage[];
 			skipPostPromptRecoveryWait?: boolean;
@@ -11618,9 +11645,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#promptSequence++;
 		const setupAbort = new AbortController();
 		this.#promptSetupAbortController = setupAbort;
+		const admission = options?.admission;
+		const setupSignal = admission ? AbortSignal.any([setupAbort.signal, admission.signal]) : setupAbort.signal;
 		try {
+			admission?.signal.throwIfAborted();
 			options?.onPromptAdmitted?.();
-			await this.#recovery.maybeRestoreRetryFallbackPrimary(setupAbort.signal);
+			await this.#recovery.maybeRestoreRetryFallbackPrimary(setupSignal);
 			// Auto-prewalk: return from the previous task's handoff before the usage preflight checks the model,
 			// then judge this task alongside the rest of setup; the decision is applied right before dispatch.
 			// When `escalate` can move the task to its planner, that settles first, so setup runs on the planner.
@@ -11632,16 +11662,20 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (refusal) return refusal;
 			// Auto-parallel splits typed prompts only; a skill prompt's body is instructions, not a list of tasks.
 			const autoParallel =
-				userTask && message.role === "user" ? this.#autoParallel.start(expandedText, setupAbort.signal) : undefined;
+				userTask && message.role === "user" ? this.#autoParallel.start(expandedText, setupSignal) : undefined;
 			const autoPrewalk = userTask
 				? await this.#prewalk.classifyAuto(
 						expandedText,
-						setupAbort.signal,
+						setupSignal,
 						message,
-						() => this.#promptGeneration === generation,
+						() => this.#promptGeneration === generation && !setupSignal.aborted,
 					)
 				: undefined;
-			if (!(await logger.time("prompt:usagePreflight", () => this.#runUsageAwarePreflightForNextModelCall())))
+			if (
+				!(await logger.time("prompt:usagePreflight", () =>
+					this.#runUsageAwarePreflightForNextModelCall(setupSignal),
+				))
+			)
 				return false;
 			// Flush any pending bash messages before the new prompt
 			await this.#bash.flushPending();
@@ -11681,8 +11715,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const missingReason = refreshFailure
 				? `could not refresh the ${model.provider} login`
 				: `no credential for ${model.provider}`;
-			if (!apiKey && !(await this.#recovery.applyMissingCredentialFallback(setupAbort.signal, missingReason))) {
-				if (setupAbort.signal.aborted) return false;
+			if (!apiKey && !(await this.#recovery.applyMissingCredentialFallback(setupSignal, missingReason))) {
+				if (setupSignal.aborted) return false;
 				if (refreshFailure) {
 					const cause =
 						(refreshFailure.cause instanceof Error && refreshFailure.cause.message) || refreshFailure.message;
@@ -11746,7 +11780,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 			// Early bail-out: if a newer abort/prompt cycle started during setup,
 			// return before mutating shared state (nextTurn messages, system prompt).
-			if (this.#promptGeneration !== generation) {
+			if (setupSignal.aborted || this.#promptGeneration !== generation) {
 				return false;
 			}
 
@@ -11770,7 +11804,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 						? getEditStore(this.#evalToolSession)
 						: (this.editStore ??= new EditStore()),
 					keepMediaFile: (absolutePath, kind) => persistSessionMediaFile(absolutePath, kind, this.sessionManager),
-					signal: setupAbort.signal,
+					signal: setupSignal,
 				});
 				// Attached-file images follow images.noAutoResize for the WebP pass too; other payloads keep the cap.
 				for (const fileMentionMessage of fileMentionMessages) {
@@ -11779,7 +11813,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 
 			const preparation = await logger.time("prompt:prepareAgentStart", () =>
-				this.#prepareAgentStart(message, expandedText, options?.images, generation, setupAbort.signal, "direct"),
+				this.#prepareAgentStart(message, expandedText, options?.images, generation, setupSignal, "direct"),
 			);
 			const preparedMessages = preparation.commit();
 			if (!preparedMessages) return false;
@@ -11849,6 +11883,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					if (eager >= 0) messages.splice(eager, 1);
 				}
 			}
+			admission?.signal.throwIfAborted();
 			// Consume the mount notice only when its previewed revision still holds.
 			// A mount delta or catalog rebuild during the await invalidates it: any
 			// additions carried by the delivered base are recorded as announced,
@@ -11926,15 +11961,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				}
 			}
 			try {
-				const run = this.#recovery.promptAgentWithIdleRetry(messages, agentPromptOptions, () => {
-					// `agent.prompt` claims streaming synchronously before its
-					// first await: this callback fires exactly when THIS
-					// client-owned run goes live (never on a busy-retry that
-					// waits behind an autonomous run) — wake steers parked on
-					// the dispatch so they admit into the run they targeted.
-					this.#wakeDispatchLiveWaiters();
-					options?.followUpBatch?.release();
-				});
+				const run = this.#recovery.promptAgentWithIdleRetry(
+					messages,
+					agentPromptOptions,
+					() => {
+						admission?.commit();
+						// `agent.prompt` claims streaming synchronously before its
+						// first await: this callback fires exactly when THIS
+						// client-owned run goes live (never on a busy-retry that
+						// waits behind an autonomous run) — wake steers parked on
+						// the dispatch so they admit into the run they targeted.
+						this.#wakeDispatchLiveWaiters();
+						options?.followUpBatch?.release();
+					},
+					admission?.signal,
+				);
 				await run;
 			} finally {
 				this.#stats.setPendingSnapshot(undefined);
@@ -12043,8 +12084,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			model: this.model ?? undefined,
 			models: createExtensionModelQuery(this.#modelRegistry, this.settings, () => this.model ?? undefined),
 			isIdle: () => !this.isStreaming,
-			abort: () => {
-				void this.abort();
+			abort: reason => {
+				void this.abort({ reason: automaticStopReason("extension", reason) });
 			},
 			hasPendingMessages: () => this.queuedMessageCount > 0,
 			shutdown: () => {
@@ -12123,7 +12164,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * Try to execute a custom command. Returns the prompt string if found, null otherwise.
 	 * If the command returns void, returns empty string to indicate it was handled.
 	 */
-	async #tryExecuteCustomCommand(text: string): Promise<string | null> {
+	async #tryExecuteCustomCommand(text: string, onRouted?: () => void): Promise<string | null> {
 		if (this.#customCommands.length === 0 && this.#mcpPromptCommands.length === 0) return null;
 
 		// Parse command name and args
@@ -12137,6 +12178,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#mcpPromptCommands.find(c => c.command.name === commandName);
 		if (!loaded) return null;
 
+		onRouted?.();
 		// Get command context from extension runner (includes session control methods)
 		const baseCtx = this.#createCommandContext();
 		const controller = new AbortController();
@@ -12191,6 +12233,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// the operator's submission, not after the vision-model description.
 		const submittedAt = Date.now();
 		const preparing = this.#queueUserMessage(expanded, images, "steer", {
+			admission: options?.admission,
 			timestamp: submittedAt,
 			attribution: options?.attribution,
 			richText: expanded === text ? options?.richText : undefined,
@@ -12257,6 +12300,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const submittedAt = Date.now();
 		if (!options?.synthetic) {
 			await this.#queueUserMessage(expandedText, images, "followUp", {
+				admission: options?.admission,
 				timestamp: submittedAt,
 				attribution: options?.attribution,
 				richText: expandedText === text ? options?.richText : undefined,
@@ -12410,6 +12454,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			 *  it later. Defaults to `text` (the common case: no transformation ran,
 			 *  so raw and queued content are identical). */
 			rawText?: string;
+			admission?: PromptOptions["admission"];
 			/** Original structured prompt for raw queue admission, or a previously prepared input. */
 			richText?: readonly RichTextPart[];
 			audios?: AudioContent[];
@@ -12525,6 +12570,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 		if (mode === "aside") {
 			if (await this.#sessionGenerationChanged(sessionGeneration)) return false;
+			options?.admission?.commit();
 			const records: AgentMessage[] = [...prependMessages, ...attachmentSourceNotices];
 			const userMessage: AgentMessage = {
 				role: "user",
@@ -12547,6 +12593,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 		// The session-agent notice rides in prependMessages (from prompt() or
 		// #expandQueuedMentions), so it arrives alongside the user message in the same turn (#14093).
+		options?.admission?.commit();
 		const queued = this.#pushQueuedUserMessage(
 			mode,
 			[...prependMessages, ...attachmentSourceNotices],
@@ -13136,6 +13183,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "attribution">,
 		deliverAs: "steer" | "followUp" | "aside",
 		options?: {
+			admission?: PromptOptions["admission"];
 			queueChipText?: string;
 			/** Content already normalized by the caller; skips re-normalizing. */
 			preprocessed?: { content: CustomMessage<T>["content"] };
@@ -13178,6 +13226,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			: await this.#normalizeAgentMessageImages(appMessage);
 		if (deliverAs === "aside") {
 			if (await this.#sessionGenerationChanged(sessionGeneration)) return false;
+			options?.admission?.commit();
 			// Non-interrupting: rides the same step-boundary aside poll as
 			// sendCustomMessage's streaming aside branch — not an agent-core queue
 			// entry, so no drain-retry latch and no idle-queue drain scheduling.
@@ -13190,6 +13239,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#resumeStrandedIrcAsides();
 			return true;
 		}
+		options?.admission?.commit();
 		this.#allowQueuedMessageDrainRetry();
 		// Keyword notices and their user message must enter the queue in one synchronous phase.
 		if (deliverAs === "followUp") {
@@ -14700,12 +14750,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}): Promise<void> {
 		while (this.#projectMoveInput) await this.#projectMoveInput.promise;
 		const userInterrupt = isInterruptReason(options?.reason);
+		const deliberateStop = userInterrupt || isAutomaticStopReason(options?.reason);
 		this.#pendingAbortErrorId = userInterrupt ? AIError.create(AIError.Flag.UserInterrupt) : undefined;
 		// Latch only when the interrupt stops something; an idle Esc would otherwise fold
 		// every later background completion for the rest of the session. A paused run counts:
 		// stopping it ends the wait, so the jobs it awaited fold their results into context.
 		const pausedRun = this.#runActive && !this.isStreaming;
-		if (userInterrupt && (this.isStreaming || this.agent.hasQueuedMessages() || pausedRun)) {
+		if (deliberateStop && (this.isStreaming || this.agent.hasQueuedMessages() || pausedRun)) {
 			this.#advisors.autoResumeSuppressed = true;
 			// The post-turn unwind (`isStreaming` without a live loop) already settled its turn.
 			if (this.agent.state.isStreaming || this.agent.hasQueuedMessages() || pausedRun) {
@@ -14713,10 +14764,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 		}
 		// Pull the agent work an editor-restoring interrupt withdrew (clearQueue({ forInterrupt:
-		// true })), and on a user interrupt advisor concerns, out of the steer/follow-up queues
+		// true })), and on a deliberate stop advisor concerns, out of the steer/follow-up queues
 		// before any await so the post-abort stranded-message drain can't auto-resume the run on
 		// them. They are recorded in the transcript once the agent settles (below).
-		const strandedMessages = this.#extractInterruptedQueuedMessages(userInterrupt);
+		const strandedMessages = this.#extractInterruptedQueuedMessages(deliberateStop);
 		// Session switch/compact paths disconnect first; explicit aborts should
 		// leave any queued steer/follow-up visible for the user rather than
 		// auto-starting a fresh turn during cleanup.
@@ -18335,8 +18386,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			model: this.model,
 			isIdle: () => !this.isStreaming,
 			hasQueuedMessages: () => this.queuedMessageCount > 0,
-			abort: () => {
-				this.agent.abort();
+			abort: reason => {
+				this.agent.abort(reason === USER_INTERRUPT_LABEL ? reason : automaticStopReason("tool", reason));
 			},
 			settings: this.settings,
 			ui: uiContext,

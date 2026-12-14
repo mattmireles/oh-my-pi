@@ -59,7 +59,7 @@ export interface WireToolContext {
 	readonly model: Model | undefined;
 	readonly idle: boolean;
 	readonly queued: boolean;
-	readonly abort: () => void;
+	readonly abort: CustomToolContext["abort"];
 	readonly settings: Settings | undefined;
 	readonly localProtocolOptions: LocalProtocolOptions | undefined;
 	readonly autoApprove: boolean | undefined;
@@ -222,7 +222,7 @@ function encodeToolContext(ctx: CustomToolContext): WireToolContext {
 		model: ctx.model,
 		idle: ctx.isIdle(),
 		queued: ctx.hasQueuedMessages(),
-		abort: () => abort(),
+		abort: reason => abort(reason),
 		settings: sendableSettings(ctx.settings),
 		localProtocolOptions: ctx.localProtocolOptions,
 		autoApprove: ctx.autoApprove,
@@ -249,9 +249,9 @@ function decodeToolContext(data: unknown): CustomToolContext {
 		model: data.model,
 		isIdle: () => idle,
 		hasQueuedMessages: () => queued,
-		abort: () => {
+		abort: reason => {
 			// The sender's abort is a remote call; its link may already be closing.
-			Promise.resolve(abort()).catch((error: unknown) =>
+			Promise.resolve(abort(reason)).catch((error: unknown) =>
 				logger.debug("Cross-thread tool abort failed", { error: String(error) }),
 			);
 		},

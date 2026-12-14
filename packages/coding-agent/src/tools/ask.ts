@@ -57,6 +57,7 @@ import askResultTemplate from "../prompts/tools/ask-result.md" with { type: "tex
 import askSplitRadioGroupsTemplate from "../prompts/tools/ask-split-radio-groups.md" with { type: "text" };
 import askBooldeckInvalidTemplate from "../prompts/tools/ask-booldeck-invalid.md" with { type: "text" };
 import { renderAttachmentSourceNotice } from "../session/attachment-source-notice";
+import { USER_INTERRUPT_LABEL } from "../session/transcript/messages";
 import { cfgSpeechEnabled } from "../tts/settings";
 import { vocalizer } from "../tts/vocalizer";
 import { describeAttachedImagesForTextModel, shouldDescribeImagesForTextModel } from "../utils/image-vision-fallback";
@@ -587,8 +588,9 @@ export class AskTool implements AgentTool<typeof askSchema, AskToolDetails>, Fil
 			// prompt-cache prefix. Aborting would end its run with no final answer, and the
 			// parent would receive an empty result; let the model put the question there.
 			if (this.session.advertiseHeadlessAsk) throw new ToolError(HEADLESS_FORK_ASK_ERROR);
-			context?.abort();
-			throw new ToolAbortError("Ask tool requires interactive mode");
+			const reason = "Ask tool requires interactive mode";
+			context?.abort(reason);
+			throw new ToolAbortError(reason);
 		}
 
 		const html = recoverAskHtml(params);
@@ -652,7 +654,7 @@ export class AskTool implements AgentTool<typeof askSchema, AskToolDetails>, Fil
 		};
 		const cancelAsk = (): never => {
 			if (userSteering.signal.aborted) throw abortError();
-			context.abort();
+			context.abort(USER_INTERRUPT_LABEL);
 			throw new ToolAbortError("Ask tool was cancelled by the user");
 		};
 

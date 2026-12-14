@@ -512,6 +512,9 @@ export interface AgentSessionConfig {
 
 /** Options for AgentSession.prompt(). */
 export interface PromptOptions {
+	/** Withdraw only this input before it joins a queue, starts a command or reaches the agent.
+	 * `commit` runs synchronously at that boundary. Never forward this signal into a running turn. */
+	admission?: { signal: AbortSignal; commit(): void };
 	/** The submitted document. The string input is only its routing projection. */
 	richText?: readonly RichTextPart[];
 	/** Original submission time when the host has already displayed the prompt. */
@@ -615,6 +618,7 @@ export type PromptFollowUp =
 
 /** Options for AgentSession.followUp(). */
 export interface FollowUpOptions {
+	admission?: PromptOptions["admission"];
 	/** Structured prompt brought back to the editor on dequeue. */
 	richText?: readonly RichTextPart[];
 	/** Audio recording attachments. */
@@ -631,6 +635,7 @@ export interface FollowUpOptions {
 
 /** Options for AgentSession.steer(). */
 export interface SteerOptions {
+	admission?: PromptOptions["admission"];
 	/** Structured prompt brought back to the editor on dequeue. */
 	richText?: readonly RichTextPart[];
 	/** Audio recording attachments. */

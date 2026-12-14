@@ -90,6 +90,18 @@ const { session } = await createAgentSession({
 	// next session_switch hook start one (/goaltest-hook-turn, /goaltest-release-hook).
 	extensions: [
 		pi => {
+			const stop = Bun.env.GOAL_RPC_EXTENSION_STOP;
+			if (stop === "tool_call" || stop === "unnamed") {
+				pi.on("tool_call", (_event, ctx) => {
+					const reason = "Tool limit reached";
+					ctx.abort(stop === "unnamed" ? undefined : reason);
+					return { block: true, reason };
+				});
+			} else if (stop === "turn_end") {
+				pi.on("turn_end", (event, ctx) => {
+					if (event.toolResults.length) ctx.abort("No progress");
+				});
+			}
 			pi.registerCommand("goaltest-vibe", {
 				description: "enter vibe mode",
 				handler: async () => {

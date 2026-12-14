@@ -322,6 +322,72 @@ describe("RPC session settlement over RpcClient", () => {
 		await removeWithRetries(directory);
 	});
 
+	test("withdraw a timed-out steer without aborting the active goal or its other queued message", async () => {
+		await client.start();
+		await client.goal("create", { objective: "Finish the long turn" });
+		const active = Promise.withResolvers<void>();
+		const held = Promise.withResolvers<void>();
+		const dropped = Promise.withResolvers<RpcPromptResultFrame>();
+		const offEvent = client.onEvent(event => {
+			if (event.type === "turn_start") active.resolve();
+		});
+		const offNotice = client.onSessionEvent(event => {
+			if (event.type === "notice" && event.message === "input held") held.resolve();
+		});
+		const offResult = client.onPromptResult(result => {
+			if (result.id === "withdraw") dropped.resolve(result);
+		});
+		try {
+			const running = await client.prompt("long turn");
+			await withTimeout(active.promise, 5_000, "No live turn");
+			const queued = await client.prompt("keep this", undefined, "followUp");
+			const steer = client.prompt("hold-input: stale", undefined, "steer", "withdraw");
+			await withTimeout(held.promise, 5_000, "Steer never reached admission");
+			expect(await client.cancelInput("unknown")).toEqual({ cancelled: false });
+			expect(await client.cancelInput(running)).toEqual({ cancelled: false });
+			expect(await client.cancelInput(queued)).toEqual({ cancelled: false });
+			expect(await client.cancelInput("withdraw")).toEqual({ cancelled: true });
+			expect(await client.cancelInput("withdraw")).toEqual({ cancelled: false });
+			await steer;
+			expect((await withTimeout(dropped.promise, 2_000, "No withdrawal result")).status).toBe("aborted");
+			expect(await client.getState()).toMatchObject({
+				isStreaming: true,
+				queuedMessageCount: 1,
+				goal: { goal: { status: "active" } },
+			});
+			expect((await client.removeQueuedMessage("keep this", "followUp")).removed).toBe(true);
+		} finally {
+			offEvent();
+			offNotice();
+			offResult();
+			await client.abort();
+		}
+	}, 30_000);
+
+	test("cancel_input withdraws acknowledged preflight and preserves the next submission", async () => {
+		await client.start();
+		const held = Promise.withResolvers<void>();
+		const dropped = Promise.withResolvers<RpcPromptResultFrame>();
+		const offNotice = client.onSessionEvent(event => {
+			if (event.type === "notice" && event.message === "start held") held.resolve();
+		});
+		const offResult = client.onPromptResult(result => dropped.resolve(result));
+		try {
+			const id = await client.prompt("hold-start: cancel before publishing");
+			await withTimeout(held.promise, 5_000, "Prompt never reached preflight");
+			expect(await client.cancelInput(id)).toEqual({ cancelled: true });
+			expect(await withTimeout(dropped.promise, 2_000, "No prompt_result")).toMatchObject({ id, status: "aborted" });
+			await client.waitForSettled(3_000);
+			await client.promptAndWait("next");
+			const messages = JSON.stringify(await client.getMessages());
+			expect(messages).not.toContain("hold-start:");
+			expect(messages).toContain("next");
+		} finally {
+			offNotice();
+			offResult();
+		}
+	}, 30_000);
+
 	test("waitForSettled resolves after abort drops an admitted prompt before agent_start", async () => {
 		await client.start();
 		let agentStarted = false;

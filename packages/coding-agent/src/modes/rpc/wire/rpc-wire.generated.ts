@@ -1313,6 +1313,7 @@ export type RpcAgentEvent = AgentStartEvent | AgentEndEvent | TurnStartEvent | T
 export interface RpcReconnectCapabilities {
 	durableMessageIds?: boolean;
 	pendingInteractions?: boolean;
+	inputCancellation?: boolean;
 }
 
 /** First frame after startup; transport fields are absent on servers without protocol v2. */
@@ -1861,6 +1862,14 @@ export interface FollowUpParams {
 	images?: ImageContent[];
 }
 
+export interface CancelInputParams {
+	requestId: string;
+}
+
+export interface CancelInputResult {
+	cancelled: boolean;
+}
+
 export interface RemoveQueuedMessageParams {
 	message: string;
 	queue: QueuedMessageQueue;
@@ -1868,6 +1877,11 @@ export interface RemoveQueuedMessageParams {
 
 export interface PromoteQueuedMessageParams {
 	message: string;
+}
+
+export interface AbortParams {
+	/** Automatic host stop reason. Omit for a user interrupt. */
+	reason?: string;
 }
 
 export interface AbortAndPromptParams {
@@ -2295,9 +2309,10 @@ export interface RpcWireCommands {
 	prompt: { params: PromptParams; result: PromptAck };
 	steer: { params: SteerParams; result: undefined };
 	follow_up: { params: FollowUpParams; result: undefined };
+	cancel_input: { params: CancelInputParams; result: CancelInputResult };
 	remove_queued_message: { params: RemoveQueuedMessageParams; result: RemoveQueuedMessageResult };
 	promote_queued_message: { params: PromoteQueuedMessageParams; result: PromoteQueuedMessageResult };
-	abort: { params: undefined; result: undefined };
+	abort: { params: AbortParams; result: undefined };
 	abort_and_prompt: { params: AbortAndPromptParams; result: undefined };
 	abort_and_restore_queue: { params: undefined; result: AbortAndRestoreQueueResult };
 	abort_and_deliver_queue: { params: undefined; result: AbortAndDeliverQueueResult };

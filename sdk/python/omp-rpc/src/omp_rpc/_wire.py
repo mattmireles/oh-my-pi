@@ -1543,6 +1543,7 @@ class QueueUpdateEvent:
 class RpcReconnectCapabilities:
     durable_message_ids: bool | None = None
     pending_interactions: bool | None = None
+    input_cancellation: bool | None = None
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1995,6 +1996,11 @@ class HostUriSchemeDefinition:
 @dataclass(slots=True, frozen=True, kw_only=True)
 class NegotiateProtocolResult:
     protocol_version: int
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class CancelInputResult:
+    cancelled: bool
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -3271,6 +3277,7 @@ def parse_rpc_reconnect_capabilities(value: object, path: str = "RpcReconnectCap
     return RpcReconnectCapabilities(
         durable_message_ids=optional(payload, "durableMessageIds", decode_bool, path),
         pending_interactions=optional(payload, "pendingInteractions", decode_bool, path),
+        input_cancellation=optional(payload, "inputCancellation", decode_bool, path),
     )
 
 
@@ -3767,6 +3774,13 @@ def parse_negotiate_protocol_result(value: object, path: str = "NegotiateProtoco
     )
 
 
+def parse_cancel_input_result(value: object, path: str = "CancelInputResult") -> CancelInputResult:
+    payload = expect_object(value, path)
+    return CancelInputResult(
+        cancelled=required(payload, "cancelled", decode_bool, path),
+    )
+
+
 def parse_abort_and_deliver_queue_result(value: object, path: str = "AbortAndDeliverQueueResult") -> AbortAndDeliverQueueResult:
     payload = expect_object(value, path)
     return AbortAndDeliverQueueResult(
@@ -3961,6 +3975,12 @@ class WireClient:
         if images is not None:
             params["images"] = list(images)
         self._command("follow_up", params)
+
+    def cancel_input(self, request_id: str) -> CancelInputResult:
+        """Withdraw a preparing input by request id without stopping the active turn. False if no longer pending."""
+        params: dict[str, object] = {}
+        params["requestId"] = request_id
+        return parse_cancel_input_result(self._command("cancel_input", params), "cancel_input")
 
     def remove_queued_message(self, message: str, queue: QueuedMessageQueue) -> RemoveQueuedMessageResult:
         """Remove one pending queued message by its queue-chip text."""
@@ -4772,6 +4792,7 @@ __all__ = [
     "CacheWarmingOutcome",
     "CacheWarmingPhase",
     "CacheWarmingStartEvent",
+    "CancelInputResult",
     "CancelUiRequest",
     "CancellationResult",
     "ClearContextResult",
@@ -4992,6 +5013,7 @@ __all__ = [
     "parse_btw_record_event",
     "parse_cache_warming_end_event",
     "parse_cache_warming_start_event",
+    "parse_cancel_input_result",
     "parse_cancel_ui_request",
     "parse_cancellation_result",
     "parse_clear_context_result",

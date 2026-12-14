@@ -751,10 +751,20 @@ export class RpcClient {
 	 * use onEvent() to receive streaming events and onPromptResult() to observe its
 	 * completion under that id.
 	 */
-	async prompt(message: string, images?: ImageContent[], streamingBehavior?: "steer" | "followUp"): Promise<string> {
-		const response = await this.#send({ type: "prompt", message, images, streamingBehavior });
+	async prompt(
+		message: string,
+		images?: ImageContent[],
+		streamingBehavior?: "steer" | "followUp",
+		requestId?: string,
+	): Promise<string> {
+		const response = await this.#send({ type: "prompt", message, images, streamingBehavior }, undefined, requestId);
 		this.#getData(response);
 		return response.id ?? "";
+	}
+
+	/** Withdraw only the identified, not-yet-dispatched submission. */
+	async cancelInput(requestId: string): Promise<{ cancelled: boolean }> {
+		return this.#getData(await this.#send({ type: "cancel_input", requestId }));
 	}
 
 	/**
@@ -789,11 +799,9 @@ export class RpcClient {
 		return this.#getData(response);
 	}
 
-	/**
-	 * Abort current operation.
-	 */
-	async abort(): Promise<void> {
-		await this.#send({ type: "abort" });
+	/** Omit the reason for an operator Stop. Supply it for an automatic host cancellation. */
+	async abort(reason?: string): Promise<void> {
+		await this.#send({ type: "abort", reason });
 	}
 
 	/**
@@ -1756,6 +1764,7 @@ export class RpcClient {
 	}
 
 	#send(command: RpcCommandBody, timeoutMs = 30_000, id = `req_${++this.#requestId}`): Promise<RpcResponse> {
+		if (this.#pendingRequests.has(id)) throw new Error("RPC request id already in use");
 		if (!this.#process?.stdin) {
 			throw new Error("Client not started");
 		}

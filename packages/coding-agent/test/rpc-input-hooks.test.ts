@@ -40,6 +40,31 @@ describe("RPC native input handlers", () => {
 		expect(userTexts(await client.getMessages())).toEqual([]);
 	}, 30_000);
 
+	test("cancelling a queued input by id does not remove the next identical prompt", async () => {
+		const frames: RpcPromptResultFrame[] = [];
+		const settled = Promise.withResolvers<void>();
+		const off = client.onPromptResult(frame => {
+			frames.push(frame);
+			if (frames.length === 3) settled.resolve();
+		});
+		try {
+			const first = client.prompt("hold: gate", undefined, undefined, "held");
+			const stale = client.prompt("duplicate", undefined, undefined, "stale");
+			const keep = client.prompt("duplicate", undefined, undefined, "keep");
+			expect(await client.cancelInput("stale")).toEqual({ cancelled: true });
+			expect(await client.cancelInput("held")).toEqual({ cancelled: true });
+			await Promise.all([first, stale, keep, settled.promise]);
+			expect(frames.map(frame => [frame.id, frame.status])).toEqual([
+				["held", "aborted"],
+				["stale", "aborted"],
+				["keep", "completed"],
+			]);
+			expect(userTexts(await client.getMessages())).toEqual(["duplicate"]);
+		} finally {
+			off();
+		}
+	}, 30_000);
+
 	test("handler-transformed text reaches the agent verbatim", async () => {
 		await client.promptAndWait("transform: raw");
 		expect(userTexts(await client.getMessages())).toEqual(["  transformed by hook\n"]);

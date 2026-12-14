@@ -54,6 +54,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "cancel_input",
+				"doc": "Withdraw a preparing input by request id without stopping the active turn. False if no longer pending.",
+				"params": "CancelInputParams",
+				"result": "CancelInputResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "remove_queued_message",
 				"doc": "Remove one pending queued message by its queue-chip text.",
 				"params": "RemoveQueuedMessageParams",
@@ -78,13 +89,15 @@
 			{
 				"name": "abort",
 				"doc": "Abort the current run.",
-				"params": null,
+				"params": "AbortParams",
 				"result": null,
 				"nullable": false,
 				"unwrap": null,
 				"timeoutMs": null,
 				"completion": null,
-				"clientOmit": []
+				"clientOmit": [
+					"reason"
+				]
 			},
 			{
 				"name": "abort_and_prompt",
@@ -5372,6 +5385,9 @@
 				},
 				"pendingInteractions": {
 					"type": "boolean"
+				},
+				"inputCancellation": {
+					"type": "boolean"
 				}
 			}
 		},
@@ -7149,6 +7165,28 @@
 				"message"
 			]
 		},
+		"CancelInputParams": {
+			"type": "object",
+			"properties": {
+				"requestId": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"requestId"
+			]
+		},
+		"CancelInputResult": {
+			"type": "object",
+			"properties": {
+				"cancelled": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"cancelled"
+			]
+		},
 		"RemoveQueuedMessageParams": {
 			"type": "object",
 			"properties": {
@@ -7174,6 +7212,15 @@
 			"required": [
 				"message"
 			]
+		},
+		"AbortParams": {
+			"type": "object",
+			"properties": {
+				"reason": {
+					"type": "string",
+					"description": "Automatic host stop reason. Omit for a user interrupt."
+				}
+			}
 		},
 		"AbortAndPromptParams": {
 			"type": "object",

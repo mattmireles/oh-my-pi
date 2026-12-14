@@ -59,7 +59,7 @@ export interface IntegrationsProbe {
 		registry: ModelRegistry,
 		args: Record<string, unknown>,
 		abortOnUpdate?: boolean,
-	): Promise<ToolCallOutcome & { abortsSeen: number }>;
+	): Promise<ToolCallOutcome & { abortsSeen: number; abortReason?: string }>;
 	/** Read bridged executor options synchronously, as the child does. */
 	readOptions(options: ExecutorOptions): Promise<{
 		roots: unknown;
@@ -112,7 +112,7 @@ async function runTool(
 	}
 }
 
-function workerContext(registry: ModelRegistry, onAbort: () => void): CustomToolContext {
+function workerContext(registry: ModelRegistry, onAbort: CustomToolContext["abort"]): CustomToolContext {
 	return {
 		sessionManager: SessionManager.inMemory("/tmp/worker-cwd"),
 		modelRegistry: registry,
@@ -220,15 +220,17 @@ function buildProbe(): IntegrationsProbe {
 		},
 		customCall: async (tool, registry, args, abortOnUpdate) => {
 			let abortsSeen = 0;
+			let abortReason: string | undefined;
 			const outcome = await runTool(
 				tool,
-				workerContext(registry, () => {
+				workerContext(registry, reason => {
 					abortsSeen++;
+					abortReason = reason;
 				}),
 				args,
 				abortOnUpdate ? "on-update" : undefined,
 			);
-			return { ...outcome, abortsSeen };
+			return { ...outcome, abortsSeen, abortReason };
 		},
 		readOptions: async options => ({
 			roots: options.extensionRoots?.(),

@@ -307,7 +307,10 @@ export class GoalRuntime {
 		return state;
 	}
 
-	async #mutateGoal(newBudget: number | undefined, edit?: { id: string; objective: string }): Promise<GoalModeState | undefined> {
+	async #mutateGoal(
+		newBudget: number | undefined,
+		edit?: { id: string; objective: string },
+	): Promise<GoalModeState | undefined> {
 		validateTokenBudget(newBudget);
 		return await this.#withAccounting(async () => {
 			this.#budgetReportedFor = undefined;
@@ -464,10 +467,27 @@ export class GoalRuntime {
 	}
 
 	async pauseGoal(): Promise<GoalModeState | undefined> {
+		return await this.#pause();
+	}
+
+	/**
+	 * Pauses only the active goal `goalId`, and only while `stillCurrent()` holds. Both are read
+	 * inside the accounting lock, after usage is flushed and immediately before the commit, so a
+	 * caller deciding asynchronously never pauses a goal or turn that replaced the one it judged.
+	 * Returns the paused state, or undefined when nothing was paused.
+	 */
+	async pauseActiveGoal(goalId: string, stillCurrent: () => boolean): Promise<GoalModeState | undefined> {
+		return await this.#pause(
+			state => state.enabled && state.goal.id === goalId && state.goal.status === "active" && stillCurrent(),
+		);
+	}
+
+	async #pause(proceed?: (state: GoalModeState) => boolean): Promise<GoalModeState | undefined> {
 		return await this.#withAccounting(async () => {
 			await this.#flushUsageLocked("suppressed");
 			const state = this.#getStateClone();
 			if (!state?.goal) return undefined;
+			if (proceed && !proceed(state)) return undefined;
 			state.enabled = false;
 			state.mode = "active";
 			state.reason = undefined;

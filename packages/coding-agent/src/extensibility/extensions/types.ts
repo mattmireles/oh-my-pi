@@ -1030,8 +1030,8 @@ export interface ExtensionContext {
 	models: ExtensionModelQuery;
 	/** Whether the agent is idle (not streaming) */
 	isIdle(): boolean;
-	/** Abort the current agent operation */
-	abort(): void;
+	/** Stop this run. The optional explanation is visible in the transcript; do not include secrets. */
+	abort(reason?: string): void;
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
 	/** Gracefully shutdown and exit. */
@@ -2839,7 +2839,7 @@ export interface ExtensionActions {
 export interface ExtensionContextActions {
 	getModel: () => Model | undefined;
 	isIdle: () => boolean;
-	abort: () => void;
+	abort: (reason: string) => void;
 	hasPendingMessages: () => boolean;
 	shutdown: () => void;
 	resolvePlanReview?: (
