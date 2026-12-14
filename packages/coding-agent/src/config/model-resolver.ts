@@ -1308,6 +1308,15 @@ export function resolveExplicitModelRole(
 	return undefined;
 }
 
+/**
+ * True for the literal role-value sentinels `default` / `inherit` (case-insensitive, optional
+ * thinking suffix): "no model of its own". They are never model ids and MUST NOT reach the fuzzy matcher.
+ */
+function isModelRoleSentinel(value: string): boolean {
+	const base = splitThinkingSuffix(value.trim(), 0, MAX_THINKING_SUFFIX_OPTIONS).base.toLowerCase();
+	return base === DEFAULT_MODEL_ROLE || base === "inherit";
+}
+
 function isSessionInheritedAgentPattern(value: string): boolean {
 	return (
 		value === DEFAULT_MODEL_ROLE ||
@@ -1382,7 +1391,7 @@ function resolveNestedRolePatterns(
 		);
 		const aliasRole = getModelRoleAlias(aliasCandidate, settings);
 		if (!aliasRole) {
-			resolved.push(pattern);
+			if (!isModelRoleSentinel(pattern)) resolved.push(pattern);
 			continue;
 		}
 		if (visited.has(aliasRole)) {
@@ -1417,7 +1426,7 @@ function resolveConfiguredRolePattern(
 	visited: Set<string> = new Set(),
 ): string[] | undefined {
 	const normalized = value.trim();
-	if (!normalized) return undefined;
+	if (!normalized || isModelRoleSentinel(normalized)) return undefined;
 
 	const { base: aliasCandidate, level: thinkingLevel } = splitThinkingSuffix(
 		normalized,
@@ -1431,6 +1440,8 @@ function resolveConfiguredRolePattern(
 
 	const configured = settings?.getModelRole(role)?.trim();
 	const configuredDefault = settings?.getModelRole(DEFAULT_MODEL_ROLE)?.trim();
+	// A role set to the sentinel has no model of its own, matching `resolveRoleChain`.
+	if (configured && isModelRoleSentinel(configured)) return undefined;
 	// Built-in defaults chain to other roles (judge: `@tiny`, `@smol`, `@default`). Left unexpanded, the
 	// matcher reads them as literal ids and `@default` fuzzy-matches Vertex ids like `claude-opus-4-8@default`.
 	const roleDefaults = isModelRole(role)
@@ -1715,7 +1726,7 @@ export function resolveModelRoleValue(
 	}
 
 	const normalized = roleValue.trim();
-	if (!normalized || normalized === DEFAULT_MODEL_ROLE) {
+	if (!normalized || isModelRoleSentinel(normalized)) {
 		return { model: undefined, thinkingLevel: undefined, explicitThinkingLevel: false, warning: undefined };
 	}
 
@@ -2098,7 +2109,8 @@ export async function resolveModelOverrideWithAuthFallback(
 			.getAvailable()
 			.filter(
 				model =>
-					!disabledProviders.has(model.provider) && matchesAllowedProvider(model.provider, options?.allowedProvider),
+					!disabledProviders.has(model.provider) &&
+					matchesAllowedProvider(model.provider, options?.allowedProvider),
 			);
 		lookupRegistry = { getAvailable: () => enabledModels };
 	}
