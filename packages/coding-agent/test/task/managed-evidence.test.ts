@@ -328,11 +328,15 @@ describe("managed task results and the phase journal", () => {
 		const failed = await h.runTask([{ name: "Row", rows: [1] }]);
 		expect(failed.details?.results[0]?.managed).toMatchObject({ served: null, state: "failed" });
 		expect(h.root.journal.coverage(h.binding()).ok).toBe(false);
-		// A terminal failed attempt is replaceable: the retry claims the row again at generation 2.
+		// A terminal failed attempt is replaceable: the retry reclaims the row by naming the failed attempt's
+		// hold in `replaces` (the policy owns the generation, which only a rebind changes).
 		const retried = await h.runTask([{ name: "Row again", rows: [1] }]);
 		expect(retried.details?.results[0]?.managed).toMatchObject({ served: { route: SONNET }, state: "verified" });
 		const dispatches = await h.ops("dispatch");
-		expect(dispatches.map(op => (op.binding as { generation: number }).generation)).toEqual([1, 2]);
+		expect(dispatches.map(op => (op.binding as { generation: number }).generation)).toEqual([1, 1]);
+		const items = dispatches.map(op => (op.items as { replaces?: string[] }[])[0]!);
+		expect(items[0]!.replaces).toBeUndefined();
+		expect(items[1]!.replaces).toHaveLength(1);
 		expect(h.root.journal.coverage(h.binding()).ok).toBe(true);
 	});
 

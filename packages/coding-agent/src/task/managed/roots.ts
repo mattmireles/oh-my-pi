@@ -62,9 +62,17 @@ export class ManagedRoot {
 		roots.add(this);
 	}
 
-	/** Stop answering for any session (the root session ended); a commit lock its in-flight commits hold is released. */
+	/**
+	 * Stop answering for any session (the root session ended). A commit lock an in-flight commit holds is
+	 * NOT released here: only that commit's own `finally` (or the process dying, which the kernel handles)
+	 * releases it, so a contender can never reconcile an intent whose writer is still running.
+	 */
 	detach(): void {
 		roots.delete(this);
+	}
+
+	/** Test seam: what a dying process does to its commit locks (the kernel drops them). */
+	dropLeasesForProcessDeath(): void {
 		for (const lease of this.#leases) lease.release();
 		this.#leases.clear();
 	}
@@ -170,9 +178,12 @@ export class ManagedRoot {
 	 * another session's), as the last `begin_plan_phase` learned them.
 	 */
 	rowsHeldElsewhere(binding: ManagedPhaseBinding): number[] {
-		return (this.#held.get(phaseKey(binding)) ?? [])
-			.filter(row => row.state === "live" && !this.journal.hasAttempt(binding, row.ordinal))
-			.map(row => row.ordinal);
+		return (
+			(this.#held.get(phaseKey(binding)) ?? [])
+				// Only the running attempt that owns this exact hold makes it ours; a historical attempt of the row does not.
+				.filter(row => row.state === "live" && !this.journal.ownsLiveHold(row.hold))
+				.map(row => row.ordinal)
+		);
 	}
 
 	/** Why new work on `rows` must wait (an unknown attempt, or a live hold nothing here owns), or undefined. */
@@ -192,7 +203,7 @@ export class ManagedRoot {
 		const claimed = new Set(this.journal.restore(binding).claimed);
 		// The journal decides every row it has an attempt for; the policy's hold decides the rest.
 		for (const row of this.#held.get(key) ?? []) {
-			if ((row.state === "live" || row.state === "spent") && !this.journal.hasAttempt(binding, row.ordinal)) {
+			if ((row.state === "live" || row.state === "spent") && !this.journal.recordsHold(row.hold)) {
 				claimed.add(row.ordinal);
 			}
 		}

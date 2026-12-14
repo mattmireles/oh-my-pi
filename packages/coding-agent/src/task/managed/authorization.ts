@@ -312,6 +312,8 @@ export class ManagedSessionGate {
 			);
 		}
 		this.#grant = next;
+		// Each authorized turn proves its own pool: evidence from an earlier turn never carries over.
+		this.#pools.clear();
 	}
 
 	/** Throw unless a request to `model` at `options.reasoning` is exactly what the authorization allows now. */

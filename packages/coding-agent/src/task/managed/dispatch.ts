@@ -244,11 +244,10 @@ export function attachManagedBlock<T extends SettledResult & Pick<SingleResult, 
 }
 
 /**
- * The binding of `cwd` and its wire form. `rows` are the rows the dispatch claims: replacing an ended
- * attempt of one of them raises the generation the policy sees, so it can reclaim a row whose old
- * attempt already settled (B3).
+ * The binding of `cwd` and its wire form. The policy owns the generation (it changes only on a rebind);
+ * a retry reclaims a row by naming the ended attempt's hold in `replaces` (`wireItem`).
  */
-function dispatchBinding(root: ManagedRoot, cwd: string, rows: readonly number[] = []) {
+function dispatchBinding(root: ManagedRoot, cwd: string) {
 	const binding = root.bindings.get(cwd);
 	if (!binding) return { binding: undefined, wire: null };
 	return {
@@ -258,7 +257,7 @@ function dispatchBinding(root: ManagedRoot, cwd: string, rows: readonly number[]
 			path: binding.path,
 			phase: binding.phase,
 			digest: binding.digest,
-			generation: binding.generation + root.journal.generationFor(binding, rows) - 1,
+			generation: binding.generation,
 			unclaimedRows: root.unclaimedRows(binding),
 		},
 	};
@@ -376,11 +375,7 @@ export async function prepareManagedSpawns(args: {
 		}
 		policies.push(spec.policy ?? (await deps.resolve(spec.request)));
 	}
-	const { binding, wire: bindingWire } = dispatchBinding(
-		root,
-		cwd,
-		specs.flatMap(spec => spec.rows ?? []),
-	);
+	const { binding, wire: bindingWire } = dispatchBinding(root, cwd);
 	const authorizations: Array<ManagedAuthorization | undefined> = [];
 	const routeIndexes: number[] = [];
 	for (const [index, spec] of specs.entries()) {
@@ -459,7 +454,11 @@ export async function prepareManagedSpawns(args: {
 				attempt: 1,
 				sessionHarness: "omp",
 				binding: bindingWire,
-				items: items.map((item, position) => wireItem(item, specs[routeIndexes[position]!]!.request)),
+				items: items.map((item, position) => {
+					const wire = wireItem(item, specs[routeIndexes[position]!]!.request);
+					const replaces = binding && item.rows ? root.journal.replaceableHolds(binding, item.rows) : [];
+					return replaces.length > 0 ? { ...wire, replaces } : wire;
+				}),
 				agents: Object.fromEntries(
 					[...offersByAgent].map(([agent, offers]) => [
 						agent,
@@ -485,7 +484,15 @@ export async function prepareManagedSpawns(args: {
 			if (binding) {
 				// end_plan_phase (or a rebind to another phase) may have run while the policy decided: that
 				// batch belongs to no live phase and must not start; its holds settle below.
-				if (root.bindings.get(cwd)?.digest !== binding.digest || root.bindings.get(cwd)?.phase !== binding.phase) {
+				// The whole binding identity must still hold, the generation included: a rebind that ran meanwhile
+				// abandoned these holds, so this batch's authorizations are void.
+				const current = root.bindings.get(cwd);
+				if (
+					current?.digest !== binding.digest ||
+					current.phase !== binding.phase ||
+					current.path !== binding.path ||
+					current.generation !== binding.generation
+				) {
 					throw new ManagedRoutingError(
 						"The plan phase was ended or changed while this batch was being authorized; nothing was started. Call begin_plan_phase again.",
 					);

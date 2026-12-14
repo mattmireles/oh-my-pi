@@ -197,7 +197,10 @@ export async function setupPhaseRepo(options: { rows?: number; digest?: string }
 				.filter(Boolean)
 				.map(line => JSON.parse(line) as { op: string } & Record<string, unknown>),
 		detach: () => {
-			for (const managed of roots.splice(0)) managed.detach();
+			for (const managed of roots.splice(0)) {
+				managed.dropLeasesForProcessDeath();
+				managed.detach();
+			}
 		},
 	};
 }

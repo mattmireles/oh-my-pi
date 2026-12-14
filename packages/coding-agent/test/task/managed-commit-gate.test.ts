@@ -15,6 +15,8 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createBeginPlanPhaseTool } from "@oh-my-pi/pi-coding-agent/task/managed/begin-plan-phase";
 import type { JournalStore } from "@oh-my-pi/pi-coding-agent/task/managed/journal";
 import { armManagedRootForSkill, ManagedRoot } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
+import { acquireWorktreeCommitLock, managedCommitLimits } from "@oh-my-pi/pi-coding-agent/task/managed/worktree-lock";
+import { ManagedSessionGate } from "@oh-my-pi/pi-coding-agent/task/managed/authorization";
 import type { ManagedPhaseBinding, ManagedRouteAuthorization } from "@oh-my-pi/pi-coding-agent/task/managed/types";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/sdk";
 import { cleanupTempDirs, git, initRepo, tempDir } from "../helpers/tcodingagen38";
@@ -42,7 +44,10 @@ const liveRoots: ManagedRoot[] = [];
 
 afterEach(async () => {
 	vi.restoreAllMocks();
-	for (const managed of liveRoots.splice(0)) managed.detach();
+	for (const managed of liveRoots.splice(0)) {
+		managed.dropLeasesForProcessDeath();
+		managed.detach();
+	}
 	await cleanupTempDirs();
 });
 
@@ -197,7 +202,11 @@ async function setup(options: { rows?: number; digest?: string } = {}) {
 				.filter(Boolean)
 				.map(line => JSON.parse(line) as { op: string }),
 		detach: () => {
-			for (const managed of cleanups) managed.detach();
+			// Simulates the process ending: the kernel drops its commit locks.
+			for (const managed of cleanups) {
+				managed.dropLeasesForProcessDeath();
+				managed.detach();
+			}
 		},
 	};
 }
@@ -424,5 +433,76 @@ describe("managed phase commit gate", () => {
 		expect(await w.head()).not.toBe(before);
 		expect(await w.message()).toContain("Model-Route: claude-sonnet-5-5 effort=medium");
 		w.detach();
+	});
+
+	it("a second root with its own journal cannot consume a phase another root already committed", async () => {
+		const w = await setup({ rows: 1 });
+		const first = w.open();
+		const firstBinding = await w.bind(first);
+		w.verify(first, firstBinding, [1]);
+		const { id } = await w.draftId();
+		await w.call({ action: "commit", draft: id, subject: "feat: phase 3" });
+		const landed = await w.head();
+		const count = await w.commitCount();
+		first.detach();
+
+		// Another session over the same worktree: its journal never saw the first commit.
+		const second = w.open(memoryStore());
+		const secondBinding = await w.bind(second);
+		w.verify(second, secondBinding, [1]);
+		await w.write("a.ts", "export const a = 9;\n");
+		const again = await w.draftId();
+		await expect(w.call({ action: "commit", draft: again.id, subject: "feat: phase 3 again" })).rejects.toThrow(
+			new RegExp(landed.slice(0, 10)),
+		);
+		expect(await w.commitCount()).toBe(count);
+		w.detach();
+	});
+
+	it("detaching a root never releases the commit lock an in-flight commit holds", async () => {
+		const w = await setup({ rows: 1 });
+		const managed = w.open();
+		const gitDir = path.join(w.root, ".git");
+		const lease = await acquireWorktreeCommitLock(gitDir);
+		const release = managed.holdLease(lease);
+		managed.detach();
+		const saved = { ...managedCommitLimits };
+		managedCommitLimits.lockRetries = 2;
+		managedCommitLimits.lockRetryDelayMs = 10;
+		try {
+			await expect(acquireWorktreeCommitLock(gitDir)).rejects.toThrow(/commit lock/);
+		} finally {
+			Object.assign(managedCommitLimits, saved);
+			release();
+		}
+		const after = await acquireWorktreeCommitLock(gitDir);
+		after.release();
+		w.detach();
+	});
+
+	it("a historical attempt of a row never hides a live hold another worker owns", async () => {
+		const w = await setup({ rows: 1 });
+		const managed = w.open();
+		const binding = await w.bind(managed);
+		// This journal once ran row 1 (hold h1); the policy now reports a different, live hold for it.
+		w.verify(managed, binding, [1]);
+		managed.bindPhase(binding, [{ ordinal: 1, generation: 1, hold: "h-foreign", state: "live" }]);
+		expect(managed.rowsHeldElsewhere(binding)).toEqual([1]);
+		w.detach();
+	});
+
+	it("served-pool evidence starts fresh with each authorized turn", async () => {
+		const grant = authorization({ pool: "pool-a" });
+		const gate = new ManagedSessionGate(grant, Settings.isolated({}));
+		const resolver = async () => ({ apiKey: "k", credentialId: 2 });
+		const getKey = gate.trackCredentials(
+			async () => resolver as never,
+			(_provider, credentialId) => (credentialId === 2 ? "pool-b" : "pool-a"),
+		);
+		const key = await getKey({ provider: "anthropic", id: "claude-sonnet-5-5" } as never);
+		if (typeof key === "function") await (key as (ctx: unknown) => Promise<unknown>)({});
+		expect(gate.servedPool()).toBe("pool-b");
+		gate.reauthorize(grant);
+		expect(gate.servedPool()).toBeUndefined();
 	});
 });

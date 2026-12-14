@@ -4,7 +4,9 @@
  *
  * One exclusive lock on the worktree's git dir is held from the first reconciliation through the Git
  * write and the close of the intent, so no other call, root or process on the worktree can close a
- * live intent or open a second one. Under it, in order: no caller-authored `Model-Route:` line, no
+ * live intent or open a second one. Under it the worktree ledger (`./worktree-ledger.ts`) records the
+ * intent in flight and the consuming commit for every root, so a second root that never saw the first
+ * one's journal still cannot consume the same phase. Under it, in order: no caller-authored `Model-Route:` line, no
  * amend; an earlier interrupted attempt is reconciled against Git; the policy re-binds the phase
  * (worktree, plan, phase, assignment digest and generation must still match); every row has a
  * `verified` settlement at its current generation and no attempt is running. The engine then writes
@@ -30,6 +32,7 @@ import { routeTrailer } from "./evidence";
 import type { ConsumptionIntent, IntentPath } from "./journal";
 import { ManagedRoutingError, runPolicyOperation } from "./policy";
 import type { ManagedRoot } from "./roots";
+import { ledgerKey, readLedger, writeLedger } from "./worktree-ledger";
 import { acquireWorktreeCommitLock } from "./worktree-lock";
 import type { ManagedPhaseBinding } from "./types";
 
@@ -179,9 +182,10 @@ export async function commitManagedPhase(args: {
 	if (restoring) throw new ManagedRoutingError(restoring);
 	const repo = vcs.requireGit(draft.root);
 	// Everything from the first reconciliation to the closed intent runs under the worktree's lock.
-	const release = root.holdLease(await acquireWorktreeCommitLock(repo.info().gitDir, signal));
+	const gitDir = repo.info().gitDir;
+	const release = root.holdLease(await acquireWorktreeCommitLock(gitDir, signal));
 	try {
-		return await consumePhase({ root, binding, draft, request, signal, commit, repo });
+		return await consumePhase({ root, binding, draft, request, signal, commit, repo, gitDir });
 	} finally {
 		release();
 	}
@@ -195,8 +199,10 @@ async function consumePhase(args: {
 	signal?: AbortSignal;
 	commit: (request: CommitRequest) => Promise<CommitOutcome>;
 	repo: VcsGitRepo;
+	/** The worktree's git dir: home of the commit lock and the consumption ledger. */
+	gitDir: string;
 }): Promise<CommitOutcome> {
-	const { root, binding, draft, signal, commit, repo } = args;
+	const { root, binding, draft, signal, commit, repo, gitDir } = args;
 	const request = args.request;
 	const journal = root.journal;
 	const argv = root.argv();
@@ -206,6 +212,26 @@ async function consumePhase(args: {
 		`This phase was already consumed by commit ${sha.slice(0, 10)}; its rows cannot be used again.`;
 	const alreadyConsumed = journal.consumedBy(binding);
 	if (alreadyConsumed) throw new ManagedRoutingError(consumedMessage(alreadyConsumed));
+	// The worktree ledger is what every root and process reads: another root may have consumed the phase,
+	// or left a commit in flight whose outcome only Git can tell.
+	const key = ledgerKey(binding);
+	const ledger = readLedger(gitDir);
+	const consumedElsewhere = ledger.consumed[key];
+	if (consumedElsewhere) throw new ManagedRoutingError(consumedMessage(consumedElsewhere));
+	const inFlight = ledger.pending[key];
+	if (inFlight && inFlight.id !== journal.pendingIntent(binding)?.id) {
+		const resolved = await reconcileIntent(repo, inFlight);
+		if (resolved.kind === "ambiguous") {
+			throw blocked(
+				"Another session's commit of this phase was interrupted and cannot be proven written or not",
+				`${resolved.reason}.`,
+			);
+		}
+		delete ledger.pending[key];
+		if (resolved.kind === "committed") ledger.consumed[key] = resolved.sha;
+		writeLedger(gitDir, ledger);
+		if (resolved.kind === "committed") throw new ManagedRoutingError(consumedMessage(resolved.sha));
+	}
 	const current = root.bindings.get(binding.cwd);
 	if (
 		!current ||
@@ -228,10 +254,14 @@ async function consumePhase(args: {
 				`${resolved.reason}.`,
 			);
 		}
+		delete ledger.pending[key];
 		if (resolved.kind === "committed") {
+			ledger.consumed[key] = resolved.sha;
+			writeLedger(gitDir, ledger);
 			await closeCommitted(root, binding, interrupted.id, resolved.sha);
 			throw new ManagedRoutingError(consumedMessage(resolved.sha));
 		}
+		writeLedger(gitDir, ledger);
 		await journal.closeIntent(interrupted.id, { outcome: "no-write" });
 	}
 
@@ -272,6 +302,9 @@ async function consumePhase(args: {
 	});
 	if (typeof intent === "string")
 		throw new ManagedRoutingError(`Phase ${binding.phase} of ${binding.path} cannot be committed: ${intent}.`);
+	// Durable in the worktree before Git is touched, like the journal intent.
+	ledger.pending[key] = intent;
+	writeLedger(gitDir, ledger);
 
 	let outcome: CommitOutcome;
 	try {
@@ -283,6 +316,8 @@ async function consumePhase(args: {
 		}));
 		if (resolved.kind === "no-write") {
 			// Only a HEAD still at the base proves nothing was written: the rows stay spendable.
+			delete ledger.pending[key];
+			writeLedger(gitDir, ledger);
 			await journal.closeIntent(intent.id, { outcome: "no-write" });
 			throw error;
 		}
@@ -295,6 +330,9 @@ async function consumePhase(args: {
 		// Git wrote the commit; only its return was lost.
 		outcome = await outcomeOf(repo, resolved.sha);
 	}
+	delete ledger.pending[key];
+	ledger.consumed[key] = outcome.sha;
+	writeLedger(gitDir, ledger);
 	await closeCommitted(root, binding, intent.id, outcome.sha);
 	return outcome;
 }

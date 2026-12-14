@@ -284,6 +284,33 @@ export class ManagedJournal {
 		return { claimed, pause };
 	}
 
+	/**
+	 * Holds of the ended (failed, cancelled, abandoned) newest attempts of `rows`: the claims a fresh attempt
+	 * replaces. The policy gives a claim up only for its exact hold, so this is how a retry reclaims a row
+	 * without a rebind (amendment C2).
+	 */
+	replaceableHolds(binding: ManagedPhaseBinding, rows: readonly number[]): string[] {
+		const phase = phaseKey(binding);
+		return rows.flatMap(ordinal => {
+			const latest = this.#latest(phase, ordinal);
+			return latest && Object.hasOwn(REPLACEABLE, this.#stateOf(latest)) ? latest.holds : [];
+		});
+	}
+
+	/** Whether an attempt this journal recorded reserved policy hold `hold`. */
+	recordsHold(hold: string): boolean {
+		for (const attempt of this.#attempts.values()) if (attempt.holds.includes(hold)) return true;
+		return false;
+	}
+
+	/** Whether a running attempt of this process owns policy hold `hold`. */
+	ownsLiveHold(hold: string): boolean {
+		for (const attempt of this.#attempts.values()) {
+			if (attempt.holds.includes(hold) && this.#stateOf(attempt) === "active") return true;
+		}
+		return false;
+	}
+
 	/** Whether the journal knows any attempt for `ordinal` of `binding`. */
 	hasAttempt(binding: ManagedPhaseBinding, ordinal: number): boolean {
 		return this.#latest(phaseKey(binding), ordinal) !== undefined;
