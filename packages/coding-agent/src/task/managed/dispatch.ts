@@ -127,13 +127,31 @@ export async function settleHoldIds(root: ManagedRoot, holds: readonly string[],
 	} catch {
 		return;
 	}
-	for (const hold of holds) {
-		try {
-			await runReconciledPolicyOperation(argv, { op: "settle", hold, outcome });
-		} catch (error) {
-			logger.warn("Managed routing: hold settlement failed", { hold, outcome, error: String(error) });
-		}
+	for (const hold of holds) await settleInOrder(hold, () => settleOne(argv, hold, outcome));
+}
+
+async function settleOne(argv: readonly string[], hold: string, outcome: HoldOutcome): Promise<void> {
+	try {
+		await runReconciledPolicyOperation(argv, { op: "settle", hold, outcome });
+	} catch (error) {
+		logger.warn("Managed routing: hold settlement failed", { hold, outcome, error: String(error) });
 	}
+}
+
+/**
+ * The tail of each hold's settlement queue. Settlements are separate policy processes, so a live
+ * renewal started just before its child ended could otherwise land after the final `spent` and
+ * leave the hold live; each hold's settlements apply in the order they were made.
+ */
+const settlementTails = new Map<string, Promise<void>>();
+
+function settleInOrder(hold: string, settle: () => Promise<void>): Promise<void> {
+	const next = (settlementTails.get(hold) ?? Promise.resolve()).then(settle);
+	settlementTails.set(hold, next);
+	void next.then(() => {
+		if (settlementTails.get(hold) === next) settlementTails.delete(hold);
+	});
+	return next;
 }
 
 /** Settle every hold of `authorization`. */
