@@ -12,7 +12,8 @@ import { ManagedRoot } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
 import { cleanupTempDirs, git, initRepo, tempDir } from "../helpers/tcodingagen38";
 import { memoryStore } from "./managed-phase-fixture";
 
-const BORG_CHECKOUT = path.join(os.homedir(), ".borg/worktrees.noindex/Borg/plan079-p4borg");
+// The Borg checkout whose real `borg model policy` the contract tests run (override with BORG_POLICY_CHECKOUT).
+const BORG_CHECKOUT = process.env.BORG_POLICY_CHECKOUT ?? path.join(os.homedir(), "Documents/GitHub/Borg");
 const BORG_CLI = path.join(BORG_CHECKOUT, "apps/cli/bin/borg");
 const BORG_FIXTURES = path.join(BORG_CHECKOUT, "apps/cli/tests/fixtures");
 const PLAN = "README/Plans/101-policy.md";

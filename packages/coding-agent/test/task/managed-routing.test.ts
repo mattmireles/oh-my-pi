@@ -1595,7 +1595,8 @@ describe("barrier order, refusals before spend and follow-ups", () => {
 	});
 });
 
-const BORG_CHECKOUT = path.join(os.homedir(), ".borg/worktrees.noindex/Borg/plan079-p3borg");
+// The Borg checkout whose real `borg model policy` the contract tests run (override with BORG_POLICY_CHECKOUT).
+const BORG_CHECKOUT = process.env.BORG_POLICY_CHECKOUT ?? path.join(os.homedir(), "Documents/GitHub/Borg");
 const BORG_CLI = path.join(BORG_CHECKOUT, "apps/cli/bin/borg");
 const BORG_FIXTURES = path.join(BORG_CHECKOUT, "apps/cli/tests/fixtures");
 const borgCheckoutPresent = existsSync(BORG_CLI);
