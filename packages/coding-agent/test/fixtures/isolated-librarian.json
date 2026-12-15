@@ -1,0 +1,38 @@
+{
+	"call": {
+		"type": "host_tool_call",
+		"id": "1",
+		"toolCallId": "toolu_fixture",
+		"toolName": "current_date",
+		"arguments": {}
+	},
+	"result": {
+		"type": "host_tool_result",
+		"id": "1",
+		"isError": false,
+		"result": { "content": [{ "type": "text", "text": "2000-01-01" }] }
+	},
+	"stdout": [
+		{ "type": "message_update", "assistantMessageEvent": { "type": "start" } },
+		{ "type": "tool_execution_start", "toolCallId": "toolu_fixture", "toolName": "current_date" },
+		{
+			"type": "tool_execution_end",
+			"toolCallId": "toolu_fixture",
+			"toolName": "current_date",
+			"result": { "content": [{ "type": "text", "text": "2000-01-01" }] },
+			"isError": false
+		},
+		{ "type": "message_update", "assistantMessageEvent": { "type": "start" } },
+		{
+			"type": "agent_end",
+			"messages": [
+				{
+					"role": "assistant",
+					"provider": "anthropic",
+					"model": "claude-opus-5-5",
+					"content": [{ "type": "text", "text": "fixture" }]
+				}
+			]
+		}
+	]
+}

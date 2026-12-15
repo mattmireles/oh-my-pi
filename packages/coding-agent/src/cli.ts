@@ -41,6 +41,7 @@ import {
 import { installSqliteLockShim } from "@oh-my-pi/pi-natives/sqlite-locks";
 import { commands, resolveCliArgv } from "./cli-commands";
 import type * as LaunchArgs from "./cli/args";
+import type * as Isolated from "./cli/isolated/entry";
 import { isNativeShell, runNativeShell } from "./cli/native-shell";
 import { isSessionPathArg } from "./cli/flag-tables";
 import { extractProfileFlags } from "./cli/profile-bootstrap";
@@ -95,7 +96,8 @@ if (process.platform !== "win32") {
 // CLI builds are unaffected. A compiled binary's entry module is by definition
 // the process entry, so the define-folded PI_COMPILED marker stands in.
 const isProcessEntry = import.meta.main || process.env.PI_COMPILED === "true";
-const supervised = isProcessEntry && Bun.isMainThread && attachRestartSupervisor();
+const isolated = isProcessEntry && Bun.isMainThread && process.argv[2] === "--isolated-subscription";
+const supervised = isProcessEntry && Bun.isMainThread && !isolated && attachRestartSupervisor();
 
 /**
  * Worker inboxes must attach before this entry module reaches its first await,
@@ -720,7 +722,14 @@ export async function runCli(argv: string[]): Promise<void> {
 // launch the agent as a side effect. Worker threads re-enter this module as
 // their entry with `import.meta.main === false`, so the worker-host dispatch
 // is admitted via `!Bun.isMainThread`.
-if (isProcessEntry || !Bun.isMainThread) {
+if (isolated) {
+	// No postmortem, command registry bootstrap, profile, restart or ordinary CLI fallback.
+	const entry: typeof Isolated = require("./cli/isolated/entry");
+	process.exitCode = 1;
+	void entry.runIsolated(process.argv.slice(3)).then(code => {
+		process.exitCode = code;
+	});
+} else if (isProcessEntry || !Bun.isMainThread) {
 	const postmortem: typeof Postmortem = require("@oh-my-pi/pi-utils/postmortem.js");
 	postmortem.installProcessHandlers();
 	// A one-shot CLI run (`omp --help | head`, `omp --version | true`, `omp <sub> | grep -m1`)
