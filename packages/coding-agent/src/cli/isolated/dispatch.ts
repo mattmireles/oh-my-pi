@@ -21,6 +21,7 @@ import { isAnthropicOAuthToken } from "@oh-my-pi/pi-catalog/utils";
 import { CONFIG_DIR_NAME, getAgentDbPath } from "@oh-my-pi/pi-utils/dirs";
 import { ModelRegistry } from "../../config/model-registry";
 import { Settings } from "../../config/settings";
+import { loginAccount } from "./account";
 import { librarianTools } from "./tools";
 
 // A readonly SQLite connection can still initialize or modify WAL sidecars. Require the
@@ -70,10 +71,9 @@ function requireNoAcl(files: string[]) {
 }
 
 function openSubscriptionProfile(): Database {
-	const { uid, homedir } = os.userInfo();
-	if (process.platform !== "darwin" || uid !== process.geteuid?.() || !path.isAbsolute(homedir)) {
-		throw new Error("unknown account");
-	}
+	const account = loginAccount();
+	if (!account) throw new Error("unknown account");
+	const { uid, homedir } = account;
 	const root = path.join(homedir, CONFIG_DIR_NAME);
 	const agent = path.join(root, "agent");
 	const file = getAgentDbPath(agent);

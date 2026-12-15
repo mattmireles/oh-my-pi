@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-storage";
 import { requestBodyText } from "@oh-my-pi/pi-ai/utils/request-body";
+import * as account from "../src/cli/isolated/account";
 import { createLibrarianDispatch, probeSubscriptions } from "../src/cli/isolated/dispatch";
 import { runIsolated } from "../src/cli/isolated/entry";
 import { librarianTools } from "../src/cli/isolated/tools";
@@ -59,20 +60,24 @@ if (child) {
 		const root = path.dirname(scratch);
 		expect(path.basename(root)).toStartWith("omp-subscriptions-");
 		let home = path.join(root, "fresh");
-		const lookup = vi.spyOn(os, "userInfo").mockImplementation((() => ({
+		const lookup = vi.spyOn(account, "loginAccount").mockImplementation(() => ({
 			uid: process.geteuid!(),
-			gid: process.getegid!(),
-			username: "fixture",
-			shell: null,
 			homedir: home,
-		})) as typeof os.userInfo);
+		}));
 		const send = vi.spyOn(globalThis, "fetch").mockResolvedValue(response());
 		try {
-			expect(os.userInfo().homedir).toBe(home);
 			expect(() => fs.writeFileSync(path.join(home, "must-not-write"), "")).toThrow();
 			expect(await runIsolated(["capabilities"])).toBe(0);
 			expect(await runIsolated(["probe", "--profile", "other"])).toBe(1);
 			expect(await runIsolated(["librarian-once", "--trusted-extension", "other"])).toBe(1);
+			lookup.mockReturnValueOnce(undefined);
+			expect(await runIsolated(["probe"])).toBe(1);
+			process.env.HOME = path.join(root, "redirect");
+			try {
+				expect(await runIsolated(["probe"])).toBe(1);
+			} finally {
+				process.env.HOME = scratch;
+			}
 			expect(await runIsolated(["probe"])).toBe(0);
 			const probe = probeSubscriptions();
 			expect(send).not.toHaveBeenCalled();
@@ -254,7 +259,12 @@ if (child) {
 							return [file, stat.mode, stat.size, stat.mtimeMs];
 						});
 				const before = files();
+				const repo = path.resolve(import.meta.dir, "../../..");
 				const policy = `(version 1)(allow default)(deny network*)(deny file-write*)
+					(deny file-read* (subpath "/Users") (subpath "/System/Volumes/Data/Users"))
+					(allow file-read* (subpath ${JSON.stringify(repo)}) (literal ${JSON.stringify(process.execPath)})
+						(subpath ${JSON.stringify(root)}))
+					(deny file-read-data (regex #"(^|/)[.]env($|[.])"))
 					(allow file-write* (subpath ${JSON.stringify(scratch)}) (subpath ${JSON.stringify(path.join(root, "unfenced"))}))`;
 				const proc = Bun.spawn({
 					cmd: [
@@ -263,6 +273,7 @@ if (child) {
 						policy,
 						process.execPath,
 						"--no-env-file",
+						"--no-install",
 						"test",
 						import.meta.path,
 					],
@@ -296,14 +307,15 @@ if (child) {
 					operations: ["probe", "borg.omp.librarian-once.v1"],
 				});
 				expect(frames.slice(1, 3)).toEqual([{ error: "invalid_operation" }, { error: "invalid_operation" }]);
-				expect(frames[3].accounts).toEqual([
+				expect(frames.slice(3, 5)).toEqual([{ error: "unsafe_environment" }, { error: "unsafe_environment" }]);
+				expect(frames[5].accounts).toEqual([
 					{ provider, credentialId: 1, type: "oauth", active: true, label: "Subscription", detail: "" },
 				]);
-				expect(frames[3].models.find((m: { id: string }) => m.id === model)).toMatchObject({
+				expect(frames[5].models.find((m: { id: string }) => m.id === model)).toMatchObject({
 					provider,
 					input: ["text", "image"],
 				});
-				expect(frames.slice(4)).toEqual(vector.stdout);
+				expect(frames.slice(6)).toEqual(vector.stdout);
 				expect(files()).toEqual(before);
 			} finally {
 				for (const store of writers) store.close();

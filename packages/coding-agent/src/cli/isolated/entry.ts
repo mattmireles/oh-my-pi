@@ -1,6 +1,8 @@
-import * as os from "node:os";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { CODEX_CLIENT_VERSION } from "@oh-my-pi/pi-catalog/wire/codex";
 import type * as Log from "@oh-my-pi/pi-utils/logger";
+import { loginAccount } from "./account";
 import type * as Dispatch from "./dispatch";
 import type * as Loop from "./loop";
 
@@ -42,7 +44,7 @@ export async function runIsolated(args: string[]): Promise<number> {
 		if (
 			env.OMP_NO_AMBIENT_KEYS !== "1" ||
 			!env.HOME ||
-			env.HOME === os.userInfo().homedir ||
+			!path.isAbsolute(env.HOME) ||
 			[
 				"OMP_PROFILE",
 				"PI_PROFILE",
@@ -55,8 +57,16 @@ export async function runIsolated(args: string[]): Promise<number> {
 			].some(key => env[key] !== undefined)
 		)
 			return refuse("unsafe_environment");
-		for (const key of Object.keys(env)) {
-			if (key.startsWith("XDG_")) return refuse("unsafe_environment");
+		const keys = Object.keys(env);
+		if (keys.some(key => key.startsWith("XDG_"))) return refuse("unsafe_environment");
+		const account = loginAccount();
+		if (!account || path.resolve(env.HOME) === account.homedir) return refuse("unsafe_environment");
+		try {
+			if (fs.realpathSync.native(env.HOME) !== env.HOME) return refuse("unsafe_environment");
+		} catch {
+			return refuse("unsafe_environment");
+		}
+		for (const key of keys) {
 			if (key !== "HOME" && key !== "TMPDIR" && key !== "OMP_NO_AMBIENT_KEYS") delete env[key];
 		}
 		// Even offline, the registry's Codex cache namespace otherwise starts an npm version refresh.
