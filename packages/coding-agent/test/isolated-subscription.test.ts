@@ -6,10 +6,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-storage";
 import { requestBodyText } from "@oh-my-pi/pi-ai/utils/request-body";
+import * as log from "@oh-my-pi/pi-utils/logger.js";
 import * as account from "../src/cli/isolated/account";
 import { createLibrarianDispatch, probeSubscriptions } from "../src/cli/isolated/dispatch";
 import { runIsolated } from "../src/cli/isolated/entry";
 import { librarianTools } from "../src/cli/isolated/tools";
+import { ModelRegistry } from "../src/config/model-registry";
 import vector from "./fixtures/isolated-librarian.json";
 
 const child = process.env.OMP_TEST_SUBSCRIPTION_FIXTURE;
@@ -21,6 +23,23 @@ const access = "sk-ant-oat01-synthetic";
 const now = Date.now();
 const fresh = { accountId, orgId, access, refresh: "synthetic", scope: "user:inference", expires: now + 3600_000 };
 const identity = `account:${accountId}|org:${orgId}`;
+const refusals = {
+	denied: 1,
+	unfenced: 1,
+	missing: 1,
+	redirect: 1,
+	old: 3,
+	checkpointed: 3,
+	expired: 4,
+	sealed: 4,
+	unknown: 4,
+	endpoint: 4,
+	key: 4,
+	conflict: 4,
+	blocked: 4,
+	scope: 4,
+	oversize: 5,
+};
 
 function response(served = model, reason = "end_turn") {
 	const usage = { input_tokens: 1, output_tokens: 1 };
@@ -120,9 +139,7 @@ if (child) {
 			expect(others.models.some(row => row.provider === "openai-codex")).toBe(true);
 			expect(createLibrarianDispatch).toThrow();
 			home = path.join(root, "mixed");
-			const mixed = probeSubscriptions();
-			expect(mixed.accounts.map(row => row.provider)).toEqual(["openai-codex"]);
-			expect(new Set(mixed.models.map(row => row.provider))).toEqual(new Set(["openai-codex"]));
+			expect(await runIsolated(["probe"])).toBe(0);
 			expect(createLibrarianDispatch).toThrow();
 			home = path.join(root, "multiple");
 			expect(probeSubscriptions().accounts.map(row => row.credentialId)).toEqual([1, 2]);
@@ -131,23 +148,39 @@ if (child) {
 			const denied = await dispatch(context, new AbortController().signal).stream.result();
 			expect(["aborted", "error"]).toContain(denied.stopReason);
 			expect(probeSubscriptions()).toEqual({ accounts: [], models: [] });
-			for (const name of [
-				"expired",
-				"sealed",
-				"unknown",
-				"endpoint",
-				"unfenced",
-				"key",
-				"conflict",
-				"blocked",
-				"scope",
-				"old",
-				"missing",
-				"redirect",
-			]) {
+			const expectRefusal = async (status: number) => {
+				const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+				const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+				try {
+					expect(await runIsolated(["probe"])).toBe(status);
+					expect(Bun.deepEquals(stdout.mock.calls, [['{"error":"unverified_subscription"}\n']])).toBe(true);
+					expect(stderr).not.toHaveBeenCalled();
+				} finally {
+					stdout.mockRestore();
+					stderr.mockRestore();
+				}
+			};
+			const bootstrap = vi.spyOn(log, "setLogForwarder").mockImplementationOnce(() => {
+				throw new Error("synthetic bootstrap failure");
+			});
+			try {
+				await expectRefusal(2);
+			} finally {
+				bootstrap.mockRestore();
+			}
+			home = path.join(root, "fresh");
+			const projection = vi.spyOn(ModelRegistry.prototype, "getProviderModels").mockImplementationOnce(() => {
+				throw new Error("synthetic registry failure");
+			});
+			try {
+				await expectRefusal(5);
+			} finally {
+				projection.mockRestore();
+			}
+			for (const [name, status] of Object.entries(refusals)) {
 				home = path.join(root, name);
-				expect(probeSubscriptions, name).toThrow();
-				expect(createLibrarianDispatch, name).toThrow();
+				await expectRefusal(status);
+				if (name !== "oversize") expect(createLibrarianDispatch, name).toThrow();
 			}
 			expect(send).not.toHaveBeenCalled();
 			home = path.join(root, "fresh");
@@ -174,17 +207,8 @@ if (child) {
 					"others",
 					"mixed",
 					"multiple",
-					"endpoint",
-					"unfenced",
 					"disabled",
-					"expired",
-					"sealed",
-					"unknown",
-					"key",
-					"conflict",
-					"blocked",
-					"scope",
-					"old",
+					...Object.keys(refusals).filter(name => name !== "missing" && name !== "redirect"),
 				]) {
 					const dir = path.join(root, name, ".omp", "agent");
 					fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -193,8 +217,8 @@ if (child) {
 					const db = new Database(file);
 					writers.push(new SqliteAuthCredentialStore(db));
 					db.run("PRAGMA wal_checkpoint(TRUNCATE)");
-					if (name === "others" || name === "mixed") {
-						for (const id of name === "mixed" ? ["openai-codex"] : ["openai-codex", "cursor"]) {
+					if (name === "others" || name === "mixed" || name === "oversize") {
+						for (const id of name === "others" ? ["openai-codex", "cursor"] : ["openai-codex"]) {
 							const codex = id === "openai-codex";
 							const claims = {
 								exp: Math.floor(fresh.expires / 1000),
@@ -248,6 +272,17 @@ if (child) {
 							now,
 						]);
 					if (name === "old") db.run("UPDATE auth_schema_version SET version=1");
+					if (name === "oversize") {
+						// Each provider fits the snapshot limit; the combined projection does not.
+						db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<127)
+							INSERT INTO auth_credentials(provider,credential_type,data,identity_key)
+							SELECT provider,credential_type,data,identity_key FROM auth_credentials,n WHERE id=42`);
+					}
+					if (name === "checkpointed") {
+						db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+						writers.pop()!.close();
+						for (const suffix of ["-wal", "-shm"]) fs.rmSync(file + suffix, { force: true });
+					}
 				}
 				fs.symlinkSync(path.join(root, "fresh"), path.join(root, "redirect"));
 				const files = () =>
@@ -264,6 +299,7 @@ if (child) {
 					(deny file-read* (subpath "/Users") (subpath "/System/Volumes/Data/Users"))
 					(allow file-read* (subpath ${JSON.stringify(repo)}) (literal ${JSON.stringify(process.execPath)})
 						(subpath ${JSON.stringify(root)}))
+					(deny file-read* (subpath ${JSON.stringify(path.join(root, "denied"))}))
 					(deny file-read-data (regex #"(^|/)[.]env($|[.])"))
 					(allow file-write* (subpath ${JSON.stringify(scratch)}) (subpath ${JSON.stringify(path.join(root, "unfenced"))}))`;
 				const proc = Bun.spawn({
@@ -315,7 +351,11 @@ if (child) {
 					provider,
 					input: ["text", "image"],
 				});
-				expect(frames.slice(6)).toEqual(vector.stdout);
+				expect(frames[6].accounts.map((row: { provider: string }) => row.provider)).toEqual(["openai-codex"]);
+				expect(new Set(frames[6].models.map((row: { provider: string }) => row.provider))).toEqual(
+					new Set(["openai-codex"]),
+				);
+				expect(frames.slice(7)).toEqual(vector.stdout);
 				expect(files()).toEqual(before);
 			} finally {
 				for (const store of writers) store.close();

@@ -70,7 +70,7 @@ function requireNoAcl(files: string[]) {
 	}
 }
 
-function openSubscriptionProfile(): Database {
+function subscriptionFile(): string {
 	const account = loginAccount();
 	if (!account) throw new Error("unknown account");
 	const { uid, homedir } = account;
@@ -94,8 +94,7 @@ function openSubscriptionProfile(): Database {
 		}
 	}
 	requireNoAcl(protectedPaths);
-	// Never use immutable=1 (ignores committed WAL frames) or openSqliteReader (may retry RW).
-	return new Database(file, { readonly: true, strict: true });
+	return file;
 }
 
 // The host protocol's closed set, not a route selector. Model definitions and provider
@@ -142,8 +141,14 @@ function grant(provider: Subscription, id: number, identity: string, data: strin
 	return { id, identity, access, accountId, orgId };
 }
 
-function snapshot(requested: readonly Subscription[]) {
-	using db = openSubscriptionProfile();
+type ProbeStage = (stage: "profile_boundary" | "database" | "eligibility" | "projection") => void;
+
+function snapshot(requested: readonly Subscription[], enter?: ProbeStage) {
+	enter?.("profile_boundary");
+	const file = subscriptionFile();
+	enter?.("database");
+	// Never use immutable=1 (ignores committed WAL frames) or openSqliteReader (may retry RW).
+	using db = new Database(file, { readonly: true, strict: true });
 	db.run("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; BEGIN");
 	requireGrant(
 		db.query<{ version: number }, []>("SELECT version FROM auth_schema_version WHERE id=1").get()?.version ===
@@ -184,7 +189,10 @@ function snapshot(requested: readonly Subscription[]) {
 			unverified = true;
 		}
 	}
-	requireGrant(!unverified || result.size > 0);
+	if (unverified && !result.size) {
+		enter?.("eligibility");
+		throw new Error("unverified subscription");
+	}
 	return result;
 }
 
@@ -215,8 +223,9 @@ function registryModels(providers: Iterable<Subscription>) {
 	}
 }
 
-export function probeSubscriptions() {
-	const grants = snapshot(providers);
+export function probeSubscriptions(enter?: ProbeStage) {
+	const grants = snapshot(providers, enter);
+	enter?.("projection");
 	const accounts = [];
 	for (const [provider, active] of grants) {
 		for (let i = 0; i < active.length; i++) {

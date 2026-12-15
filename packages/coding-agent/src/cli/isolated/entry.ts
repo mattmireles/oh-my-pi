@@ -11,9 +11,12 @@ const capabilities = {
 	operations: ["probe", "borg.omp.librarian-once.v1"],
 };
 
-function refuse(error: string): number {
+// Probe refusals share one public frame. Only the exit status identifies the failed stage.
+const probeExit = { profile_boundary: 1, bootstrap: 2, database: 3, eligibility: 4, projection: 5 } as const;
+
+function refuse(error: string, status = 1): number {
 	process.stdout.write(`${JSON.stringify({ error })}\n`);
-	return 1;
+	return status;
 }
 
 async function readPrompt(): Promise<string> {
@@ -39,6 +42,7 @@ export async function runIsolated(args: string[]): Promise<number> {
 		return 0;
 	}
 	if (operation !== "probe" && operation !== "librarian-once") return refuse("invalid_operation");
+	let probeStatus: number = probeExit.bootstrap;
 	try {
 		const env = process.env;
 		if (
@@ -76,10 +80,12 @@ export async function runIsolated(args: string[]): Promise<number> {
 		log.setLogForwarder({ emit() {}, flush() {} });
 		if (operation === "probe") {
 			const dispatch: typeof Dispatch = require("./dispatch");
-			const probe = dispatch.probeSubscriptions();
+			const probe = dispatch.probeSubscriptions(stage => {
+				probeStatus = probeExit[stage];
+			});
 			const line = `${JSON.stringify(probe)}\n`;
 			if (probe.accounts.length > 128 || probe.models.length > 4096 || Buffer.byteLength(line) > 512 * 1024) {
-				return refuse("unverified_subscription");
+				return refuse("unverified_subscription", probeExit.projection);
 			}
 			process.stdout.write(line);
 		} else {
@@ -89,6 +95,6 @@ export async function runIsolated(args: string[]): Promise<number> {
 		}
 		return 0;
 	} catch {
-		return refuse(operation === "probe" ? "unverified_subscription" : "librarian_refused");
+		return operation === "probe" ? refuse("unverified_subscription", probeStatus) : refuse("librarian_refused");
 	}
 }
