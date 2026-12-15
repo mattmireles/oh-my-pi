@@ -1,7 +1,6 @@
-import { dlopen, FFIType, ptr, read } from "bun:ffi";
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { oauthRefreshSkewMs } from "@oh-my-pi/pi-ai/auth/refresh";
 import {
@@ -21,7 +20,7 @@ import { isAnthropicOAuthToken } from "@oh-my-pi/pi-catalog/utils";
 import { CONFIG_DIR_NAME, getAgentDbPath } from "@oh-my-pi/pi-utils/dirs";
 import { ModelRegistry } from "../../config/model-registry";
 import { Settings } from "../../config/settings";
-import { loginAccount } from "./account";
+import { loginAccount, requireNoAcl } from "./account";
 import { librarianTools } from "./tools";
 
 // A readonly SQLite connection can still initialize or modify WAL sidecars. Require the
@@ -45,28 +44,6 @@ function requireWriteFence(files: string[]): void {
 		}
 	} finally {
 		library.close();
-	}
-}
-
-function requireNoAcl(files: string[]) {
-	const { i32, ptr: pointer } = FFIType;
-	const libc = dlopen("libSystem.B.dylib", {
-		acl_get_file: { args: [pointer, i32], returns: pointer },
-		acl_free: { args: [pointer], returns: i32 },
-		__error: { args: [], returns: pointer },
-	});
-	try {
-		const errno = libc.symbols.__error()!;
-		for (const file of files) {
-			const acl = libc.symbols.acl_get_file(ptr(Buffer.from(`${file}\0`)), 0x100); // ACL_TYPE_EXTENDED
-			if (acl) {
-				libc.symbols.acl_free(acl);
-				throw new Error("extended access");
-			}
-			requireGrant(read.i32(errno) === os.constants.errno.ENOENT);
-		}
-	} finally {
-		libc.close();
 	}
 }
 
@@ -149,6 +126,10 @@ function snapshot(requested: readonly Subscription[], enter?: ProbeStage) {
 	enter?.("database");
 	// Never use immutable=1 (ignores committed WAL frames) or openSqliteReader (may retry RW).
 	using db = new Database(file, { readonly: true, strict: true });
+	if (!loginAccount()) {
+		enter?.("profile_boundary");
+		throw new Error("unknown account");
+	}
 	db.run("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; BEGIN");
 	requireGrant(
 		db.query<{ version: number }, []>("SELECT version FROM auth_schema_version WHERE id=1").get()?.version ===
@@ -314,6 +295,7 @@ export function createLibrarianDispatch() {
 					const headers = new Headers(init.headers);
 					requireGrant(!headers.has("x-api-key") && headers.get("authorization") === `Bearer ${initial.access}`);
 					requireGrant(Bun.deepEquals(initial, librarianGrant()));
+					requireGrant(loginAccount());
 					sent = true;
 					const response = await fetch(url, { ...init, redirect: "error" });
 					requireGrant(response.ok);
