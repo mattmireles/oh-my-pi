@@ -12,7 +12,6 @@
  * the same module identity as a direct `@oh-my-pi/pi-coding-agent` import.
  */
 
-import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -44,6 +43,7 @@ import {
 	getAgentDir,
 	getProjectDir,
 	isCompiledBinary,
+	openSqliteDatabaseSync,
 	parseFrontmatter as parseOmpFrontmatter,
 	prompt,
 } from "@oh-my-pi/pi-utils";
@@ -1493,8 +1493,12 @@ export async function createAgentSession(
  * initialization; writes now await the underlying credential store.
  */
 export class AuthStorage {
-	constructor() {
-		fs.mkdirSync(path.dirname(getAgentDbPath()), { recursive: true, mode: 0o700 });
+	#openStore(): SqliteAuthCredentialStore {
+		return openSqliteDatabaseSync(
+			getAgentDbPath(),
+			db => new SqliteAuthCredentialStore(db, { cipher: unlockedCredentialCipher() }),
+			{ privateStore: true },
+		);
 	}
 
 	static create(): AuthStorage {
@@ -1503,9 +1507,7 @@ export class AuthStorage {
 
 	get(provider: string): AuthCredential | undefined {
 		// Synchronous by contract: sealed rows open only once this process has loaded the vault key.
-		const store = new SqliteAuthCredentialStore(new Database(getAgentDbPath()), {
-			cipher: unlockedCredentialCipher(),
-		});
+		const store = this.#openStore();
 		try {
 			return store.listAuthCredentials(provider)[0]?.credential;
 		} finally {
@@ -1514,9 +1516,7 @@ export class AuthStorage {
 	}
 
 	async set(provider: string, credential: AuthCredential): Promise<void> {
-		const store = new SqliteAuthCredentialStore(new Database(getAgentDbPath()), {
-			cipher: unlockedCredentialCipher(),
-		});
+		const store = this.#openStore();
 		try {
 			await store.upsertAuthCredential(provider, credential);
 		} finally {

@@ -5,8 +5,6 @@
  * share the same interface.
  */
 import type { Database, Statement } from "bun:sqlite";
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
 import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 import { parseAlibabaTokenPlanCredential } from "@oh-my-pi/pi-catalog/wire/alibaba-token-plan";
 import { parseCloudflareCredential } from "@oh-my-pi/pi-catalog/wire/cloudflare";
@@ -696,28 +694,15 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		dbPath: string = getAgentDbPath(),
 		options: { encrypt?: CredentialEncryption } = {},
 	): Promise<SqliteAuthCredentialStore> {
-		const dir = path.dirname(dbPath);
-		const dirExists = await fs
-			.stat(dir)
-			.then(s => s.isDirectory())
-			.catch(() => false);
-		if (!dirExists) {
-			await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-		}
-
 		let preservedPath: string | undefined;
 		const store = await openSqliteDatabase(
 			dbPath,
-			async db => {
-				try {
-					await fs.chmod(dbPath, 0o600);
-				} catch {
-					// Ignore chmod failures (e.g., Windows)
-				}
+			db => {
 				SqliteAuthCredentialStore.#ensureAuthCredentialRefreshLeasesTable(db);
 				return new SqliteAuthCredentialStore(db);
 			},
 			{
+				privateStore: true,
 				recoverCorruption: true,
 				onCorruptionPreserved: backupPath => {
 					preservedPath = backupPath;
