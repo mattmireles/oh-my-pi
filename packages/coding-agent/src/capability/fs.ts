@@ -1,10 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { scopedMap } from "@oh-my-pi/pi-utils";
+import { ScopedGlobal } from "@oh-my-pi/pi-utils";
 
 // Per shard session inside a shard, so a session reads its folder as a fresh process would, not what a sibling cached.
-const contentCache = scopedMap<string, string | null>();
-const dirCache = scopedMap<string, fs.Dirent[]>();
+// Replaced, not cleared, by `clearCache`: a read in flight across a clear writes to the map it
+// started with, so it cannot republish bytes read before the clear.
+const contentCaches = new ScopedGlobal<Map<string, string | null>>();
+const dirCaches = new ScopedGlobal<Map<string, fs.Dirent[]>>();
+const contentCache = (): Map<string, string | null> => contentCaches.getOrCreate(() => new Map());
+const dirCache = (): Map<string, fs.Dirent[]> => dirCaches.getOrCreate(() => new Map());
 
 function resolvePath(filePath: string): string {
 	return path.resolve(filePath);
@@ -18,7 +22,7 @@ export function createFileReader(): (filePath: string) => Promise<string | null>
 
 /** Read a discovery file through the process-local content cache. */
 export function readFile(filePath: string): Promise<string | null> {
-	return readFileWithCache(filePath, contentCache);
+	return readFileWithCache(filePath, contentCache());
 }
 
 async function readFileWithCache(filePath: string, cache: Map<string, string | null>): Promise<string | null> {
@@ -48,16 +52,16 @@ async function readFileWithCache(filePath: string, cache: Map<string, string | n
 
 export async function readDirEntries(dirPath: string): Promise<fs.Dirent[]> {
 	const abs = resolvePath(dirPath);
-	if (dirCache.has(abs)) {
-		return dirCache.get(abs) ?? [];
-	}
+	const cache = dirCache();
+	const cached = cache.get(abs);
+	if (cached) return cached;
 
 	try {
 		const entries = await fs.promises.readdir(abs, { withFileTypes: true });
-		dirCache.set(abs, entries);
+		cache.set(abs, entries);
 		return entries;
 	} catch {
-		dirCache.set(abs, []);
+		cache.set(abs, []);
 		return [];
 	}
 }
@@ -82,22 +86,23 @@ export async function findRepoRoot(startDir: string): Promise<string | null> {
 
 export function cacheStats(): { content: number; dir: number } {
 	return {
-		content: contentCache.size,
-		dir: dirCache.size,
+		content: contentCache().size,
+		dir: dirCache().size,
 	};
 }
 
 export function clearCache(): void {
-	contentCache.clear();
-	dirCache.clear();
+	contentCaches.set(new Map());
+	dirCaches.set(new Map());
 }
 
 export function invalidate(filePath: string): void {
 	const abs = resolvePath(filePath);
-	contentCache.delete(abs);
-	dirCache.delete(abs);
+	contentCache().delete(abs);
+	const dirs = dirCache();
+	dirs.delete(abs);
 	const parent = path.dirname(abs);
 	if (parent !== abs) {
-		dirCache.delete(parent);
+		dirs.delete(parent);
 	}
 }
