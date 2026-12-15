@@ -1,12 +1,13 @@
 /** Shared SQLite opening, error attribution, and result-code classification for persistent stores. */
-import { Database } from "bun:sqlite";
+import { constants, Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { installSqliteLockShim } from "@oh-my-pi/pi-natives/sqlite-locks";
+import { getConfigRootDir } from "./dirs";
 import { getDbBusyTimeoutMs } from "./env";
 import { withFileLockSync } from "./file-lock";
-import { isEnoent } from "./fs-error";
+import { isEexist, isEnoent } from "./fs-error";
 import { toError } from "./type-guards";
 import * as logger from "./logger";
 
@@ -152,8 +153,10 @@ function closeFailedDatabase(db: Database | undefined, error: unknown, identity:
 	}
 }
 
-/** Controls opt-in replacement of an unrecoverably corrupt SQLite store. */
+/** Controls private creation and opt-in replacement of a corrupt SQLite store. */
 export interface SqliteOpenOptions {
+	/** Establish owner-only storage before SQLite can create journals or WAL sidecars. */
+	privateStore?: boolean;
 	/**
 	 * Preserve a corrupt store and its sidecars, recreate it, and run the
 	 * initializer once more. Disabled by default.
@@ -161,6 +164,121 @@ export interface SqliteOpenOptions {
 	recoverCorruption?: boolean;
 	/** Runs after preservation and before the replacement is initialized. */
 	onCorruptionPreserved?: (backupPath: string, error: unknown) => void;
+}
+
+function privateFileStat(file: string): fs.Stats | undefined {
+	const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.geteuid!())) {
+		throw new Error("Unsafe private SQLite file");
+	}
+	return stat;
+}
+
+// Only used on the managed directory and newly made quarantine copies.
+// Opening and closing a second descriptor on a live DB or SHM drops POSIX locks.
+function tightenPrivateMode(file: string, expected: fs.Stats, mode: number): void {
+	if ((expected.mode & 0o7777) === mode) return;
+	const { O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
+	const fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | (expected.isDirectory() ? O_DIRECTORY : 0));
+	try {
+		const held = fs.fstatSync(fd);
+		if (
+			held.dev !== expected.dev ||
+			held.ino !== expected.ino ||
+			held.uid !== process.geteuid!() ||
+			(held.isDirectory() ? !expected.isDirectory() : !held.isFile() || held.nlink !== 1)
+		) {
+			throw new Error("Private SQLite identity changed");
+		}
+		fs.fchmodSync(fd, mode);
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+function privateStorePath(dbPath: string): string {
+	if (dbPath.split(path.sep).includes("..")) throw new Error("Ambiguous private SQLite path");
+	let file = path.resolve(dbPath);
+	if (process.platform === "win32") {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		return file;
+	}
+	// Darwin's system aliases precede the user-controlled part of the path.
+	if (process.platform === "darwin" && (file.startsWith("/tmp/") || file.startsWith("/var/"))) {
+		file = `/private${file}`;
+	}
+	const dir = path.dirname(file);
+	const managed = dbPath === path.join(getConfigRootDir(), "agent", "agent.db");
+	const uid = process.geteuid!();
+	let current = "/";
+	let parent: fs.Stats | undefined;
+	for (const component of dir.split("/")) {
+		if (!component) continue;
+		current = path.join(current, component);
+		parent = fs.lstatSync(current, { throwIfNoEntry: false });
+		if (!parent) {
+			try {
+				fs.mkdirSync(current, { mode: 0o700 });
+			} catch (error) {
+				if (!isEexist(error)) throw error;
+			}
+			parent = fs.lstatSync(current);
+		}
+		if (!parent.isDirectory() || (parent.uid !== uid && parent.uid !== 0)) {
+			throw new Error("Unsafe private SQLite directory");
+		}
+		// A sticky temp base protects the next owned component. Other shared
+		// ancestors could redirect the pathname between validation and open.
+		if (current !== dir && parent.mode & 0o022 && !(parent.mode & 0o1000)) {
+			throw new Error("Unsafe private SQLite ancestor");
+		}
+	}
+	if (!parent || parent.uid !== uid) throw new Error("Unsafe private SQLite parent");
+	// Never tighten a caller's unrelated containing directory (including cwd).
+	if (managed) {
+		tightenPrivateMode(dir, parent, 0o700);
+	} else if (parent.mode & 0o022) {
+		throw new Error("Unsafe private SQLite parent");
+	}
+
+	// Older writers can leave readable files inside an owner-only directory.
+	// Do not migrate those files or infer permission to chmod a sidecar by name.
+	const privateParent = managed || !(parent.mode & 0o077);
+	let main = privateFileStat(file);
+	for (const suffix of SQLITE_STORE_SUFFIXES) {
+		if (!suffix) continue;
+		const sidecar = privateFileStat(file + suffix);
+		if (sidecar && !main) main = privateFileStat(file);
+		if (sidecar && (!main || (!privateParent && sidecar.mode & 0o077))) {
+			throw new Error("Unsafe private SQLite sidecar");
+		}
+	}
+	if (!main) {
+		try {
+			fs.closeSync(fs.openSync(file, "wx", 0o600));
+		} catch (error) {
+			if (!isEexist(error)) throw error;
+		}
+		main = privateFileStat(file);
+		if (!main) throw new Error("Missing private SQLite database");
+	}
+	if (!privateParent && main.mode & 0o077) throw new Error("Unsafe private SQLite database");
+	return file;
+}
+
+function openWriter(dbPath: string, privateStore: boolean): Database {
+	ensureSqliteLockShim();
+	if (!privateStore || process.platform === "win32") return new Database(dbPath);
+	// Without CREATE a concurrent unlink cannot reintroduce SQLite's default mode.
+	return new Database(dbPath, constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_NOFOLLOW);
+}
+
+// A peer may quarantine the checked file before SQLite opens it. Retry only
+// that race, never an initializer failure or a persistent permission error.
+function replacedBeforeOpen(file: string, identity: SqliteFileIdentity, error: unknown): boolean {
+	if (identity === undefined || !isSqliteCantOpenError(error)) return false;
+	const current = sqliteFileIdentity(file);
+	return current !== undefined && current !== identity;
 }
 
 /**
@@ -193,16 +311,18 @@ async function openWithBusyRetries<T>(
 	initialize: (db: Database) => T | Promise<T>,
 	options: SqliteOpenOptions,
 ): Promise<T> {
+	const privateStore = !!options.privateStore && !!dbPath && dbPath !== ":memory:";
 	for (let attempt = 0; ; attempt++) {
 		let db: Database | undefined;
-		const identity = sqliteFileIdentity(dbPath);
+		const file = privateStore ? privateStorePath(dbPath) : dbPath;
+		const identity = sqliteFileIdentity(file);
 		try {
-			ensureSqliteLockShim();
-			db = new Database(dbPath);
+			db = openWriter(file, privateStore);
 			// WAL recovery can bypass the busy handler; both it and retries are needed (#2421).
 			db.run(`PRAGMA busy_timeout = ${getDbBusyTimeoutMs()}`);
 			return await initialize(db);
 		} catch (caught) {
+			if (privateStore && !db && attempt === 0 && replacedBeforeOpen(file, identity, caught)) continue;
 			const error = options.recoverCorruption ? revealHiddenCorruption(db, caught) : caught;
 			if (options.recoverCorruption && isSqliteCorruptionError(error)) {
 				registerCorruptHandle(dbPath, db);
@@ -217,15 +337,19 @@ async function openWithBusyRetries<T>(
 	}
 }
 
-function openOnce<T>(dbPath: string, initialize: (db: Database) => T, options: SqliteOpenOptions): T {
+function openOnce<T>(dbPath: string, initialize: (db: Database) => T, options: SqliteOpenOptions, retry = true): T {
 	let db: Database | undefined;
-	const identity = sqliteFileIdentity(dbPath);
+	const privateStore = !!options.privateStore && !!dbPath && dbPath !== ":memory:";
+	const file = privateStore ? privateStorePath(dbPath) : dbPath;
+	const identity = sqliteFileIdentity(file);
 	try {
-		ensureSqliteLockShim();
-		db = new Database(dbPath);
+		db = openWriter(file, privateStore);
 		db.run(`PRAGMA busy_timeout = ${getDbBusyTimeoutMs()}`);
 		return initialize(db);
 	} catch (caught) {
+		if (privateStore && !db && retry && replacedBeforeOpen(file, identity, caught)) {
+			return openOnce(dbPath, initialize, options, false);
+		}
 		const error = options.recoverCorruption ? revealHiddenCorruption(db, caught) : caught;
 		if (options.recoverCorruption && isSqliteCorruptionError(error)) {
 			registerCorruptHandle(dbPath, db);
@@ -236,15 +360,27 @@ function openOnce<T>(dbPath: string, initialize: (db: Database) => T, options: S
 	}
 }
 
-function quarantineCorruptSqliteStore(dbPath: string, db: Database | undefined): string {
+function quarantineCorruptSqliteStore(dbPath: string, db: Database | undefined, privateStore: boolean): string {
 	const backupPath = `${dbPath}.corrupt-${Date.now()}-${crypto.randomUUID()}`;
 	const preserved: string[] = [];
 	// Closing a failed WAL connection can truncate its WAL. Copy evidence
 	// before closing, and remove originals only after every copy succeeds.
 	for (const suffix of SQLITE_STORE_SUFFIXES) {
 		try {
-			fs.chmodSync(`${dbPath}${suffix}`, 0o600);
-			fs.copyFileSync(`${dbPath}${suffix}`, `${backupPath}${suffix}`, fs.constants.COPYFILE_EXCL);
+			const source = dbPath + suffix;
+			const copy = backupPath + suffix;
+			if (privateStore && process.platform !== "win32") {
+				const stat = privateFileStat(source);
+				if (!stat) {
+					if (!suffix) throw new Error("Missing private SQLite recovery file");
+					continue;
+				}
+				fs.copyFileSync(source, copy, fs.constants.COPYFILE_EXCL);
+				tightenPrivateMode(copy, fs.lstatSync(copy), 0o600);
+			} else {
+				fs.chmodSync(source, 0o600);
+				fs.copyFileSync(source, copy, fs.constants.COPYFILE_EXCL);
+			}
 			preserved.push(suffix);
 		} catch (error) {
 			if (isEnoent(error) && suffix !== "") continue;
@@ -327,7 +463,7 @@ function recoverCorruptDatabase(dbPath: string, error: unknown, options: SqliteO
 					throw new Error("could not verify the corrupt database file identity");
 				}
 				if (currentIdentity !== failure.identity) return null;
-				return quarantineCorruptSqliteStore(dbPath, failure.db);
+				return quarantineCorruptSqliteStore(dbPath, failure.db, options.privateStore === true);
 			});
 		} finally {
 			unregisterCorruptHandle(dbPath, failure.db);
@@ -368,7 +504,7 @@ export async function openSqliteDatabase<T>(
 	}
 
 	try {
-		return await openWithBusyRetries(dbPath, initialize, {});
+		return await openWithBusyRetries(dbPath, initialize, { privateStore: options.privateStore });
 	} catch (error) {
 		throw annotateSqliteError(error instanceof SqliteAttemptFailure ? error.original : error, dbPath);
 	}
@@ -419,7 +555,7 @@ export function openSqliteDatabaseSync<T>(
 	}
 
 	try {
-		return openOnce(dbPath, initialize, {});
+		return openOnce(dbPath, initialize, { privateStore: options.privateStore });
 	} catch (error) {
 		throw annotateSqliteError(error instanceof SqliteAttemptFailure ? error.original : error, dbPath);
 	}

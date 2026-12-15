@@ -1,6 +1,5 @@
 import { Database, type Statement } from "bun:sqlite";
 import * as fs from "node:fs";
-import * as path from "node:path";
 import {
 	parseServiceTier,
 	SqliteAuthCredentialStore,
@@ -284,10 +283,11 @@ export class AgentStorage implements AgentStorageApi {
 		if (this.#active) return this.#active;
 		if (this.#closing) throw new Error("AgentStorage is closed");
 		// Another SQLite opener may have quarantined this file since settings initialized.
-		return openSqliteDatabaseSync(this.#dbPath, this.#attach);
+		return openSqliteDatabaseSync(this.#dbPath, this.#attach, { privateStore: true });
 	}
 
 	readonly #recovery = {
+		privateStore: true,
 		recoverCorruption: true,
 		onCorruptionPreserved: (preservedPath: string) => {
 			this.#preservedPath = preservedPath;
@@ -301,7 +301,6 @@ export class AgentStorage implements AgentStorageApi {
 			return this.#active;
 		}
 		this.#initializeSchema(db);
-		this.#hardenPermissions(this.#dbPath);
 
 		const statements: Statement[] = [];
 		const prepare = (sql: string) => {
@@ -628,7 +627,6 @@ FROM model_usage_legacy
 	static async open(dbPath: string = getAgentDbPath()): Promise<AgentStorage> {
 		let storage = instances.get(dbPath);
 		if (!storage) {
-			fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
 			storage = new AgentStorage(dbPath);
 			instances.set(dbPath, storage);
 			cancelExitCleanup ??= postmortem.register("agent-storage", () => AgentStorage.close(), { exitOnly: true });
@@ -656,7 +654,11 @@ FROM model_usage_legacy
 			if (identity === undefined || identity === this.#active.identity) return;
 			this.#detach(false);
 		}
-		const opening = openSqliteDatabase(this.#dbPath, this.#attach, this.#attached ? undefined : this.#recovery);
+		const opening = openSqliteDatabase(
+			this.#dbPath,
+			this.#attach,
+			this.#attached ? { privateStore: true } : this.#recovery,
+		);
 		this.#opening = opening;
 		try {
 			await opening;
@@ -1113,33 +1115,6 @@ ON CONFLICT(model_key) DO UPDATE SET
 			this.#connection.setCache.run(key, value, expiresAtSec);
 		} catch {
 			// Cache writes are best effort.
-		}
-	}
-
-	/**
-	 * Restricts the agent dir to 0700 and the db to 0600, touching each only when
-	 * its mode differs. POSIX modes are meaningless on Windows, so it is a no-op there.
-	 */
-	#hardenPermissions(dbPath: string): void {
-		if (process.platform === "win32") return;
-		const dir = path.dirname(dbPath);
-		AgentStorage.#chmodIfNeeded(dir, 0o700, "AgentStorage failed to chmod agent dir");
-		AgentStorage.#chmodIfNeeded(dbPath, 0o600, "AgentStorage failed to chmod db file");
-	}
-
-	static #chmodIfNeeded(target: string, mode: number, failureMessage: string): void {
-		let current: number;
-		try {
-			current = fs.statSync(target).mode & 0o777;
-		} catch {
-			// Missing target (e.g. db not yet materialized): nothing to harden.
-			return;
-		}
-		if (current === mode) return;
-		try {
-			fs.chmodSync(target, mode);
-		} catch (error) {
-			logger.warn(failureMessage, { path: target, error: String(error) });
 		}
 	}
 }
