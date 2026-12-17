@@ -63,7 +63,12 @@ interface LockMode {
 const LOCK_MODES: LockMode[] = [
 	{ name: "storage option", option: true, envAtBuild: undefined, envAtUse: undefined },
 	{ name: "OMP_OAUTH_ONLY=1 at construction, no option", option: undefined, envAtBuild: "1", envAtUse: "1" },
-	{ name: "OMP_OAUTH_ONLY=1 set after an unlocked storage was built", option: false, envAtBuild: undefined, envAtUse: "1" },
+	{
+		name: "OMP_OAUTH_ONLY=1 set after an unlocked storage was built",
+		option: false,
+		envAtBuild: undefined,
+		envAtUse: "1",
+	},
 ];
 
 describe("KeyCascade --oauth-only lock", () => {
@@ -100,15 +105,18 @@ describe("KeyCascade --oauth-only lock", () => {
 		oauth: ReturnType<typeof oauthRow>[],
 		body: (target: AuthStorage) => Promise<void>,
 	): Promise<void> {
-		await withEnv({ ANTHROPIC_API_KEY: STATIC_ENV_KEY, ANTHROPIC_OAUTH_TOKEN: undefined, OMP_OAUTH_ONLY: mode.envAtBuild }, async () => {
-			storage = new AuthStorage(store, {
-				...(mode.option === undefined ? {} : { oauthOnly: mode.option }),
-				copilotBillingProbe: false,
-				// Real refresh rejects here; tests that need it mock getOAuthApiKey.
-			});
-			await plant(storage, oauth);
-			await withEnv({ OMP_OAUTH_ONLY: mode.envAtUse }, () => body(storage!));
-		});
+		await withEnv(
+			{ ANTHROPIC_API_KEY: STATIC_ENV_KEY, ANTHROPIC_OAUTH_TOKEN: undefined, OMP_OAUTH_ONLY: mode.envAtBuild },
+			async () => {
+				storage = new AuthStorage(store, {
+					...(mode.option === undefined ? {} : { oauthOnly: mode.option }),
+					copilotBillingProbe: false,
+					// Real refresh rejects here; tests that need it mock getOAuthApiKey.
+				});
+				await plant(storage, oauth);
+				await withEnv({ OMP_OAUTH_ONLY: mode.envAtUse }, () => body(storage!));
+			},
+		);
 	}
 
 	/** Collect every string a resolve entry point can hand back, to scan for static secrets. */
@@ -168,7 +176,9 @@ describe("KeyCascade --oauth-only lock", () => {
 		it("serves only the OAuth credential when static keys sit beside it", async () => {
 			await withLockedStorage(mode, [oauthRow(Date.now() + 60 * 60_000)], async target => {
 				expect(await target.keys.get(PROVIDER, "sess")).toBe(OAUTH_ACCESS);
-				expect((await target.keys.getWithCredential(PROVIDER, "sess", { oauthOnly: false }))?.apiKey).toBe(OAUTH_ACCESS);
+				expect((await target.keys.getWithCredential(PROVIDER, "sess", { oauthOnly: false }))?.apiKey).toBe(
+					OAUTH_ACCESS,
+				);
 				expect(await target.keys.peek(PROVIDER, { oauthOnly: false })).toBe(OAUTH_ACCESS);
 				expect(target.keys.source(PROVIDER)).toEqual({ kind: "oauth", concrete: true });
 			});

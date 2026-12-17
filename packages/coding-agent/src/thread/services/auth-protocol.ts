@@ -35,6 +35,7 @@ import type {
 	Context,
 	ClientUsageReport,
 	ClientUsageSummary,
+	CredentialBlockStatus,
 	CredentialDisabledEvent,
 	CredentialHealthResult,
 	CredentialRotation,
@@ -130,6 +131,7 @@ export type AuthAvailabilityTable = Record<string, ProviderAuthAvailability>;
 /** `usage.reports` options on the wire. */
 export interface WireUsageReportsOptions {
 	provider?: Provider;
+	background?: boolean;
 	baseUrls?: BaseUrlTable;
 	signal?: AbortSignal;
 }
@@ -174,6 +176,10 @@ export type AuthStorageProtocol = {
 	"credentials.remove": RpcMethod<[provider: string], void>;
 	"credentials.removeById": RpcMethod<[provider: string, credentialId: number], boolean>;
 	"credentials.disable": RpcMethod<[id: number, disabledCause: string], boolean>;
+	"credentials.disableIfWireMatches": RpcMethod<
+		[id: number, expectedWireData: string, disabledCause: string],
+		"disabled" | "mismatch" | "missing"
+	>;
 	"credentials.listDisabled": RpcMethod<[provider?: string, signal?: AbortSignal], DisabledCredentialSummary[]>;
 	"credentials.snapshot": RpcMethod<[], AuthCredentialSnapshot>;
 
@@ -264,12 +270,17 @@ export type AuthStorageProtocol = {
 		string[]
 	>;
 	"usage.setProvider": RpcMethod<[provider: Provider, usageProvider: UsageProvider, apiKey?: string], void>;
+	"usage.setRefreshInterval": RpcMethod<[intervalMs: number | null], void>;
 	"usage.removeProvider": RpcMethod<[provider: Provider], void>;
 	"usage.replaceConfiguredProviders": RpcMethod<[providers: [Provider, UsageProvider][]], void>;
 
 	"health.model": RpcMethod<[provider: Provider, options: ModelUsageHealthOptions], ModelUsageHealth>;
 	"health.check": RpcMethod<[options?: WireCheckCredentialsOptions], CredentialHealthResult[]>;
 
+	"limits.credentialBlocks": RpcMethod<
+		[provider: string, sessionId: string | undefined, modelId: string],
+		CredentialBlockStatus[]
+	>;
 	"limits.markReached": RpcMethod<
 		[provider: string, sessionId: string | undefined, options?: MarkUsageLimitOptions],
 		UsageLimitMarkResult
@@ -319,7 +330,7 @@ export type MainStreamSimple = (
  */
 export interface WireProviderConfig extends Omit<
 	ProviderConfigInput,
-	"streamSimple" | "stream" | "generateImage" | "webSearch" | "discoverModels" | "usage"
+	"streamSimple" | "stream" | "generateImage" | "webSearch" | "discoverModels" | "usage" | "credentials"
 > {
 	streamOnMain?: MainStreamSimple;
 	/** The provider `stream` hook, run on main like {@link streamOnMain}. */
@@ -423,7 +434,7 @@ export type ModelRegistryProtocol = {
 	>;
 	refreshDiscoverableProviders: RpcMethod<[providerIds: string[], strategy: ModelRefreshStrategy], void>;
 	refreshRuntimeProviders: RpcMethod<[strategy: ModelRefreshStrategy], void>;
-	hydrateCredentialScopedModelCaches: RpcMethod<[], void>;
+	hydrateCredentialScopedModelCaches: RpcMethod<[providers?: readonly string[]], void>;
 	reapplyModelPolicies: RpcMethod<[], void>;
 	refreshInBackground: RpcMethod<[strategy: ModelRefreshStrategy], void>;
 	/** Sync. */
@@ -461,4 +472,6 @@ export type SlowModeLaneProtocol = {
 		[failure: AnthropicSlowModeFailure, options: WireSlowModeHookOptions],
 		AnthropicSlowModeRetry | undefined
 	>;
+	/** Returns a sync unsubscribe (`rpcSync`). */
+	onStatusChange: RpcMethod<[listener: () => void], () => void>;
 };

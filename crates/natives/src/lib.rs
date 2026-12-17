@@ -30,10 +30,13 @@ pub mod audio;
 pub mod block;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod bundled_libc;
+pub mod chromium;
 pub mod clipboard;
 pub mod console_input;
 pub mod console_threads;
 pub mod crash_handler;
+#[cfg(target_os = "linux")]
+mod dbus_rt;
 pub mod desktop;
 pub mod devicecheck;
 pub mod diff;
@@ -57,6 +60,7 @@ pub mod line_match;
 pub mod live;
 pub mod memory;
 pub mod mermaid;
+mod nonce;
 pub mod oauth_callback;
 /// PDF inspection and Markdown conversion.
 pub mod pdf;
@@ -86,7 +90,6 @@ pub mod text;
 pub mod tokens;
 pub mod transcripts;
 pub mod tts;
-pub mod tty_writer;
 pub(crate) mod utils;
 pub mod vectors;
 pub mod workspace;
@@ -320,7 +323,9 @@ pub fn pi_natives_build_version() -> Option<String> {
 }
 
 /// Native module entry point: install crash diagnostics before any tool can
-/// invoke a panicking or allocating native call. This runs during `.node`
+/// invoke a panicking or allocating native call, and make the programs the
+/// shell starts for the model the out-of-memory killer's first pick
+/// ([`omp_builtins::oom`]), not the host. This runs during `.node`
 /// load, while the dynamic-loader lock is held, so it MUST NOT spawn threads —
 /// the Tokio runtime is installed afterwards on Windows by
 /// [`omp_install_tokio_runtime`], which the JS loader calls once `dlopen` has
@@ -332,8 +337,9 @@ pub fn pi_natives_build_version() -> Option<String> {
 /// deadlock if this module initializer or post-load setup performs its own
 /// thread probe, so we keep the probe and custom runtime Windows-only.
 #[module_init]
-fn install_native_crash_handler() {
+fn init_native_module() {
 	crash_handler::install();
+	omp_builtins::oom::enable();
 }
 
 /// Guards [`omp_install_tokio_runtime`] so the runtime is built at most once

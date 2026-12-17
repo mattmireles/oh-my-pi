@@ -7,7 +7,7 @@
  * compat per request.
  */
 
-import RULES from "./compat/rules.json" with { type: "json" };
+import rules from "./compat/rules.json" with { type: "json" };
 import { resolveDiscoveryApi, resolveModelPolicy } from "./compat/resolve";
 import type { ModelIdentity } from "./compat/types";
 import { resolveModelTokenizer } from "./model-tokenizer";
@@ -34,8 +34,8 @@ function objectPayload(value: unknown): object | undefined {
 }
 
 /** Narrow a compiled `input-modalities` axis value to the model input union. */
-function isInputModalities(value: unknown): value is ("text" | "image")[] {
-	return Array.isArray(value) && value.every(entry => entry === "text" || entry === "image");
+function isInputModalities(value: unknown): value is ("text" | "image" | "audio")[] {
+	return Array.isArray(value) && value.every(entry => entry === "text" || entry === "image" || entry === "audio");
 }
 
 /**
@@ -43,7 +43,7 @@ function isInputModalities(value: unknown): value is ("text" | "image")[] {
  * corrections (`cost-patch`, `limits-patch`, `long-context-cost`,
  * `context-window-floor`) overwrite upstream values; selection metadata
  * (`priority`, `apply-patch-tool-type`, `service-tier-cost`,
- * `requires-cursor-tool-schema-projection`, `requires-tool-result-image-hoisting`,
+ * `requires-cursor-tool-schema-projection`, `replays-cursor-thinking-from-content`, `requires-tool-result-image-hoisting`,
  * `supports-assistant-prefill`) is rule-owned; `context-promotion-target` fills
  * only when the spec left it unset.
  */
@@ -115,12 +115,8 @@ function applyCatalogAssignments<TApi extends Api>(model: Model<TApi>, catalog: 
 	) {
 		model.pricingStatus = pricingStatus;
 	}
-	const requiresCursorToolSchemaProjection = catalog.requiresCursorToolSchemaProjection;
-	if (requiresCursorToolSchemaProjection === true) {
-		model.requiresCursorToolSchemaProjection = true;
-	} else {
-		delete model.requiresCursorToolSchemaProjection;
-	}
+	setRuleOwnedFlag(model, "requiresCursorToolSchemaProjection", catalog.requiresCursorToolSchemaProjection);
+	setRuleOwnedFlag(model, "replaysCursorThinkingFromContent", catalog.replaysCursorThinkingFromContent);
 	if (catalog.toolSchemasInContext === false) {
 		model.toolSchemasInContext = false;
 	} else {
@@ -146,6 +142,16 @@ function applyCatalogAssignments<TApi extends Api>(model: Model<TApi>, catalog: 
 	if (typeof contextPromotionTarget === "string" && model.contextPromotionTarget === undefined) {
 		model.contextPromotionTarget = contextPromotionTarget;
 	}
+}
+
+/** A rule-owned flag the row carries only while its rule sets it to `#true`. */
+function setRuleOwnedFlag(
+	model: Model<Api>,
+	key: "requiresCursorToolSchemaProjection" | "replaysCursorThinkingFromContent",
+	value: unknown,
+): void {
+	if (value === true) model[key] = true;
+	else delete model[key];
 }
 
 /** The parsed dated cards of a row's `cost-patch` and `cost-fallback`. */
@@ -419,26 +425,6 @@ export function buildDiscoveredModel(spec: ModelSpec<Api>, providerType: string)
 	return buildModel({ ...spec, api, providerType });
 }
 
-/** Every dated card instant in the compiled rules, ascending; collected on first use. */
-let ruleCardInstants: number[] | undefined;
-
-function collectRuleCardInstants(value: unknown, out: number[]): void {
-	if (Array.isArray(value)) {
-		for (const item of value) collectRuleCardInstants(item, out);
-		return;
-	}
-	if (typeof value !== "object" || value === null) return;
-	for (const key in value) {
-		const child: unknown = Reflect.get(value, key);
-		if (key === "effectiveFrom" && typeof child === "string") {
-			const instant = Date.parse(child);
-			if (Number.isFinite(instant)) out.push(instant);
-		} else {
-			collectRuleCardInstants(child, out);
-		}
-	}
-}
-
 /**
  * The first instant after `now` at which {@link buildModel} could select a
  * different dated price card for a spec carrying `cost`: the next
@@ -447,13 +433,8 @@ function collectRuleCardInstants(value: unknown, out: number[]): void {
  * identical to a fresh one until then. `Infinity` when no change is pending.
  */
 export function nextBuildPriceChange(cost: ModelCost, now: number): number {
-	if (ruleCardInstants === undefined) {
-		const instants: number[] = [];
-		collectRuleCardInstants(RULES, instants);
-		ruleCardInstants = instants.sort((a, b) => a - b);
-	}
 	let next = Number.POSITIVE_INFINITY;
-	for (const instant of ruleCardInstants) {
+	for (const instant of rules.priceChanges) {
 		if (instant > now) {
 			next = instant;
 			break;

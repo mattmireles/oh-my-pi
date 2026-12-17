@@ -14,15 +14,29 @@ use crate::obash_support::{command, obash, output};
 const LOOP: &str = "for i in 1 2; do echo $i; done";
 
 fn events_fixture(name: &str) -> PathBuf {
-	PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-		.join("src/testkit/fixtures/events")
-		.join(name)
+	PathBuf::from("src/testkit/fixtures/events").join(name)
 }
 
 #[test]
 fn for_loop_prints_one_two() {
 	let out = output(obash().args(["-c", LOOP]));
 	assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n2\n");
+	assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+	assert!(out.status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn exported_function_reaches_children_once_in_nested_shell() {
+	let out = output(obash().args([
+		"-c",
+		r#"f() { echo exported; }
+export -f f
+env | grep -c '^BASH_FUNC_f'
+bash -c 'declare -F | grep -c " f$"; f'"#,
+	]));
+	// Both spellings reach the child env; the nested shell defines `f` once.
+	assert_eq!(String::from_utf8_lossy(&out.stdout), "2\n1\nexported\n");
 	assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
 	assert!(out.status.success());
 }
@@ -285,18 +299,15 @@ fn print_flag_prints_declare_f_layout() {
 #[cfg(unix)]
 #[test]
 fn extras_come_before_path_unless_no_extras() {
-	use std::os::unix::fs::PermissionsExt;
-
 	let dir = tempfile::tempdir().unwrap();
 	let awk = dir.path().join("awk");
-	fs::write(&awk, "#!/bin/sh\necho path-awk\n").unwrap();
-	fs::set_permissions(&awk, fs::Permissions::from_mode(0o755)).unwrap();
+	omp_shell::testkit::program::write(&awk, "#!/bin/sh\necho path-awk\n", 0o755);
 	let path = format!("{}:/usr/bin:/bin", dir.path().display());
 	let script = "type -t awk; awk 'BEGIN { system(\"echo ran\") }'; yes | /usr/bin/head -n 1; \
 	              echo \"${PIPESTATUS[*]}\"";
 	let run = |own: &[&str]| {
 		let out = output(
-			command(env!("CARGO_BIN_EXE_obash"))
+			command(obash_support::obash_path())
 				.env("PATH", &path)
 				.args(own)
 				.args(["-c", script]),

@@ -52,8 +52,8 @@ describe("metaharness runner --oauth-only", () => {
 		const cfg = parseArgs(["--oauth-only", ...MODEL_ARGS]);
 		const env = buildHarborEnv(cfg, "/tmp/models.yml", null, "test");
 		expect(leakedSecrets(env)).toEqual([]);
-		// Non-credential PI_* knobs still reach the container; PI_*_API_KEY does not.
-		const forwarded = collectForwardEnv(cfg);
+		// Host PI_* values reach the container only when explicitly forwarded; PI_*_API_KEY cannot be.
+		const forwarded = collectForwardEnv(parseArgs(["--oauth-only", "--env", "PI_BENCH_DIALECT", ...MODEL_ARGS]));
 		expect(forwarded.PI_BENCH_DIALECT).toBe("x");
 		expect(forwarded.PI_OPENAI_API_KEY).toBeUndefined();
 		// All four vendor routes go through the gateway.

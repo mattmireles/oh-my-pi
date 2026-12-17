@@ -2,17 +2,42 @@
 
 ## [Unreleased]
 
+## [19.7.1] - 2026-12-17
+
 ### Added
 
-- Added queryable tracking of tool approval requests and outcomes across sessions in the stats database.
-- `omp stats` shows server-reported GitHub Copilot AI credits in the overview, models, providers, request details and `--summary` output; a range where no request reported any shows a dash rather than 0 ([#20667](https://github.com/can1357/oh-my-pi/issues/20667), [#20806](https://github.com/can1357/oh-my-pi/pull/20806) by [@wapenshaw](https://github.com/wapenshaw))
+- Generate a year-in-review report for a calendar year, with stats on time spent, activity streaks, prompting patterns, voice usage, models, agents, and projects. Prompt counts include only prompts typed by people.
+
+## [19.5.1] - 2026-12-11
+
+### Fixed
+
+- Fixed uneven trend chart alignment across tiles in the same row of the stats overview, including tiles without hints ([#22432](https://github.com/can1357/oh-my-pi/pull/22432) by [@sincerefly](https://github.com/sincerefly)).
+
+## [19.4.10] - 2026-12-09
+
+### Fixed
+
+- Fixed an issue where local artifact checkouts with many symlinks or symlink loops could cause `omp stats` to use excessive resources or omit project usage during full syncs and live updates ([#22304](https://github.com/can1357/oh-my-pi/pull/22304) by [@koeria](https://github.com/koeria)).
+
+## [19.4.1] - 2026-12-01
+
+### Fixed
+
+- Fixed the stats database being left without its schema when setup hit a temporary SQLite lock. Retries now finish setting up the database correctly ([#21254](https://github.com/can1357/oh-my-pi/pull/21254) by [@jerryfane](https://github.com/jerryfane)).
+
+## [19.3.0] - 2026-11-28
+
+### Added
+
+- The stats database now lets you query tool approval requests and their outcomes across sessions.
+- `omp stats` now shows server-reported GitHub Copilot AI credits in the overview, model and provider views, request details, and `--summary` output. Date ranges with no reported credits show a dash instead of zero ([#20667](https://github.com/can1357/oh-my-pi/issues/20667), [#20806](https://github.com/can1357/oh-my-pi/pull/20806) by [@wapenshaw](https://github.com/wapenshaw)).
 
 ### Fixed
 
 - Fixed live updates and synchronization in the `omp stats` dashboard when session directories are inaccessible or agents are continuously writing.
-- Fixed `omp stats` dropping a session's cost when a `/tan` clone of it was synced first: the clone's copied requests, prompts, tool calls, approvals and Spotlight rows now count toward the original session, and stats databases that already credited them to the clone are repaired on the next sync ([#20805](https://github.com/can1357/oh-my-pi/pull/20805) by [@wapenshaw](https://github.com/wapenshaw))
-- Fixed forked requests disappearing from stats when a transcript was temporarily unreadable during reconciliation.
-- Fixed usage history failing entirely when one session file cannot be read (e.g. blocked by antivirus); unreadable transcripts are now skipped and logged ([#18566](https://github.com/can1357/oh-my-pi/issues/18566))
+- `omp stats` now attributes copied activity and costs to the original session even when a `/tan` clone syncs first. The next sync corrects existing misattributions ([#20805](https://github.com/can1357/oh-my-pi/pull/20805) by [@wapenshaw](https://github.com/wapenshaw)).
+- Usage history now skips unreadable session files instead of failing entirely, and forked requests remain in stats when their transcripts are temporarily unreadable ([#18566](https://github.com/can1357/oh-my-pi/issues/18566)).
 
 ## [19.1.1] - 2026-11-23
 

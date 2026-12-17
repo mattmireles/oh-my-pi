@@ -110,6 +110,11 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.configHelp,
 	},
 	{
+		name: "debug",
+		load: () => import("./commands/debug").then(m => m.default),
+		help: commandHelp.debugHelp,
+	},
+	{
 		name: "dry-balance",
 		load: () => import("./commands/dry-balance").then(m => m.default),
 		help: commandHelp.dryBalanceHelp,
@@ -156,6 +161,16 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.ifBenchHelp,
 	},
 	{
+		name: "wm-bench",
+		load: () => import("./commands/wm-bench").then(m => m.default),
+		help: commandHelp.wmBenchHelp,
+	},
+	{
+		name: "size-bench",
+		load: () => import("./commands/size-bench").then(m => m.default),
+		help: commandHelp.sizeBenchHelp,
+	},
+	{
 		name: "install",
 		load: () => import("./commands/install").then(m => m.default),
 		help: commandHelp.installHelp,
@@ -174,6 +189,11 @@ export const commands: CommandEntry[] = [
 		name: "models",
 		load: () => import("./commands/models").then(m => m.default),
 		help: commandHelp.modelsHelp,
+	},
+	{
+		name: "mv",
+		load: () => import("./commands/mv").then(m => m.default),
+		help: commandHelp.mvHelp,
 	},
 	{
 		name: "plugin",
@@ -210,6 +230,11 @@ export const commands: CommandEntry[] = [
 		name: "share",
 		load: () => import("./commands/share").then(m => m.default),
 		help: commandHelp.shareHelp,
+	},
+	{
+		name: "secrets",
+		load: () => import("./commands/secrets").then(m => m.default),
+		help: commandHelp.secretsHelp,
 	},
 	{
 		name: "session",
@@ -254,10 +279,21 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.renderHelp,
 	},
 	{
+		name: "render-system",
+		load: () => import("./commands/render-system").then(m => m.default),
+		help: commandHelp.renderSystemHelp,
+	},
+	{
 		name: "skill",
 		load: () => import("./commands/skill").then(m => m.default),
 		aliases: ["skills"],
 		help: commandHelp.skillHelp,
+	},
+	{
+		name: "spot",
+		load: () => import("./commands/spot").then(m => m.default),
+		aliases: ["spotlight"],
+		help: commandHelp.spotHelp,
 	},
 	{
 		name: "ssh",
@@ -283,6 +319,11 @@ export const commands: CommandEntry[] = [
 		name: "usage",
 		load: () => import("./commands/usage").then(m => m.default),
 		help: commandHelp.usageHelp,
+	},
+	{
+		name: "wrapped",
+		load: () => import("./commands/wrapped").then(m => m.default),
+		help: commandHelp.wrappedHelp,
 	},
 	{
 		name: "tiny-models",

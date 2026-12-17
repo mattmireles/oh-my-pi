@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
-import { matchesAllowedProvider, resolveModelOverrideWithAuthFallback } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import {
+	matchesAllowedProvider,
+	resolveModelOverrideWithAuthFallback,
+} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { resolveOfflineSubagentAllowedProvider } from "@oh-my-pi/pi-coding-agent/task/model-approval";
@@ -13,7 +18,7 @@ afterEach(() => {
 });
 
 function makeModel(provider: string, id: string): Model<Api> {
-	return {
+	return buildModel({
 		id,
 		name: id,
 		api: "openai-responses",
@@ -24,7 +29,7 @@ function makeModel(provider: string, id: string): Model<Api> {
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: 128_000,
 		maxTokens: 16_384,
-	};
+	} as ModelSpec<Api>);
 }
 
 describe("offline cross-provider subagent pin resolution", () => {

@@ -4,188 +4,112 @@
  * block, save it to a `local://` file, or paste it inline. Below the threshold (or when disabled)
  * the paste is staged as a text-attachment chip.
  */
-
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-	getKeybindings,
-	KeybindingsManager,
-	setKeybindings,
-} from "@oh-my-pi/pi-coding-agent/config/keybindings/keybindings";
+import { getKeybindings, setKeybindings } from "@oh-my-pi/pi-coding-agent/config/keybindings/keybindings";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { InputController } from "@oh-my-pi/pi-coding-agent/modes/controllers/input-controller";
-import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
+import type { InteractiveModeContext, SubmittedUserInput } from "@oh-my-pi/pi-coding-agent/modes/types";
+import { encodeRawPng } from "@oh-my-pi/pi-coding-agent/utils/png-encode";
 import { removeWithRetries } from "@oh-my-pi/pi-utils";
-import { Composer } from "../src/ui/composer/composer";
-import { createInputHarness } from "./helpers/input-harness";
+import type { InputEvent } from "@oh-my-pi/pi-tui/driver/index";
+import type { InputHarness } from "./helpers/input-harness";
+import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "./helpers/settings-test-state";
+import { createInputContext, fakeNode, nextCall } from "./helpers/tcodingagen16";
 
-function createContext(options?: { threshold?: number; choice?: string; artifactsDir?: string }) {
-	const composer = new Composer();
-	const insertTextAttachment = vi.spyOn(composer, "insertTextAttachment");
-	const insertText = vi.spyOn(composer, "insertText");
-	const showStatus = vi.fn();
-	const showError = vi.fn();
-	const showHookSelector = vi.fn(async (_title: string, _options: unknown, _dialog?: unknown) => options?.choice);
-	const input = createInputHarness();
-	const ctx = {
-		composer,
-		...input.context,
-		settings: Settings.isolated({ "paste.largeMenuThreshold": options?.threshold ?? 100 }),
-		sessionManager: {
-			getCwd: () => process.cwd(),
-			getArtifactsDir: () => options?.artifactsDir ?? null,
-			getSessionId: () => "test-session",
-		} as unknown as InteractiveModeContext["sessionManager"],
-		showHookSelector: showHookSelector as unknown as InteractiveModeContext["showHookSelector"],
-		showStatus,
-		showError,
-	} as unknown as InteractiveModeContext;
-	const controller = new InputController(ctx);
-	return {
-		ctx,
-		input,
-		composer,
-		controller,
-		spies: { insertTextAttachment, insertText, showStatus, showError, showHookSelector },
-	};
-}
-
-/** Install the controller's input hooks with the composer focused. */
-function wireInput(ctx: InteractiveModeContext, controller: InputController, composer: Composer): void {
-	Object.assign(ctx, {
-		shell: { focused: () => composer.field, host: undefined },
-		keybindings: KeybindingsManager.inMemory(),
-		session: { extensionRunner: undefined, prewarmModelConnection: () => {} },
-		dictationSpaceHold: () => undefined,
-		syncIdleMaintenanceView: () => {},
-		updateEditorBorderColor: () => {},
+function createContext(options: { threshold?: number; choice?: string; artifactsDir?: string; wired?: boolean } = {}) {
+	const showHookSelector = vi.fn(async (_title: string, _options: unknown, _dialog?: unknown) => options.choice);
+	const t = createInputContext({
+		ctx: { settings: Settings.isolated({ "paste.largeMenuThreshold": options.threshold ?? 100 }), showHookSelector },
 	});
-	controller.setupKeyHandlers();
+	Object.assign(t.fn.sessionManager, { getArtifactsDir: () => options.artifactsDir ?? null });
+	const controller = new InputController(t.ctx);
+	const insertTextAttachment = vi.spyOn(t.editor, "insertTextAttachment");
+	const insertText = vi.spyOn(t.editor, "insertText");
+	const menu = vi.spyOn(controller, "presentLargePasteMenu");
+	if (options.wired) controller.setupKeyHandlers();
+	return { ...t, controller, insertTextAttachment, insertText, showHookSelector, menu };
 }
+
+const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`).join("\n");
 
 afterEach(() => {
 	vi.restoreAllMocks();
 });
 
 describe("InputController.handleLargePaste gate", () => {
-	it("stages a chip and skips the menu below the threshold", () => {
-		const { controller, spies } = createContext({ threshold: 100 });
-		const menu = vi.spyOn(controller, "presentLargePasteMenu").mockResolvedValue();
-
-		controller.handleLargePaste("x", 50);
-		expect(menu).not.toHaveBeenCalled();
-		expect(spies.insertTextAttachment).toHaveBeenCalledWith("x");
+	it.each([
+		[100, 50, false],
+		[0, 5000, false], // disabled, even for a huge paste
+		[100, 100, true],
+	])("threshold %p, %p lines: menu=%p, else stages a chip", (threshold, count, menu) => {
+		const t = createContext({ threshold });
+		t.menu.mockResolvedValue();
+		t.controller.handleLargePaste("payload", count);
+		if (menu) expect(t.menu).toHaveBeenCalledWith("payload", count);
+		else expect(t.menu).not.toHaveBeenCalled();
+		expect(t.insertTextAttachment.mock.calls).toEqual(menu ? [] : [["payload"]]);
 	});
 
-	it("stages a chip when disabled (threshold 0), even for a huge paste", () => {
-		const { controller, spies } = createContext({ threshold: 0 });
-		const menu = vi.spyOn(controller, "presentLargePasteMenu").mockResolvedValue();
+	it("routes a threshold-sized paste through the menu once its read is in, leaving a short one to the composer", async () => {
+		const t = createContext({ wired: true });
+		t.menu.mockResolvedValue();
+		expect(t.paste("short")).toBe("composer");
+		expect(t.editor.text()).toBe("short");
+		t.editor.setText("");
 
-		controller.handleLargePaste("x", 5000);
-		expect(menu).not.toHaveBeenCalled();
-		expect(spies.insertTextAttachment).toHaveBeenCalledWith("x");
-	});
-
-	it("presents the menu at the threshold", () => {
-		const { controller, spies } = createContext({ threshold: 100 });
-		const menu = vi.spyOn(controller, "presentLargePasteMenu").mockResolvedValue();
-
-		controller.handleLargePaste("payload", 100);
-		expect(menu).toHaveBeenCalledWith("payload", 100);
-		expect(spies.insertTextAttachment).not.toHaveBeenCalled();
-	});
-
-	it("routes a threshold-sized paste into the composer through the menu once its read is in", async () => {
-		const { ctx, input, controller, composer, spies } = createContext({ threshold: 100 });
-		const menu = vi.spyOn(controller, "presentLargePasteMenu").mockResolvedValue();
-		wireInput(ctx, controller, composer);
-		const payload = Array.from({ length: 100 }, (_, index) => `line ${index + 1}`).join("\n");
-
-		input.paste(ctx, payload);
-		expect(menu).not.toHaveBeenCalled();
+		const payload = lines(100);
+		t.paste(payload);
+		expect(t.menu).not.toHaveBeenCalled();
 		await Promise.resolve();
-
-		expect(menu).toHaveBeenCalledWith(payload, 100);
-		expect(spies.insertTextAttachment).not.toHaveBeenCalled();
-		expect(composer.text()).toBe("");
+		expect(t.menu.mock.calls).toEqual([[payload, 100]]);
+		expect(t.insertTextAttachment).not.toHaveBeenCalled();
+		expect(t.editor.text()).toBe("");
 	});
 
 	it("a remapped submit delivered with a large paste sends the pasted text instead of opening its menu", async () => {
 		const previous = getKeybindings();
-		const { ctx, input, controller, composer, spies } = createContext({ threshold: 12 });
-		wireInput(ctx, controller, composer);
-		ctx.keybindings.setUserBindings({ "tui.input.submit": "f4" });
-		setKeybindings(ctx.keybindings);
+		const t = createContext({ threshold: 12, wired: true });
+		t.ctx.keybindings.setUserBindings({ "tui.input.submit": "f4" });
+		setKeybindings(t.ctx.keybindings);
 		try {
 			const sent: string[] = [];
-			composer.onSubmit = text => sent.push(text);
-			const text = Array.from({ length: 15 }, (_, i) => `line ${i}`).join("\n");
-			input.paste(ctx, text);
-			input.press(ctx, "f4", { afterPaste: true });
+			t.editor.onSubmit = text => sent.push(text);
+			t.paste(lines(15));
+			t.press("f4", { afterPaste: true });
 			await Promise.resolve();
-			expect(sent.map(draft => draft.trimEnd())).toEqual([text]);
-			expect(spies.showHookSelector).not.toHaveBeenCalled();
+			expect(sent.map(draft => draft.trimEnd())).toEqual([lines(15)]);
+			expect(t.showHookSelector).not.toHaveBeenCalled();
 		} finally {
 			setKeybindings(previous);
 		}
 	});
-
-	it("leaves a short paste to the composer", () => {
-		const { ctx, input, controller, composer, spies } = createContext({ threshold: 100 });
-		const menu = vi.spyOn(controller, "presentLargePasteMenu").mockResolvedValue();
-		wireInput(ctx, controller, composer);
-
-		expect(input.paste(ctx, "short")).toBe("composer");
-
-		expect(menu).not.toHaveBeenCalled();
-		expect(spies.showHookSelector).not.toHaveBeenCalled();
-		expect(composer.text()).toBe("short");
-	});
 });
 
 describe("InputController.presentLargePasteMenu actions", () => {
-	it("wraps the paste in attachment XML collapsed to a chip", async () => {
-		const { controller, spies } = createContext({ choice: "Attach as a wrapped block" });
-
-		await controller.presentLargePasteMenu("payload", 1);
-
-		expect(spies.insertTextAttachment).toHaveBeenCalledWith("payload", "<attachment>\npayload\n</attachment>");
-	});
-
-	it("submits the wrapped expansion rather than only the chip preview", async () => {
-		const { controller, composer } = createContext({ choice: "Attach as a wrapped block" });
-		await controller.presentLargePasteMenu("line one\nline two", 2);
+	it("wraps the paste in attachment XML collapsed to a chip, and submits the wrapped expansion", async () => {
+		const t = createContext({ choice: "Attach as a wrapped block" });
+		await t.controller.presentLargePasteMenu("line one\nline two", 2);
+		expect(t.editor.richText()).toEqual([{ type: "paste", n: 1, content: "line one\nline two", wrapped: true }, " "]);
 		const submitted = vi.fn();
-		composer.onSubmit = submitted;
-		composer.submit();
-		expect(submitted.mock.calls[0]?.[0].trim()).toBe("<attachment>\nline one\nline two\n</attachment>");
+		t.editor.onSubmit = submitted;
+		t.editor.submit();
+		expect(submitted.mock.calls[0]?.[0].trim()).toBe('<ATT id="1">\nline one\nline two\n</ATT>');
 	});
 
-	it("pastes inline when explicitly selected", async () => {
-		const { controller, spies } = createContext({ choice: "Paste inline" });
-
-		await controller.presentLargePasteMenu("payload", 1);
-
-		expect(spies.insertTextAttachment).toHaveBeenCalledWith("payload");
+	// A cancelled menu pastes inline so the content is not lost.
+	it.each(["Paste inline", undefined])("pastes inline for choice %p", async choice => {
+		const t = createContext({ choice });
+		await t.controller.presentLargePasteMenu("payload", 1);
+		expect(t.editor.richText()).toEqual([{ type: "paste", n: 1, content: "payload" }, " "]);
 	});
 
 	it("inserts the raw text as editable text when selected", async () => {
-		const { controller, spies } = createContext({ choice: "Insert as editable text" });
-
-		await controller.presentLargePasteMenu("line one\nline two", 2);
-
-		expect(spies.insertText).toHaveBeenCalledWith("line one\nline two");
-		expect(spies.insertTextAttachment).not.toHaveBeenCalled();
-	});
-
-	it("pastes inline when the menu is cancelled, so the content is not lost", async () => {
-		const { controller, spies } = createContext({ choice: undefined });
-
-		await controller.presentLargePasteMenu("payload", 1);
-
-		expect(spies.insertTextAttachment).toHaveBeenCalledWith("payload");
+		const t = createContext({ choice: "Insert as editable text" });
+		await t.controller.presentLargePasteMenu("line one\nline two", 2);
+		expect(t.editor.richText()).toEqual(["line one\nline two"]);
 	});
 });
 
@@ -197,28 +121,291 @@ describe("InputController.presentLargePasteMenu file attachment", () => {
 		dir = undefined;
 	});
 
-	it("saves the paste to local:// and inserts a clean local://paste reference", async () => {
+	it("saves the paste to local:// without overwriting an existing file, inserting a clean reference", async () => {
 		dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-paste-test-"));
-		const { controller, spies } = createContext({ choice: "Attach as local file", artifactsDir: dir });
-
-		await controller.presentLargePasteMenu("line one\nline two", 2);
-
-		expect(spies.insertText).toHaveBeenCalledWith("local://paste-1.md ");
-		expect(spies.insertTextAttachment).not.toHaveBeenCalled();
 		// resolveLocalRoot maps an artifacts dir to "<dir>/local"; the reference resolves there.
-		const saved = await Bun.file(path.join(dir, "local", "paste-1.md")).text();
-		expect(saved).toBe("line one\nline two");
+		const saved = (name: string) => Bun.file(path.join(dir!, "local", name)).text();
+		await Bun.write(path.join(dir, "local", "paste-1.md"), "previous");
+		const t = createContext({ choice: "Attach as local file", artifactsDir: dir });
+
+		await t.controller.presentLargePasteMenu("line one\nline two", 2);
+
+		expect(t.insertText).toHaveBeenCalledWith("local://paste-2.md ");
+		expect(t.insertTextAttachment).not.toHaveBeenCalled();
+		expect(await saved("paste-1.md")).toBe("previous");
+		expect(await saved("paste-2.md")).toBe("line one\nline two");
+	});
+});
+
+describe("InputController rich paste over the large-paste threshold", () => {
+	let dir: string | undefined;
+	let settingsState: SettingsTestState | undefined;
+
+	beforeEach(async () => {
+		// The pasted image is prepared against the global settings; its bytes are delivered as pasted.
+		settingsState = beginSettingsTest();
+		await Settings.init({ inMemory: true, overrides: { "images.noAutoResize": true } });
 	});
 
-	it("does not overwrite an existing paste file", async () => {
-		dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-paste-test-"));
-		await Bun.write(path.join(dir, "local", "paste-1.md"), "previous");
-		const { controller, spies } = createContext({ choice: "Attach as local file", artifactsDir: dir });
+	afterEach(async () => {
+		restoreSettingsTestState(settingsState);
+		settingsState = undefined;
+		if (dir) await removeWithRetries(dir);
+		dir = undefined;
+	});
 
-		await controller.presentLargePasteMenu("fresh", 1);
+	const picture = encodeRawPng(new Uint8Array([0, 0, 0, 255, 255, 255]), 2, 1, 3).toString("base64");
+	// 30 and 25 lines: neither reaches the 50-line threshold alone, together they do.
+	const head = lines(30);
+	const tail = lines(25);
 
-		expect(spies.insertText).toHaveBeenCalledWith("local://paste-2.md ");
-		expect(await Bun.file(path.join(dir, "local", "paste-1.md")).text()).toBe("previous");
-		expect(await Bun.file(path.join(dir, "local", "paste-2.md")).text()).toBe("fresh");
+	/** An enhanced (OSC 5522) paste offering HTML next to plain text, then the read of `head`, the picture and `tail`. */
+	function pasteHtml(t: { ctx: InteractiveModeContext; input: InputHarness }): void {
+		const html =
+			`<div style="white-space: pre-wrap">${head}\n<img src="data:image/png;base64,${picture}">\n${tail}</div>`.replaceAll(
+				"\n",
+				"<br>",
+			);
+		const base64 = (value: string) => Buffer.from(value).toString("base64");
+		const packets: [string, string?][] = [
+			["type=read:status=OK"],
+			[`type=read:status=DATA:mime=${base64(".")}`, base64("text/plain text/html")],
+			["type=read:status=DONE"],
+			["type=read:status=OK"],
+			[`type=read:status=DATA:mime=${base64("text/html")}`, base64(html)],
+			["type=read:status=DONE"],
+		];
+		for (const [metadata, payload] of packets)
+			t.input.dispatch(t.ctx, {
+				type: "osc",
+				raw: `\x1b]5522;${metadata}${payload === undefined ? "" : `;${payload}`}\x1b\\`,
+			});
+	}
+
+	it("asks once for all of its text and holds an Enter until the saved file and the image are in the draft", async () => {
+		dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-rich-paste-test-"));
+		const t = createContext({ threshold: 50, artifactsDir: dir, wired: true });
+		const onInputCallback = vi.fn((_input: SubmittedUserInput) => {});
+		Object.assign(t.ctx, { onInputCallback });
+		t.controller.setupEditorSubmitHandler();
+		// Enter typed as the file option is picked, before the reference and the image are in.
+		t.showHookSelector.mockImplementation(async () => {
+			t.press("enter");
+			return "Attach as local file";
+		});
+		const attached = nextCall(vi.spyOn(t.editor, "attachImage"));
+		const submitted = nextCall(onInputCallback);
+		pasteHtml(t);
+		await attached;
+		expect(t.showHookSelector).toHaveBeenCalledTimes(1);
+		await submitted;
+
+		expect(await Bun.file(path.join(dir, "local", "paste-1.md")).text()).toBe(`${head}\n[image 1]\n${tail}`);
+		const [input] = onInputCallback.mock.calls[0]!;
+		expect(input.text).toStartWith("local://paste-1.md ");
+		expect(input.images).toEqual([expect.objectContaining({ data: picture, mimeType: "image/png" })]);
+	});
+
+	it("keeps its images with its text in the composer when another dialog takes focus as the menu closes", async () => {
+		const t = createContext({ threshold: 50, wired: true });
+		t.showHookSelector.mockImplementation(async () => {
+			t.setFocused(fakeNode());
+			return "Paste inline";
+		});
+		const attachImage = vi.spyOn(t.editor, "attachImage");
+		const settled = Promise.race([nextCall(attachImage), nextCall(t.fn.showStatus)]);
+		pasteHtml(t);
+		await settled;
+
+		expect(t.fn.showStatus).not.toHaveBeenCalled();
+		expect(t.editor.richText()).toEqual([
+			{ type: "paste", n: 1, content: `${head}\n[image 1]\n${tail}` },
+			" ",
+			expect.objectContaining({ type: "image", n: 1 }),
+			" ",
+		]);
+	});
+
+	it("numbers its image markers after the images the draft already holds, as their chips are", async () => {
+		const t = createContext({ threshold: 50, wired: true });
+		t.editor.attachImage({ type: "image", data: picture, mimeType: "image/png" });
+		t.showHookSelector.mockImplementation(async () => "Paste inline");
+		const attachImage = vi.spyOn(t.editor, "attachImage");
+		const attached = nextCall(attachImage);
+		pasteHtml(t);
+		await attached;
+
+		expect(t.editor.richText()).toEqual([
+			expect.objectContaining({ type: "image", n: 1 }),
+			" ",
+			{ type: "paste", n: 1, content: `${head}\n[image 2]\n${tail}` },
+			" ",
+			expect.objectContaining({ type: "image", n: 2 }),
+			" ",
+		]);
+	});
+
+	it("lets a paste reach the secret-naming dialog its own rich paste opened", async () => {
+		const credential = ["sk", "test", "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234"].join("_");
+		const t = createContext({ threshold: 50, wired: true });
+		Object.assign(t.ctx, {
+			settings: Settings.isolated({ "paste.largeMenuThreshold": 50, "secrets.enabled": "auto" }),
+		});
+		Object.assign(t.session, { userSecretStore: Promise.resolve(undefined), obfuscator: undefined });
+		const pasted: string[] = [];
+		t.fn.shell.paste.mockImplementation(text => {
+			pasted.push(text);
+			return true;
+		});
+		const b64 = (value: string) => Buffer.from(value).toString("base64");
+		const osc = (...packets: [string, string?][]) => {
+			for (const [metadata, payload] of packets)
+				t.input.dispatch(t.ctx, {
+					type: "osc",
+					raw: `\x1b]5522;${metadata}${payload === undefined ? "" : `;${payload}`}\x1b\\`,
+				});
+		};
+		const read = (mime: string, body: string) => {
+			osc(["type=read:status=OK"], [`type=read:status=DATA:mime=${b64(".")}`, b64(mime)], ["type=read:status=DONE"]);
+			osc(
+				["type=read:status=OK"],
+				[`type=read:status=DATA:mime=${b64(mime)}`, b64(body)],
+				["type=read:status=DONE"],
+			);
+		};
+		const named = Promise.withResolvers<void>();
+		Object.assign(t.ctx, {
+			showSecretPastePrompt: async () => {
+				const dialog = fakeNode("input");
+				Object.assign(t.ctx, { hookInput: { node: dialog, closed: false } });
+				t.setFocused(dialog);
+				t.fn.shell.paste.mockImplementationOnce(text => {
+					pasted.push(`dialog:${text}`);
+					named.resolve();
+					return true;
+				});
+				read("text/plain", "deploy-key");
+				await named.promise;
+				Object.assign(t.ctx, { hookInput: undefined });
+				t.setFocused(null);
+				return { kind: "plain" };
+			},
+		});
+		const html =
+			`<div style="white-space: pre-wrap">${credential}\n${head}\n<img src="data:image/png;base64,${picture}">\n${tail}</div>`.replaceAll(
+				"\n",
+				"<br>",
+			);
+		const attached = nextCall(vi.spyOn(t.editor, "attachImage"));
+		read("text/html", html);
+		await attached;
+		expect(pasted).toEqual(["dialog:deploy-key"]);
+	});
+
+	/** An enhanced (OSC 5522) paste of `mime`, read as `body`. */
+	function enhancedPaste(t: { ctx: InteractiveModeContext; input: InputHarness }, mime: string, body: string): void {
+		const base64 = (value: string) => Buffer.from(value).toString("base64");
+		const packets: [string, string?][] = [
+			["type=read:status=OK"],
+			[`type=read:status=DATA:mime=${base64(".")}`, base64(mime === "text/html" ? "text/plain text/html" : mime)],
+			["type=read:status=DONE"],
+			["type=read:status=OK"],
+			[`type=read:status=DATA:mime=${base64(mime)}`, base64(body)],
+			["type=read:status=DONE"],
+		];
+		for (const [metadata, payload] of packets)
+			t.input.dispatch(t.ctx, {
+				type: "osc",
+				raw: `\x1b]5522;${metadata}${payload === undefined ? "" : `;${payload}`}\x1b\\`,
+			});
+	}
+
+	it("opens a queued large paste's menu before replaying the key typed after it", async () => {
+		const t = createContext({ threshold: 50, wired: true });
+		const order: string[] = [];
+		const menu = Promise.withResolvers<void>();
+		const replayed = Promise.withResolvers<void>();
+		t.showHookSelector.mockImplementation(async () => {
+			order.push("menu");
+			menu.resolve();
+			return undefined;
+		});
+		// Pastes reach the composer field as the shell delivers them; held keys replay through the shell.
+		t.fn.shell.paste.mockImplementation(text => t.editor.field.handlers.onPaste?.({ text }) ?? false);
+		Object.assign(t.fn.shell, {
+			input: (event: InputEvent) => {
+				if (event.type === "key") order.push(`key:${event.key.id}`);
+				replayed.resolve();
+			},
+		});
+		enhancedPaste(t, "text/html", `<p>first</p><img src="data:image/png;base64,${picture}">`);
+		// A second paste over the threshold completes while the first checks its image, then Enter in a later read.
+		enhancedPaste(t, "text/plain", lines(60));
+		t.press("enter");
+		await Promise.all([menu.promise, replayed.promise]);
+		expect(order).toEqual(["menu", "key:enter"]);
+	});
+
+	it("holds a Send click until an HTML paste checking its images is in the draft", async () => {
+		const t = createContext({ wired: true });
+		const onInputCallback = vi.fn((_input: SubmittedUserInput) => {});
+		Object.assign(t.ctx, { onInputCallback });
+		t.controller.setupEditorSubmitHandler();
+		t.editor.setText("draft ");
+		const submitted = nextCall(onInputCallback);
+		enhancedPaste(t, "text/html", `<p>see</p><img src="data:image/png;base64,${picture}">`);
+		// The Send action calls `submit()` directly: no input hold sees it.
+		t.editor.submit();
+		await submitted;
+		const [input] = onInputCallback.mock.calls[0]!;
+		expect(input.text).toContain("draft");
+		expect(input.text).toContain("see");
+		expect(input.images).toEqual([expect.objectContaining({ data: picture, mimeType: "image/png" })]);
+	});
+
+	it("holds a Send click behind an enhanced paste queued during an HTML paste's image check", async () => {
+		const t = createContext({ wired: true });
+		const onInputCallback = vi.fn((_input: SubmittedUserInput) => {});
+		Object.assign(t.ctx, { onInputCallback });
+		t.controller.setupEditorSubmitHandler();
+		// Pastes reach the composer field as the shell delivers them.
+		t.fn.shell.paste.mockImplementation(text => t.editor.field.handlers.onPaste?.({ text }) ?? false);
+		t.editor.setText("draft ");
+		const submitted = nextCall(onInputCallback);
+		enhancedPaste(t, "text/html", `<p>first</p><img src="data:image/png;base64,${picture}">`);
+		enhancedPaste(t, "text/plain", " second");
+		t.editor.submit();
+		await submitted;
+		const [input] = onInputCallback.mock.calls[0]!;
+		expect(input.text).toContain("first");
+		expect(input.text).toContain("second");
+		expect(t.editor.text()).toBe("");
+	});
+
+	it("places a native-fallback paste after an HTML paste still checking its images", async () => {
+		const t = createInputContext({ ctx: { settings: Settings.isolated({ "paste.largeMenuThreshold": 100 }) } });
+		const readImage = vi.fn(async () => ({ data: Buffer.from(picture, "base64"), mimeType: "image/png" }));
+		new InputController(t.ctx, { readImage, readText: async () => "" }).setupKeyHandlers();
+		// The draft text as each chip goes in: the HTML paste's text lands before either image.
+		const draftAtAttach: string[] = [];
+		const both = Promise.withResolvers<void>();
+		const attach = t.editor.attachImage.bind(t.editor);
+		vi.spyOn(t.editor, "attachImage").mockImplementation((...args) => {
+			draftAtAttach.push(t.editor.text().trim());
+			if (draftAtAttach.length === 2) both.resolve();
+			return attach(...args);
+		});
+		enhancedPaste(t, "text/html", `<p>first</p><img src="data:image/png;base64,${picture}">`);
+		// A TIFF-only listing (a macOS screenshot) falls back to the native clipboard reader.
+		const b64 = (value: string) => Buffer.from(value).toString("base64");
+		for (const packet of [
+			"type=read:status=OK:pw=secret",
+			`type=read:status=DATA:mime=${b64("image/tiff")}`,
+			"type=read:status=DONE",
+		])
+			t.input.dispatch(t.ctx, { type: "osc", raw: `\x1b]5522;${packet}\x1b\\` });
+		await both.promise;
+		expect(readImage).toHaveBeenCalledTimes(1);
+		expect(draftAtAttach[0]).toBe("first");
 	});
 });

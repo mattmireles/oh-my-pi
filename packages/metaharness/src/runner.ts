@@ -22,6 +22,8 @@ import { type GeneratedProvider, getBundledModel } from "@oh-my-pi/pi-catalog/mo
 import type { Server } from "bun";
 import { BENCH_SETTINGS } from "./bench-settings";
 import { defaultJobName, harborRunnerArgs, type LaunchRequest } from "./launch-args";
+import { gatewayProviderIds, type ProviderForwarder, routingModelsYaml, startProviderForwarder } from "./tb/forwarder";
+import type { ProviderRoutes } from "./tb/types";
 
 // ────────────────────────────────────────────────────────────────────── config
 
@@ -31,6 +33,7 @@ const AGENT_DIR = path.join(PKG_DIR, "agent");
 const CODING_AGENT_DIR = path.join(REPO_ROOT, "packages", "coding-agent");
 const AGENT_IMPORT_PATH = "omp_local:OmpLocal";
 const PI_UPSTREAM_IMPORT_PATH = "pi_upstream:PiUpstream";
+const ISOLATED_LOGS_ENV_IMPORT_PATH = "docker_isolated_logs:DockerIsolatedLogsEnvironment";
 /** Upstream `@earendil-works/pi-coding-agent` version pinned for `--agent pi`. */
 const PI_UPSTREAM_VERSION = "0.86.1";
 /** Agents this runner installs itself (config + secrets travel via `OMP_BENCH_*`). */
@@ -87,6 +90,8 @@ export interface Config {
 	 * token reaches Harbor or the task containers.
 	 */
 	oauthOnly: boolean;
+	/** Enable omp's Spotlight experiment, ranked through the auth gateway's `/v1/spotlight`. */
+	spotlight: boolean;
 	webSearch: boolean;
 	allowHosts: string[];
 	timeoutMultiplier: number | null;
@@ -101,6 +106,8 @@ export interface Config {
 	filterErrorTypes: string[];
 	/** Harbor environment backend running the task containers. */
 	envType: "docker" | "apple-container";
+	/** Docker only: keep /logs/verifier inside the container (agent/docker_isolated_logs.py). */
+	isolateVerifierLogs: "auto" | "on" | "off";
 	passthrough: string[];
 	env: Record<string, string>;
 }
@@ -133,6 +140,7 @@ function defaultConfig(): Config {
 		providers: [],
 		gateway: true,
 		oauthOnly: isOAuthOnlyHostEnv(),
+		spotlight: false,
 		webSearch: false,
 		allowHosts: [],
 		timeoutMultiplier: null,
@@ -144,6 +152,7 @@ function defaultConfig(): Config {
 		resume: null,
 		filterErrorTypes: [],
 		envType: "docker",
+		isolateVerifierLogs: "auto",
 		passthrough: [],
 		env: {},
 	};
@@ -163,7 +172,7 @@ Model / agent:
                                  source = mount /work/pi read-only + prebuilt linux deps tree; TS changes
                                  apply per-trial with no rebuild. local = pack a tarball. published = npm.
       --version <v>              omp version for published install (default: latest)
-      --thinking <level>         off|minimal|low|medium|high|xhigh|max
+      --thinking <level>         off|minimal|low|medium|high|xhigh|max|persistent
 
       --tarball <path>           Reuse a prebuilt omp tarball (implies --install local, --no-build)
       --no-build                 Skip packing; reuse newest tarball in bench dir (--install local)
@@ -171,7 +180,7 @@ Model / agent:
       --tools <a,b,c>            omp tool allowlist; enables the find tool when listed
       --setting <key=value>      omp setting for the container config, e.g. edit.mode=sloppy (repeatable; JSON values)
       --env <KEY[=VALUE]>        Forward env into omp container (repeatable).
-                                 KEY alone forwards host value; host PI_* auto-forwarded.
+                                 KEY alone forwards the host value; nothing else from the host env is forwarded.
 
 Dataset / scale:
   -l, --tasks <N>                Max tasks (default 20)
@@ -181,7 +190,8 @@ Dataset / scale:
   -x, --exclude <glob>           Exclude task name (repeatable)
   -d, --dataset <name@ver>       Default terminal-bench@2.0
 
-Gateway (auth, no keys in container):
+Gateway (auth, no keys in container; providers the gateway doesn't serve but
+~/.omp/agent/models.yml defines go through a host-side credential forwarder):
       --gateway-url <url>        Default http://host.docker.internal:4000
       --gateway-token <tok>      Default "no-auth" (gateway runs --no-auth)
       --providers <csv>          Providers to route (default: model provider + anthropic,openai-codex)
@@ -189,12 +199,19 @@ Gateway (auth, no keys in container):
       --oauth-only               Subscription OAuth only (default when OMP_OAUTH_ONLY=1): every model
                                  must route through the gateway (run it with --oauth-only), host
                                  provider API keys are stripped, --no-gateway / key --env refused
+      --spotlight                Enable omp's Spotlight experiment, ranked through the gateway's
+                                 /v1/spotlight with the host's stencil.so login (needs the gateway)
       --web-search               Enable omp web_search (off by default; can't auth via gateway)
       --allow-host <host>        harbor --allow-agent-host (repeatable)
 
 Environment:
       --environment <type>       docker (default) | apple-container (Apple 'container' CLI;
                                  no Docker needed, gateway auto-forwarded via 192.168.64.1)
+      --isolate-verifier-logs <auto|on|off>
+                                 Keep /logs/verifier inside the container instead of bind-mounting
+                                 it, so its permissions hold (default auto: on for VM-backed Docker
+                                 hosts — macOS, OrbStack, Docker Desktop — which ignore bind-mount
+                                 permissions)
 
 Output / control:
   -o, --jobs-dir <path>          Default <repo>/runs/harbor
@@ -345,6 +362,9 @@ export function parseArgs(argv: string[]): Config {
 			case "--oauth-only":
 				cfg.oauthOnly = true;
 				break;
+			case "--spotlight":
+				cfg.spotlight = true;
+				break;
 			case "--web-search":
 				cfg.webSearch = true;
 				break;
@@ -408,11 +428,23 @@ export function parseArgs(argv: string[]): Config {
 				cfg.envType = v;
 				break;
 			}
+			case "--isolate-verifier-logs": {
+				const v = take(arg);
+				if (v !== "auto" && v !== "on" && v !== "off") {
+					throw new Error("--isolate-verifier-logs must be auto|on|off");
+				}
+				cfg.isolateVerifierLogs = v;
+				break;
+			}
 			default:
 				throw new Error(`unknown flag: ${arg} (see --help)`);
 		}
 	}
 	if (cfg.models.length === 0) cfg.models = ["anthropic/claude-sonnet-4-6"];
+	if (cfg.spotlight) {
+		if (!cfg.gateway) throw new Error("--spotlight needs the auth gateway (drop --no-gateway)");
+		if (cfg.agent !== "omp") throw new Error("--spotlight needs --agent omp");
+	}
 	if (cfg.envType === "apple-container") {
 		if (cfg.hostNetwork) throw new Error("--host-network is docker-only (compose overlay)");
 		// host.docker.internal doesn't exist on vmnet; containers reach the host at the bridge address.
@@ -1078,12 +1110,6 @@ function writeReport(st: RenderState, benchDir: string, exitCode: number): strin
 
 // ──────────────────────────────────────────────────────────────────── setup
 
-function which(bin: string): string | null {
-	const r = spawnSync("bash", ["-lc", `command -v ${bin}`], { encoding: "utf8" });
-	const out = r.stdout?.trim();
-	return r.status === 0 && out ? out : null;
-}
-
 function readPkgVersion(): string {
 	const raw = readJson(path.join(CODING_AGENT_DIR, "package.json"));
 	if (raw && typeof raw === "object") {
@@ -1137,18 +1163,36 @@ export interface SourceMount {
 	nodeModules: string[];
 }
 
-/** Bun version pinned by the repo's `packageManager` field. */
+/**
+ * Bun version (an `oven/bun` image tag) for the linux deps tree: the repo's
+ * `packageManager` pin, or this host's Bun when that field is a range
+ * (`bun@>=1.4.4`), which the host running the repo satisfies.
+ */
 function repoBunVersion(): string {
 	const raw = readJson(path.join(REPO_ROOT, "package.json"));
 	if (raw && typeof raw === "object") {
 		const pm = (raw as Record<string, unknown>).packageManager;
-		if (typeof pm === "string" && pm.startsWith("bun@")) return pm.slice("bun@".length);
+		if (typeof pm === "string" && pm.startsWith("bun@")) {
+			const required = pm.slice("bun@".length);
+			return /^\d+\.\d+\.\d+$/.test(required) ? required : Bun.version;
+		}
 	}
 	return "1.4.0";
 }
 
-/** Native arch of the docker daemon (what non-emulated task containers run as). */
-function dockerServerArch(): "arm64" | "x64" {
+/**
+ * Arch task containers run as: `DOCKER_DEFAULT_PLATFORM` (`linux/amd64` runs emulated
+ * x64 containers on an arm64 daemon) wins over the daemon's native arch. Source mode
+ * mounts a Bun + deps tree for this arch, so a mismatch breaks every trial.
+ */
+export function dockerTaskArch(
+	defaultPlatform: string | undefined = process.env.DOCKER_DEFAULT_PLATFORM,
+): "arm64" | "x64" {
+	const platformArch = defaultPlatform?.trim().split("/")[1];
+	if (platformArch === "amd64") return "x64";
+	if (platformArch === "arm64") return "arm64";
+	if (platformArch)
+		throw new Error(`DOCKER_DEFAULT_PLATFORM=${defaultPlatform}: only linux/amd64 and linux/arm64 are supported`);
 	const r = spawnSync("docker", ["version", "--format", "{{.Server.Arch}}"], { encoding: "utf8" });
 	const a = (r.stdout ?? "").trim();
 	if (a === "arm64" || a === "aarch64") return "arm64";
@@ -1201,7 +1245,7 @@ function sourceDepsStamp(manifests: string[], bunVersion: string): string {
  * a manifest/lockfile or the pinned bun version changes; TS edits never invalidate it.
  */
 export function prepareSourceDeps(cfg: Config): SourceMount {
-	const arch = cfg.envType === "apple-container" ? "arm64" : dockerServerArch();
+	const arch = cfg.envType === "apple-container" ? "arm64" : dockerTaskArch();
 	const bunVersion = repoBunVersion();
 	const depsDir = path.join(cfg.jobsDir, "_bench", "_deps", `linux-${arch}`);
 	const pkgDirs = workspacePackageDirs();
@@ -1374,41 +1418,43 @@ function deriveProviders(cfg: Config): string[] {
 	return [...set];
 }
 
-function writeModelsYaml(benchDir: string, cfg: Config): string {
-	const providers = deriveProviders(cfg);
-	const lines = ["# Generated by metaharness — auth via host pm2 gateway.", "providers:"];
-	for (const p of providers) {
-		lines.push(`  ${p}:`);
-		lines.push(`    baseUrl: ${cfg.gatewayUrl}`);
-		lines.push("    auth: oauth");
-		lines.push("    transport: pi-native");
-		lines.push(`    apiKey: ${cfg.gatewayToken}`);
-	}
+function writeModelsYaml(benchDir: string, routes: ProviderRoutes): string {
 	const file = path.join(benchDir, "models.yml");
-	fs.writeFileSync(file, `${lines.join("\n")}\n`);
+	fs.writeFileSync(file, routingModelsYaml(routes));
 	return file;
 }
 
-function gatewayHealthOk(url: string): boolean {
-	const hostUrl = url
-		.replace("host.docker.internal", "127.0.0.1")
-		.replace(VMNET_HOST_IP, "127.0.0.1")
-		.replace(/\/+$/, "");
-	const r = spawnSync("curl", ["-s", "--max-time", "4", `${hostUrl}/healthz`], { encoding: "utf8" });
-	return r.status === 0 && (r.stdout ?? "").includes('"ok":true');
+/** Container-facing address of the host service at loopback `url`: the gateway URL's host with `url`'s port. */
+function containerUrl(cfg: Config, url: string): string {
+	const container = new URL(cfg.gatewayUrl);
+	container.port = new URL(url).port;
+	return container.origin;
 }
 
 /**
- * HTTP forward from the vmnet host address to the loopback-bound auth gateway.
- * Apple Container has no host.docker.internal: containers reach the host at
- * 192.168.64.1, but the pm2 gateway binds 127.0.0.1 only. The bridge interface
- * only exists while a container is running, so binding retries until it appears.
+ * HTTP forwards from the vmnet host address to the loopback-bound auth gateway
+ * and provider forwarder. Apple Container has no host.docker.internal:
+ * containers reach the host at 192.168.64.1, but both services bind 127.0.0.1 only.
  */
-function startVmnetGatewayForward(cfg: Config): { stop(): void } | null {
+function startVmnetForward(cfg: Config, forwarder: ProviderForwarder | null): { stop(): void } | null {
 	if (cfg.envType !== "apple-container" || !cfg.gateway) return null;
 	const url = new URL(cfg.gatewayUrl);
 	if (url.hostname !== VMNET_HOST_IP) return null;
-	const port = Number(url.port || "80");
+	const ports = [Number(url.port || "80")];
+	if (forwarder) ports.push(Number(new URL(forwarder.config.url).port));
+	const forwards = ports.map(forwardVmnetPort);
+	return {
+		stop(): void {
+			for (const forward of forwards) forward.stop();
+		},
+	};
+}
+
+/**
+ * Forward `VMNET_HOST_IP:port` to `127.0.0.1:port`. The bridge interface only
+ * exists while a container is running, so binding retries until it appears.
+ */
+function forwardVmnetPort(port: number): { stop(): void } {
 	let server: Server<undefined> | null = null;
 	let timer: Timer | undefined;
 	let stopped = false;
@@ -1425,7 +1471,7 @@ function startVmnetGatewayForward(cfg: Config): { stop(): void } | null {
 					return fetch(target, { method: req.method, headers: req.headers, body: req.body, redirect: "manual" });
 				},
 			});
-			process.stdout.write(dim(`gateway forward: ${VMNET_HOST_IP}:${port} → 127.0.0.1:${port}\n`));
+			process.stdout.write(dim(`vmnet forward: ${VMNET_HOST_IP}:${port} → 127.0.0.1:${port}\n`));
 		} catch {
 			timer = setTimeout(bind, 2000);
 		}
@@ -1438,6 +1484,20 @@ function startVmnetGatewayForward(cfg: Config): { stop(): void } | null {
 			server?.stop(true);
 		},
 	};
+}
+
+/**
+ * Whether docker trials run in agent/docker_isolated_logs.py, which keeps
+ * /logs/verifier inside the container. VM-backed Docker hosts share host files
+ * without enforcing Unix permissions for unprivileged container users, so a
+ * verifier's `chmod 0700` of a bind-mounted /logs/verifier stops nothing and
+ * permission-hardening tests fail regardless of the submission.
+ */
+function isolatesVerifierLogs(cfg: Config): boolean {
+	if (cfg.isolateVerifierLogs !== "auto") return cfg.isolateVerifierLogs === "on";
+	if (process.platform === "darwin" || process.platform === "win32") return true;
+	const r = spawnSync("docker", ["info", "--format", "{{.OperatingSystem}}"], { encoding: "utf8" });
+	return /OrbStack|Docker Desktop/i.test(r.stdout ?? "");
 }
 
 function buildHarborArgs(
@@ -1461,6 +1521,7 @@ function buildHarborArgs(
 		a.push("--extra-docker-compose", composeOverlayPath);
 	}
 	if (cfg.envType !== "docker") a.push("-e", cfg.envType);
+	else if (isolatesVerifierLogs(cfg)) a.push("--environment-import-path", ISOLATED_LOGS_ENV_IMPORT_PATH);
 	if (mountsJson) a.push("--mounts", mountsJson);
 
 	if (MANAGED_AGENTS[cfg.agent]) {
@@ -1489,33 +1550,24 @@ export function buildResumeArgs(cfg: Config, jobDir: string): string[] {
 	return a;
 }
 
-const FORWARD_ENV_DENYLIST = new Set([
-	"PI_CODING_AGENT_DIR",
-	"PI_CONFIG_DIR",
-	"PI_PROFILE",
-	"PI_PACKAGE_DIR",
-	"PI_SESSION_FILE",
-	"PI_ARTIFACTS_DIR",
-	"PI_TOOL_BRIDGE_URL",
-	"PI_TOOL_BRIDGE_TOKEN",
-	"PI_TOOL_BRIDGE_SESSION",
-	"PI_EVAL_LOCAL_ROOTS",
-]);
+/** Container-facing Spotlight endpoint: the auth gateway's `/v1/spotlight` route. */
+function gatewaySpotlightUrl(cfg: Config): string {
+	return `${cfg.gatewayUrl.replace(/\/+$/, "")}/v1/spotlight`;
+}
+
+/** omp settings `--spotlight` adds to the container config: the experiment on, ranked through the gateway. */
+function spotlightSettings(cfg: Config): Record<string, unknown> {
+	return cfg.spotlight ? { "spotlight.experiment.enabled": true, "spotlight.url": gatewaySpotlightUrl(cfg) } : {};
+}
 
 /**
- * Env vars injected into the in-container omp run: every host `PI_*` knob (minus
- * container-hostile dir/profile/session keys) plus explicit `--env` entries,
- * which always win and bypass the denylist.
+ * Env vars injected into the in-container omp run: the explicit `--env` entries
+ * only (host env, including omp's `.env`-loaded `PI_*` values, never leaks in).
+ * `--spotlight` adds the gateway token as `STENCIL_API_KEY` so the gateway's
+ * Spotlight route accepts the container; an explicit `--env` still wins.
  */
 export function collectForwardEnv(cfg: Config): Record<string, string> {
-	const out: Record<string, string> = {};
-	for (const [k, v] of Object.entries(process.env)) {
-		if (v === undefined || !k.startsWith("PI_") || FORWARD_ENV_DENYLIST.has(k)) continue;
-		if (cfg.oauthOnly && isProviderCredentialEnv(k)) continue;
-		out[k] = v;
-	}
-	for (const [k, v] of Object.entries(cfg.env)) out[k] = v;
-	return out;
+	return cfg.spotlight ? { STENCIL_API_KEY: cfg.gatewayToken, ...cfg.env } : { ...cfg.env };
 }
 
 export function buildHarborEnv(
@@ -1535,11 +1587,17 @@ export function buildHarborEnv(
 		// path reads it too.
 		for (const key of Object.keys(env)) if (isProviderCredentialEnv(key)) delete env[key];
 	}
-	if (!MANAGED_AGENTS[cfg.agent]) return env;
+	// Harbor sends each job's model names, dataset names, cost and commands to
+	// PostHog unless HARBOR_TELEMETRY turns it off. Default it off for every
+	// harbor process this runner starts; a non-blank value the caller set is kept.
+	if (!env.HARBOR_TELEMETRY?.trim()) env.HARBOR_TELEMETRY = "0";
 	const prepend = (k: string, v: string): void => {
 		env[k] = env[k] ? `${v}:${env[k]}` : v;
 	};
+	// Managed agents and the docker_isolated_logs environment (any agent, and
+	// resumed jobs whose config.json names it) import from here.
 	prepend("PYTHONPATH", AGENT_DIR);
+	if (!MANAGED_AGENTS[cfg.agent]) return env;
 	if (cfg.agent === "pi") {
 		env.OMP_BENCH_PI_VERSION = cfg.version ?? PI_UPSTREAM_VERSION;
 		env.OMP_BENCH_PI_MODELS = JSON.stringify(upstreamModelSpecs(cfg));
@@ -1547,6 +1605,7 @@ export function buildHarborEnv(
 	}
 	env.OMP_BENCH_INSTALL = cfg.install;
 	env.OMP_BENCH_VERSION = cfg.version ?? version;
+	env.OMP_BENCH_BUN_VERSION = repoBunVersion();
 	if (tarball) env.OMP_BENCH_TARBALL = tarball;
 	if (source) {
 		env.OMP_BENCH_SOURCE_DIR = SOURCE_SRC_MOUNT;
@@ -1558,7 +1617,7 @@ export function buildHarborEnv(
 	if (cfg.thinking) env.OMP_BENCH_THINKING = cfg.thinking;
 	if (cfg.agentArgs.length > 0) env.OMP_BENCH_AGENT_ARGS = JSON.stringify(cfg.agentArgs);
 	if (cfg.tools) env.OMP_BENCH_TOOLS = cfg.tools.join(",");
-	env.OMP_BENCH_SETTINGS = JSON.stringify({ ...BENCH_SETTINGS, ...cfg.settings });
+	env.OMP_BENCH_SETTINGS = JSON.stringify({ ...BENCH_SETTINGS, ...spotlightSettings(cfg), ...cfg.settings });
 	if (cfg.webSearch) env.OMP_BENCH_WEB_SEARCH = "1";
 	env.OMP_BENCH_GATEWAY = cfg.gateway ? "1" : "0";
 	if (cfg.gateway) {
@@ -1690,13 +1749,13 @@ interface BenchmarkRun {
 }
 
 async function runBenchmark(cfg: Config): Promise<BenchmarkRun> {
-	if (!which("harbor")) {
+	if (!Bun.which("harbor")) {
 		throw new Error("harbor not found on PATH. Install with: uv tool install harbor");
 	}
-	if (cfg.agent === "omp" && cfg.envType === "docker" && !which("docker")) {
+	if (cfg.agent === "omp" && cfg.envType === "docker" && !Bun.which("docker")) {
 		throw new Error("docker not found on PATH (required to run task containers).");
 	}
-	if (cfg.envType === "apple-container" && !which("container")) {
+	if (cfg.envType === "apple-container" && !Bun.which("container")) {
 		throw new Error(
 			"Apple 'container' CLI not found. Install with: brew install container && container system start",
 		);
@@ -1733,17 +1792,28 @@ async function runBenchmark(cfg: Config): Promise<BenchmarkRun> {
 		source = prepareSourceDeps(cfg);
 	}
 
-	// models.yml (gateway)
+	// models.yml: gateway-served providers route through the auth gateway; providers
+	// only the host models.yml defines go through a loopback credential forwarder.
 	let modelsYaml = "";
+	let forwarder: ProviderForwarder | null = null;
 	if (cfg.agent === "omp" && cfg.gateway) {
-		modelsYaml = writeModelsYaml(benchDir, cfg);
-		if (!gatewayHealthOk(cfg.gatewayUrl)) {
-			process.stderr.write(
-				yellow(
-					`warning: gateway ${cfg.gatewayUrl} health check failed (continuing). Is the pm2 'omp-auth-gateway' running?\n`,
-				),
-			);
+		const providers = deriveProviders(cfg);
+		// Containers reach the gateway via host.docker.internal or the vmnet bridge; this host via loopback.
+		const hostGatewayUrl = cfg.gatewayUrl
+			.replace("host.docker.internal", "127.0.0.1")
+			.replace(VMNET_HOST_IP, "127.0.0.1");
+		const served = await gatewayProviderIds(hostGatewayUrl, cfg.gatewayToken);
+		const forwarded = providers.filter(provider => !served.has(provider));
+		if (forwarded.length > 0) {
+			forwarder = await startProviderForwarder(forwarded);
+			process.stdout.write(dim(`forwarding host models.yml providers: ${forwarded.join(", ")}\n`));
 		}
+		modelsYaml = writeModelsYaml(benchDir, {
+			url: cfg.gatewayUrl,
+			token: cfg.gatewayToken,
+			providers: providers.filter(provider => served.has(provider)),
+			forwarder: forwarder && { ...forwarder.config, url: containerUrl(cfg, forwarder.config.url) },
+		});
 	}
 	const composeOverlayPath = cfg.envType === "docker" ? writeComposeOverlay(benchDir, cfg, source) : null;
 	const mountsJson = cfg.envType === "docker" ? null : buildMountsJson(source);
@@ -1755,7 +1825,7 @@ async function runBenchmark(cfg: Config): Promise<BenchmarkRun> {
 	const logPath = path.join(benchDir, "harbor.log");
 	if (cfg.dryRun) {
 		process.stdout.write(bold("\nharbor command:\n"));
-		process.stdout.write(`harbor ${harborArgs.join(" ")}\n\n`);
+		process.stdout.write(`HARBOR_TELEMETRY=${harborEnv.HARBOR_TELEMETRY} harbor ${harborArgs.join(" ")}\n\n`);
 		if (modelsYaml) {
 			process.stdout.write(bold("models.yml:\n"));
 			process.stdout.write(`${fs.readFileSync(modelsYaml, "utf8")}\n`);
@@ -1774,15 +1844,16 @@ async function runBenchmark(cfg: Config): Promise<BenchmarkRun> {
 			}
 		}
 		process.stdout.write(`\njob dir: ${jobDir}\nbench dir: ${benchDir}\n`);
+		forwarder?.stop();
 		return { exitCode: 0, jobName, jobDir, benchDir, tarball, elapsedMs: 0, totals: null, reportPath: null };
 	}
 
 	// Pre-run cleanup of leftover Harbor resources, if requested.
-	if ((cfg.cleanup || cfg.cleanupForce) && cfg.envType === "docker" && which("docker")) {
+	if ((cfg.cleanup || cfg.cleanupForce) && cfg.envType === "docker" && Bun.which("docker")) {
 		runDockerCleanup(cfg.cleanupForce);
 	}
 
-	const gatewayForward = startVmnetGatewayForward(cfg);
+	const vmnetForward = startVmnetForward(cfg, forwarder);
 	process.stdout.write(dim(`launching harbor → ${logPath}\n`));
 	const logFd = fs.openSync(logPath, "a");
 	const proc = Bun.spawn(["harbor", ...harborArgs], {
@@ -1823,7 +1894,8 @@ async function runBenchmark(cfg: Config): Promise<BenchmarkRun> {
 		}
 		render(st); // final frame
 	} finally {
-		gatewayForward?.stop();
+		vmnetForward?.stop();
+		forwarder?.stop();
 		if (isTTY) process.stdout.write(`${ESC}?25h${ESC}?1049l`); // restore cursor + screen
 		try {
 			fs.closeSync(logFd);
@@ -1860,7 +1932,7 @@ async function runBenchmark(cfg: Config): Promise<BenchmarkRun> {
 async function main(): Promise<void> {
 	const argv = process.argv.slice(2);
 	if (argv[0] === "cleanup") {
-		if (!which("docker")) throw new Error("docker not found on PATH (required for cleanup).");
+		if (!Bun.which("docker")) throw new Error("docker not found on PATH (required for cleanup).");
 		runDockerCleanup(true);
 		return;
 	}

@@ -1,12 +1,15 @@
 import { combine, effect, register, type Setting } from "../config/registry";
 import type { Settings } from "../config/settings";
+import type { ThemePreferences } from "../ui/theme/service";
 import { MOTION_MODES, MOTION_PRESETS } from "../config/motion-presets";
-import { cfgReadToolResultPreview } from "../tools/settings";
 import { MAGIC_KEYWORDS, type MagicKeywordId } from "./magic-keywords";
 import { TREE_FILTER_MODES } from "./view-model/overlays/tree-selector";
+import { DEFAULT_USAGE_ITEMS, USAGE_ITEMS, type UsageItem } from "./view-model/overlays/usage-row";
 import {
+	COMPOSER_BAR_ITEMS,
 	CONTEXT_LINE_MODE_VALUES,
 	CUSTOM_STATUS_LINE_DEFAULTS,
+	DEFAULT_COMPOSER_BAR,
 	STATUS_LINE_PRESET_VALUES,
 	STATUS_LINE_SEGMENT_IDS,
 	STATUS_LINE_SEPARATOR_VALUES,
@@ -76,6 +79,7 @@ export const cfgGitChildRepoDiscovery = register({
 // Theme
 export const cfgThemeDark = register({
 	id: "theme.dark",
+	prepaint: true,
 	type: "string",
 	default: "titanium",
 	ui: {
@@ -90,6 +94,7 @@ effect(cfgThemeDark, name => setThemeSlot("dark", name));
 
 export const cfgThemeLight = register({
 	id: "theme.light",
+	prepaint: true,
 	type: "string",
 	default: "light",
 	ui: {
@@ -104,6 +109,7 @@ effect(cfgThemeLight, name => setThemeSlot("light", name));
 
 export const cfgSymbolPreset = register({
 	id: "symbolPreset",
+	prepaint: true,
 	type: "enum",
 	values: ["unicode", "nerd", "ascii"] as const,
 	default: "unicode",
@@ -127,6 +133,7 @@ effect(cfgSymbolPreset, setSymbolPreset);
 
 export const cfgColorBlindMode = register({
 	id: "colorBlindMode",
+	prepaint: true,
 	type: "boolean",
 	default: false,
 	ui: {
@@ -138,9 +145,20 @@ export const cfgColorBlindMode = register({
 });
 effect(cfgColorBlindMode, setColorBlindMode);
 
+/** The theme preferences `settings` holds, for standalone commands that start the theme themselves. */
+export function themePreferences(settings: Settings): ThemePreferences {
+	return {
+		symbolPreset: cfgSymbolPreset.get(settings),
+		colorBlindMode: cfgColorBlindMode.get(settings),
+		dark: cfgThemeDark.get(settings),
+		light: cfgThemeLight.get(settings),
+	};
+}
+
 // Composer
 export const cfgComposerShape = register({
 	id: "composer.shape",
+	prepaint: true,
 	type: "string",
 	default: "band",
 	ui: {
@@ -162,6 +180,57 @@ export const cfgComposerTokenRate = register({
 		label: "Generation Rate",
 		description:
 			"Show a live generation tok/s readout: on the working row next to the session title, or in the native composer bar right after the thinking level, where the last reading stays between turns. Estimated from streamed deltas and corrected by the provider's billed output count as each message completes.",
+	},
+});
+
+export const cfgComposerProviderIcon = register({
+	id: "composer.providerIcon",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "appearance",
+		group: "Composer",
+		label: "Provider Icon",
+		description:
+			"In the native composer bar, lead the model name with the provider's icon: the one set in the /model hub (`providerIcons` in models.yml), else Tern's logo for it.",
+	},
+});
+
+export const cfgComposerBar = register({
+	id: "composer.bar",
+	type: "array",
+	default: [...DEFAULT_COMPOSER_BAR],
+	items: { values: COMPOSER_BAR_ITEMS, label: "composer bar item" },
+	ui: {
+		tab: "appearance",
+		group: "Composer",
+		label: "Composer Bar",
+		description:
+			"What the native composer bar (Tern's) shows beside the model, effort and Send. The folder, branch and pull request keep their place before the rest and the cost its place after them; the rest show left to right in this order, and when the bar is too narrow, the last ones go first",
+		options: [
+			{ value: "mode", label: "Mode", description: "Plan, a goal and its budget, a loop and its limit" },
+			{ value: "path", label: "Folder", description: "Where the session works; click to move it" },
+			{ value: "git", label: "Branch", description: "The branch and what changed" },
+			{ value: "pr", label: "Pull request", description: "The branch's pull request" },
+			{ value: "cost", label: "Cost", description: "What the session spent" },
+			{ value: "usage", label: "Plan usage", description: "Your subscription's limits" },
+			{ value: "tree", label: "Session tree", description: "Where you are when off the latest turn" },
+			{ value: "cache", label: "Prompt cache", description: "Whether the next message reads from cache" },
+			{ value: "cache_hit", label: "Cache hit rate" },
+			{ value: "cache_read", label: "Cache reads" },
+			{ value: "cache_write", label: "Cache writes" },
+			{ value: "token_total", label: "Tokens" },
+			{ value: "token_in", label: "Input tokens" },
+			{ value: "token_out", label: "Output tokens" },
+			{ value: "time_spent", label: "Time spent", description: "How long the agent worked" },
+			{ value: "time", label: "Clock" },
+			{ value: "status", label: "Extension status", description: "What extensions report, as one item" },
+			{ value: "collab", label: "Collab", description: "Who shares the session" },
+			{ value: "stream", label: "Stream", description: "Viewers of a streamed session" },
+			{ value: "hostname", label: "Host" },
+			{ value: "session", label: "Session ID" },
+		],
+		ordered: true,
 	},
 });
 
@@ -197,7 +266,8 @@ export const cfgStatusLineSeparator = register({
 		tab: "appearance",
 		group: "Status Line",
 		label: "Status Line Separator",
-		description: "Style of separators between segments",
+		description:
+			"Style of separators between segments. Plain layouts (bottom bar, rule chip) draw the powerline styles as a dot",
 		options: [
 			{ value: "powerline", label: "Powerline", description: "Solid arrows (Nerd Font)" },
 			{ value: "powerline-thin", label: "Thin chevron", description: "Thin arrows (Nerd Font)" },
@@ -325,15 +395,35 @@ export const cfgTerminalShowImages = register({
 	},
 });
 
-export const cfgImagesAutoResize = register({
-	id: "images.autoResize",
-	type: "boolean",
-	default: true,
+export const cfgImagesEvictionStep = register({
+	id: "images.evictionStep",
+	type: "number",
+	default: 25,
 	ui: {
 		tab: "appearance",
 		group: "Images",
-		label: "Auto-Resize Images",
-		description: "Resize large images to 2000x2000 max for better model compatibility",
+		label: "Image Eviction Step",
+		description:
+			"When a conversation holds more images (or image bytes) than the provider accepts, drop the oldest ones in steps of this percent of the limit. Larger steps drop more at once but rewrite the cached prompt less often; 0 drops exactly what is over, which breaks the prompt cache on every new image past the limit.",
+		options: [
+			{ value: "0", label: "0%", description: "Drop exactly what is over; a cache break per new image" },
+			{ value: "10", label: "10%", description: "Small steps" },
+			{ value: "25", label: "25%", description: "Default" },
+			{ value: "50", label: "50%", description: "Large steps; fewest cache breaks" },
+		],
+	},
+});
+
+export const cfgImagesNoAutoResize = register({
+	id: "images.noAutoResize",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "appearance",
+		group: "Images",
+		label: "Keep Original Image Size",
+		description:
+			"Stop resizing large images to 1568px max for model compatibility: attached and @file images keep their original size, which a provider may reject. Images from extension before_agent_start payloads and custom messages stay capped either way. Images that extension context hooks add are not resized, except WebP a model cannot decode, which is re-encoded at full size when on.",
 	},
 });
 
@@ -372,11 +462,12 @@ export const cfgTuiMaxInlineImages = register({
 	type: "number",
 	default: 8,
 	description:
-		"Maximum number of inline images kept as live terminal graphics (default 8). Older images fall back to a text placeholder via a full redraw once the limit is exceeded. Set to 0 to keep every image (no limit).",
+		"Maximum number of inline images kept as live terminal graphics (default 8). Older images fall back to a text placeholder via a full redraw once the limit is exceeded. Set to 0 to keep every image (no limit). Terminals using the iTerm2 image protocol always keep every image.",
 });
 
 export const cfgTuiResizeScrollback = register({
 	id: "tui.resizeScrollback",
+	prepaint: true,
 	type: "enum",
 	values: ["append", "rebuild", "preserve"] as const,
 	default: "rebuild",
@@ -407,6 +498,7 @@ export const cfgTuiResizeScrollback = register({
 
 export const cfgTuiScreen = register({
 	id: "tui.screen",
+	prepaint: true,
 	type: "enum",
 	values: ["inline", "fullscreen"] as const,
 	default: "inline",
@@ -559,6 +651,19 @@ export const cfgTuiRenderMermaid = register({
 	},
 });
 
+export const cfgTuiCodeFrame = register({
+	id: "tui.codeFrame",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Frame Code Blocks",
+		description:
+			"Draw code blocks between a dashed hairline carrying the language and a bare one, instead of literal ``` rows (indented blocks included). Selecting the code rows copies the same text; selecting the whole block copies the hairlines, not ``` fences. Plain terminal only; the native view ignores it.",
+	},
+});
+
 export const cfgTuiRenderSvg = register({
 	id: "tui.renderSvg",
 	type: "boolean",
@@ -653,7 +758,20 @@ export const cfgTuiTitleState = register({
 		group: "Display",
 		label: "Terminal Title Run State",
 		description:
-			"Show the agent run state in the terminal title's separator — an animated spinner while working (a static ':' under WSL), '>' when it's your turn, '!' when the agent is waiting on you",
+			"Show the agent run state in the terminal title's separator — an animated spinner while working (a static ':' under WSL and VS Code), '>' when it's your turn, '!' when the agent is waiting on you",
+	},
+});
+
+export const cfgTuiTitlePrefix = register({
+	id: "tui.titlePrefix",
+	type: "string",
+	default: "",
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Terminal Title Prefix",
+		description:
+			"Text put before omp's terminal title (e.g. an emoji per profile, '🔵 π > project'); empty for none. An extension's own title is shown as is",
 	},
 });
 
@@ -818,11 +936,19 @@ export const cfgTuiMotion = register({
 		group: "Display",
 		label: "Motion",
 		description:
-			"One switch over spinners, shimmer, and decorative blink/fade. Streaming text is unaffected (see Max Frames Per Second). A spinner interval you set still wins",
+			"One switch over spinners, shimmer, decorative blink/fade, and the setup and startup splash. Streaming text is unaffected (see Max Frames Per Second). A spinner interval you set still wins",
 		options: [
 			{ value: "full", label: "Full", description: "Every animation at its own setting (default)" },
-			{ value: "reduced", label: "Reduced", description: "Spinners at 250 ms, no shimmer, no blink/fade" },
-			{ value: "none", label: "None", description: "Static spinners and title, no shimmer, no blink/fade" },
+			{
+				value: "reduced",
+				label: "Reduced",
+				description: "Spinners at 250 ms, no shimmer, no blink/fade, no setup splash or outro",
+			},
+			{
+				value: "none",
+				label: "None",
+				description: "Static spinners and title, no shimmer, no blink/fade, no setup splash or outro",
+			},
 		],
 	},
 });
@@ -914,27 +1040,63 @@ export const cfgDisplayToolActivity = register({
 /** {@link cfgDisplayToolActivity}'s value. */
 export type ToolActivityMode = (typeof TOOL_ACTIVITY_MODES)[number];
 
-export const cfgDisplayShowTokenUsage = register({
-	id: "display.showTokenUsage",
+export const cfgDisplayUsageEnabled = register({
+	id: "display.usage.enabled",
 	type: "boolean",
-	default: false,
+	default: true,
 	ui: {
 		tab: "appearance",
 		group: "Display",
-		label: "Show Token Usage",
-		description: "Show per-turn token usage on assistant messages",
+		label: "Usage Lines",
+		description: "Show usage under assistant replies; Usage Items picks what they hold",
 	},
 });
 
-export const cfgDisplayShowTurnTime = register({
-	id: "display.showTurnTime",
+export const cfgDisplayUsageItems = register({
+	id: "display.usage.items",
+	type: "array",
+	default: DEFAULT_USAGE_ITEMS,
+	items: { values: USAGE_ITEMS, label: "usage item" },
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Usage Items",
+		description:
+			"Turn items draw one line under the answer that ends a turn; request items draw a row under each request",
+		condition: "usageLinesShown",
+		options: [
+			{ value: "turn.time", label: "Turn time", description: "Prompt to yield, tool calls included" },
+			{ value: "turn.tokens", label: "Turn tokens", description: "Prompt and output tokens of every request" },
+			{ value: "turn.cost", label: "Turn cost" },
+			{ value: "request.stamp", label: "Request time", description: "When the request finished" },
+			{ value: "request.delta", label: "Request delta", description: "Prompt to this request (Δ)" },
+			{ value: "request.duration", label: "Request duration", description: "How long this API call took" },
+			{ value: "request.input", label: "Request input", description: "Prompt tokens, cache writes included" },
+			{ value: "request.output", label: "Request output" },
+			{ value: "request.cache", label: "Request cache", description: "Cache-read tokens" },
+			{ value: "request.ttft", label: "Request TTFT", description: "Time to first token" },
+			{ value: "request.rate", label: "Request speed", description: "Output tokens per second" },
+			{ value: "request.cost", label: "Request cost", description: "What this API call cost" },
+		],
+	},
+});
+
+/** The usage facts replies show: {@link cfgDisplayUsageItems}, none while usage lines are off. */
+export function usageItems(settings: Settings): ReadonlySet<UsageItem> {
+	return new Set(cfgDisplayUsageEnabled.get(settings) ? cfgDisplayUsageItems.get(settings) : []);
+}
+
+export const cfgDisplayStepSummaries = register({
+	id: "display.stepSummaries",
 	type: "boolean",
 	default: false,
 	ui: {
 		tab: "appearance",
 		group: "Display",
-		label: "Show Turn Time",
-		description: "Show the total prompt-to-yield time (including tool calls) on assistant message usage rows",
+		label: "Step Summaries",
+		description:
+			"Caption each tool-calling step in plain English above its usage row; a step of reads folded into a read group has no row of its own and stays uncaptioned. Each caption sends a small request to the tiny role's model, which may be another provider unless models.offline is on. The request carries the step's text and its tool calls and results, but not your request or the model's thinking.",
+		condition: "requestUsageShown",
 	},
 });
 
@@ -981,17 +1143,6 @@ export const cfgDisplayAdvisorCollapsedLines = register({
 		],
 	},
 });
-/** Transcript display preferences the shell applies to its tool, message and image blocks. */
-export const cfgTranscriptDisplay = combine({
-	toolActivity: cfgDisplayToolActivity,
-	shellVisualization: cfgDisplayShellVisualization,
-	readToolResultPreview: cfgReadToolResultPreview,
-	showImages: cfgTerminalShowImages,
-	cacheMissMarker: cfgDisplayCacheMissMarker,
-	showTokenUsage: cfgDisplayShowTokenUsage,
-	showTurnTime: cfgDisplayShowTurnTime,
-	advisorCollapsedLines: cfgDisplayAdvisorCollapsedLines,
-});
 
 export const cfgDisplayCollapseCompacted = register({
 	id: "display.collapseCompacted",
@@ -1020,6 +1171,7 @@ export const cfgShowHardwareCursor = register({
 
 export const cfgTuiImeSafeCursor = register({
 	id: "tui.imeSafeCursor",
+	prepaint: true,
 	type: "boolean",
 	default: false,
 	ui: {
@@ -1090,6 +1242,7 @@ export const cfgBtwInject = register({
 
 export const cfgTuiVimMode = register({
 	id: "tui.vimMode",
+	prepaint: true,
 	type: "boolean",
 	default: false,
 	ui: {
@@ -1259,6 +1412,50 @@ export const cfgBareExitOnEmptySession = register({
 	},
 });
 
+export const cfgConfirmExit = register({
+	id: "input.confirmExit",
+	type: "enum",
+	values: ["off", "double", "confirm"] as const,
+	default: "off",
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Exit Confirmation",
+		get description() {
+			return `What ${formatKeyHint("ctrl+d")} on an empty editor does before quitting: nothing (quit at once), require a second press within a moment, or ask for confirmation`;
+		},
+	},
+});
+
+export const cfgConfirmClear = register({
+	id: "input.confirmClear",
+	type: "enum",
+	values: ["off", "double", "confirm"] as const,
+	default: "off",
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Clear Confirmation",
+		get description() {
+			return `What ${formatKeyHint("ctrl+c")} on a non-empty prompt does before clearing it: nothing (clear at once), require a second press within a moment, or ask for confirmation`;
+		},
+	},
+});
+
+export const cfgConfirmInterrupt = register({
+	id: "input.confirmInterrupt",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Confirm Stopping a Turn",
+		get description() {
+			return `${formatKeyHint("escape")} on a running main-agent turn asks before stopping it; the stop control still stops at once`;
+		},
+	},
+});
+
 export const cfgBareSlashCommands = register({
 	id: "input.bareSlashCommands",
 	type: "boolean",
@@ -1272,11 +1469,46 @@ export const cfgBareSlashCommands = register({
 	},
 });
 
+/** Submitted texts that can act as the continue shortcut. */
+const CONTINUE_SHORTCUTS: readonly string[] = [".", "c"];
+
+export const cfgContinueShortcuts = register({
+	id: "input.continueShortcuts",
+	type: "array",
+	default: CONTINUE_SHORTCUTS,
+	items: { values: CONTINUE_SHORTCUTS, label: "continue shortcut" },
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Continue Shortcuts",
+		description:
+			"Submitting exactly one of these resumes the agent without sending a message, interrupting a running turn; unselected ones are sent as normal messages",
+		options: [
+			{ value: ".", label: "." },
+			{
+				value: "c",
+				label: "c",
+				description: "Sent as a normal reply while a /guided-goal interview asks questions",
+			},
+		],
+	},
+});
+
+/**
+ * Whether submitting exactly `text` is a configured continue shortcut. While the agent is
+ * `answering` questions (a /guided-goal interview) a letter or digit is a plausible reply,
+ * so only punctuation shortcuts apply.
+ */
+export function isContinueShortcut(settings: Settings, text: string, answering: boolean): boolean {
+	if (answering && /[\p{L}\p{N}]/u.test(text)) return false;
+	return cfgContinueShortcuts.get(settings).includes(text);
+}
+
 export const cfgTreeFilterMode = register({
 	id: "treeFilterMode",
 	type: "enum",
 	values: TREE_FILTER_MODES,
-	default: "default",
+	default: "branches",
 	ui: {
 		tab: "interaction",
 		group: "Input",
@@ -1287,6 +1519,7 @@ export const cfgTreeFilterMode = register({
 
 export const cfgAutocompleteMaxVisible = register({
 	id: "autocompleteMaxVisible",
+	prepaint: true,
 	type: "number",
 	default: 10,
 	ui: {
@@ -1379,6 +1612,46 @@ export const cfgComposerPredictionAlternatives = register({
 	},
 });
 
+/** Below this a prediction has no time to arrive before the request is abandoned. */
+const PREDICTION_TIMEOUT_MIN_MS = 1_000;
+
+/** Fails the load on a typo or a value `AbortSignal.timeout` would throw on, instead of silently reading the default. */
+function validatePredictionTimeoutMs(value: unknown): void {
+	if (value === undefined || value === null) return;
+	if (
+		typeof value !== "number" ||
+		!Number.isFinite(value) ||
+		value < PREDICTION_TIMEOUT_MIN_MS ||
+		value > Number.MAX_SAFE_INTEGER
+	) {
+		throw new Error(
+			`composer.predictionTimeoutMs must be a number of milliseconds from ${PREDICTION_TIMEOUT_MIN_MS} up, got ${JSON.stringify(value)}`,
+		);
+	}
+}
+
+export const cfgComposerPredictionTimeoutMs = register({
+	id: "composer.predictionTimeoutMs",
+	type: "number",
+	default: 15_000,
+	validate: validatePredictionTimeoutMs,
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Prediction Timeout",
+		get description() {
+			return "How long to wait for a prediction; one that has not arrived by then is no longer shown. Raise it on slow providers where predictions regularly time out";
+		},
+		condition: "composerPredictionsEnabled",
+		options: [
+			{ value: "5000", label: "5 seconds" },
+			{ value: "15000", label: "15 seconds" },
+			{ value: "30000", label: "30 seconds" },
+			{ value: "60000", label: "1 minute" },
+		],
+	},
+});
+
 export const cfgSpellingAutocorrect = register({
 	id: "spelling.autocorrect",
 	type: "boolean",
@@ -1426,6 +1699,7 @@ export const cfgPasteLargeMenuThreshold = register({
 
 export const cfgStartupQuiet = register({
 	id: "startup.quiet",
+	prepaint: true,
 	type: "boolean",
 	default: false,
 	ui: {
@@ -1433,6 +1707,19 @@ export const cfgStartupQuiet = register({
 		group: "Startup & Updates",
 		label: "Quiet Startup",
 		description: "Skip welcome screen and startup status messages",
+	},
+});
+
+export const cfgStartupModelScopeNotice = register({
+	id: "startup.modelScopeNotice",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "interaction",
+		group: "Startup & Updates",
+		label: "Model Scope Notice",
+		description:
+			"On startup, list the models Ctrl+P cycles through when --models or enabledModels scopes them. Quiet Startup still suppresses it.",
 	},
 });
 
@@ -1445,7 +1732,7 @@ export const cfgStartupShowSplash = register({
 		group: "Startup & Updates",
 		label: "Show Startup Splash",
 		description:
-			"Show the full animated setup splash on normal interactive startup without rerunning setup. Quiet Startup still suppresses it.",
+			"Show the full animated setup splash on normal interactive startup without rerunning setup. Quiet Startup and reduced or no Motion still suppress it.",
 	},
 });
 

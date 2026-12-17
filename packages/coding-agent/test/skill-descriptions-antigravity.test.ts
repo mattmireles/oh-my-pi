@@ -3,6 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
 import type { ModelRegistry } from "../src/config/model-registry";
 import { Settings } from "../src/config/settings";
 import {
@@ -13,7 +15,7 @@ import {
 } from "../src/extensibility/skill-descriptions";
 
 function makeModel(provider: string, id: string, api: Api): Model<Api> {
-	return {
+	return buildModel({
 		id,
 		name: id,
 		api,
@@ -24,7 +26,7 @@ function makeModel(provider: string, id: string, api: Api): Model<Api> {
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: 128_000,
 		maxTokens: 4_096,
-	};
+	} as ModelSpec<Api>);
 }
 
 describe("createSkillDescriptionCompressor", () => {

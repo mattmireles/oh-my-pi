@@ -13,6 +13,7 @@
  * term.dispose();
  * ```
  */
+import { segmentGraphemes } from "@oh-my-pi/pi-utils/graphemes";
 import type { FramePlan, InputEvent, MouseEvent, TerminalCapabilities, TerminalDriver } from "../driver/contract";
 import type { KeyEvent } from "../events";
 import type { UiNode } from "../node";
@@ -88,10 +89,14 @@ const BASE_CAPABILITIES: TerminalCapabilities = {
 	background: null,
 	dark: true,
 	cell: null,
+	cellAspect: null,
 	multiplexer: null,
 	textSizing: false,
 	tsp: false,
 	emoji: CONSERVATIVE_EMOJI,
+	styledUnderlines: false,
+	italics: true,
+	glyphs: false,
 };
 
 /** Printable text of a bare key id (`a`, `space`, `shift+a`), if it produces any. */
@@ -209,7 +214,7 @@ export function createTestTerminal(template: () => SurfaceTemplate, options: Tes
 			});
 		},
 		type(text) {
-			for (const { segment } of new Intl.Segmenter().segment(text)) {
+			for (const { segment } of segmentGraphemes(text)) {
 				const id =
 					segment === " "
 						? "space"

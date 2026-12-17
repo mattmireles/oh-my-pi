@@ -1,12 +1,8 @@
 /** @jsxImportSource @oh-my-pi/pi-tui */
-/**
- * `tui.screen: fullscreen` on a real terminal core: the session draws on the alternate screen with
- * the composer pinned to the bottom, PageUp/the wheel scroll the transcript while the composer
- * stays editable, Enter follows the tail again, and stopping leaves the transcript on the normal
- * screen without erasing the shell's scrollback.
- */
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { parseHtmlForm } from "../src/tools/html-form/parse";
+import { HtmlFormDialog, HtmlFormModel } from "../src/ui/forms/html-form";
 import { initTheme } from "../src/ui/theme/service";
 import { createModeTerminal, type ModeTerminal } from "./helpers/mode-terminal";
 
@@ -40,8 +36,6 @@ describe("fullscreen screen mode", () => {
 		const bottom = term.screen().at(-1);
 		term.press("pageup");
 		await term.waitFor(rows => !rows.some(row => row.includes("line 39")));
-		expect(term.screen().some(row => row.includes("line 39"))).toBe(false);
-		// The dock did not move, and typing lands in the composer without leaving the scrolled view.
 		expect(term.screen().at(-1)).toBe(bottom);
 		term.type("draft");
 		await term.waitFor(() => term.frame.composer.text() === "draft");
@@ -71,12 +65,14 @@ describe("fullscreen screen mode", () => {
 			));
 		}
 		await term.waitFor(rows => rows.some(row => row.includes("reply 2:19")));
-		term.press("alt+pageup");
-		await term.waitFor(rows => rows.slice(0, 2).some(row => row.includes("prompt 2")));
-		term.press("alt+pageup");
-		await term.waitFor(rows => rows.slice(0, 2).some(row => row.includes("prompt 1")));
-		term.press("alt+pagedown");
-		await term.waitFor(rows => rows.slice(0, 2).some(row => row.includes("prompt 2")));
+		for (const [key, prompt] of [
+			["alt+pageup", "prompt 2"],
+			["alt+pageup", "prompt 1"],
+			["alt+pagedown", "prompt 2"],
+		]) {
+			term.press(key);
+			await term.waitFor(rows => rows.slice(0, 2).some(row => row.includes(prompt)));
+		}
 	});
 
 	it("reports the wheel and scrolls with it", async () => {
@@ -84,6 +80,48 @@ describe("fullscreen screen mode", () => {
 		await term.waitFor(rows => !rows.some(row => row.includes("line 39")));
 		term.mouse({ x: 2, y: 2, button: "wheel-down" });
 		await term.waitFor(rows => rows.some(row => row.includes("line 39")));
+	});
+
+	it("scrolls a tall ask card with the wheel and hands the wheel to the transcript at the card's edge", async () => {
+		const items = Array.from({ length: 20 }, (_, i) => `<li>R${i + 1}</li>`).join("");
+		const model = new HtmlFormModel(
+			parseHtmlForm(
+				`<form><fieldset><legend>Pick</legend><ul>${items}</ul><label><input type="radio" name="a" value="x" checked> Alpha</label><label><input type="radio" name="a" value="y"> Beta</label></fieldset></form>`,
+			),
+			{ onSubmit: () => {}, onCancel: () => {} },
+		);
+		term.frame.shell.dock.slot("ask").set(() => <HtmlFormDialog model={model} terminalRows={() => 12} />);
+		await term.waitFor(rows => rows.some(row => row.includes("Alpha")));
+		const marks = () =>
+			term.screen().flatMap(row => {
+				const mark = /\bR(\d+)\b/.exec(row);
+				return mark ? [Number(mark[1])] : [];
+			});
+		const card = () => {
+			const rows = term.screen();
+			return rows.slice(
+				rows.findIndex(row => row.startsWith("╭")),
+				rows.findIndex(row => row.startsWith("╰")) + 1,
+			);
+		};
+		const wheelUp = () =>
+			term.mouse({ x: 4, y: term.screen().findIndex(row => row.startsWith("╭")) + 2, button: "wheel-up" });
+		wheelUp();
+		await term.waitFor(() => marks().length > 0);
+		const top = marks()[0]!;
+		wheelUp();
+		await term.waitFor(() => marks()[0] === top - 3);
+		for (let tick = 0; tick < 10 && marks()[0] !== 1; tick++) {
+			const was = marks()[0];
+			wheelUp();
+			await term.waitFor(() => marks()[0] !== was);
+		}
+		expect(marks()[0]).toBe(1);
+		expect(term.screen().some(row => row.includes("line 39"))).toBe(true);
+		const edge = card();
+		wheelUp();
+		await term.waitFor(rows => !rows.some(row => row.includes("line 39")));
+		expect(card()).toEqual(edge);
 	});
 
 	it("leaves the whole transcript on the normal screen at exit without erasing scrollback", async () => {

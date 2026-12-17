@@ -5,8 +5,8 @@ import * as path from "node:path";
 import { resolveApiKeyOnce } from "@oh-my-pi/pi-ai/auth-retry";
 import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-storage";
 import { MissingApiKeyError } from "@oh-my-pi/pi-ai/error";
-import { isPrepaintSafeArgv } from "../src/cli";
 import { parseArgs } from "../src/cli/args";
+import { scanPrepaintArgv } from "../src/cli/prepaint";
 import { restartArgv, VALUELESS_FLAGS } from "../src/cli/flag-tables";
 import { CliUsageError } from "../src/cli/usage-error";
 import { ModelRegistry } from "../src/config/model-registry";
@@ -42,7 +42,7 @@ async function withEnv(overrides: Record<string, string | undefined>, run: () =>
 describe("--oauth-only CLI flag parsing", () => {
 	test("parses --oauth-only as a valueless boolean flag without consuming positionals or --profile", () => {
 		expect(VALUELESS_FLAGS.has("--oauth-only")).toBe(true);
-		expect(isPrepaintSafeArgv(["--oauth-only"])).toBe(true);
+		expect(scanPrepaintArgv(["--oauth-only"]).safe).toBe(true);
 
 		const parsed = parseArgs(["--oauth-only", "--profile", "work", "summarize repo"]);
 		expect(parsed.oauthOnly).toBe(true);
@@ -59,13 +59,7 @@ describe("--oauth-only CLI flag parsing", () => {
 	});
 
 	test("preserves --oauth-only across restartArgv relaunches", () => {
-		expect(restartArgv(["--oauth-only", "--model", "opus", "hello"], "sid-1")).toEqual([
-			"--oauth-only",
-			"--model",
-			"opus",
-			"--restore",
-			"sid-1",
-		]);
+		expect(restartArgv(["--oauth-only", "--model", "opus", "hello"])).toEqual(["--oauth-only", "--model", "opus"]);
 	});
 });
 
