@@ -6,11 +6,13 @@
  * write and the close of the intent, so no other call, root or process on the worktree can close a
  * live intent or open a second one. Under it the worktree ledger (`./worktree-ledger.ts`) records the
  * intent in flight and the consuming commit for every root, so a second root that never saw the first
- * one's journal still cannot consume the same phase. Under it, in order: no caller-authored `Model-Route:` line, no
- * amend; an earlier interrupted attempt is reconciled against Git; the policy re-binds the phase
- * (worktree, plan, phase, assignment digest and generation must still match); every row has a
- * `verified` settlement at its current generation and no attempt is running. The engine then writes
- * one `Model-Route` trailer per distinct served route and effort. Consumption: a single-use intent
+ * one's journal still cannot consume the same phase. Under it, in order: no caller-authored
+ * `Model-Route:`/`Legacy-Route:` line, no amend; an earlier interrupted attempt is reconciled against
+ * Git; the policy re-binds the phase (worktree, plan, phase, assignment digest and generation must
+ * still match); every row has a `verified` settlement at its current generation, or an explicit
+ * legacy reconciliation for a pre-`borg.37` row with no native attempt, and no attempt is running.
+ * The engine then writes one `Model-Route` trailer per distinct verified route and effort and one
+ * `Legacy-Route` trailer per distinct reconciled legacy route and effort. Consumption: a single-use intent
  * (selection, base HEAD, trailers) is journaled and confirmed on disk before Git is touched; afterwards
  * the SHA is recorded (and confirmed) and the phase cleared. After an error or a restart the actual
  * HEAD is reconciled against the intent: only a HEAD that still equals the base proves nothing was
@@ -27,8 +29,8 @@ import type { VcsGitRepo } from "@oh-my-pi/pi-natives";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import type { CommitOutcome, CommitRequest } from "../../commit/selective/apply";
 import type { Draft } from "../../commit/selective/draft";
-import { phaseBindingFromAnswer } from "./begin-plan-phase";
-import { routeTrailer } from "./evidence";
+import { legacyCoverageFromAnswer, phaseBindingFromAnswer } from "./begin-plan-phase";
+import { legacyRouteTrailer, routeTrailer } from "./evidence";
 import type { ConsumptionIntent, IntentPath } from "./journal";
 import { ManagedRoutingError, runPolicyOperation } from "./policy";
 import type { ManagedRoot } from "./roots";
@@ -42,15 +44,15 @@ const MAX_RECONCILE_COMMITS = 64;
 const sha256 = (bytes: Uint8Array | string): string => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 
 /** A caller-authored route trailer in any part of the message, in any case or spacing. */
-const ROUTE_TRAILER_LINE = /^[ \t]*model-route[ \t]*:/im;
+const ROUTE_TRAILER_LINE = /^[ \t]*(?:model-route|legacy-route)[ \t]*:/im;
 
-/** Throw when the caller wrote a `Model-Route:` line: the engine writes them from verified evidence only. */
+/** Throw when the caller wrote a route trailer: the engine writes them from its own evidence only. */
 export function assertNoRouteTrailer(request: CommitRequest): void {
 	const fixes = request.fixes === undefined ? [] : Array.isArray(request.fixes) ? request.fixes : [request.fixes];
 	const body = typeof request.body === "string" ? request.body : (request.body ?? []).join("\n");
 	if (ROUTE_TRAILER_LINE.test([request.subject, body, ...fixes.map(String)].join("\n"))) {
 		throw new ManagedRoutingError(
-			"A phase commit must not carry a `Model-Route:` line: the engine writes one per distinct served route and effort from verified serving evidence.",
+			"A phase commit must not carry a `Model-Route:` or `Legacy-Route:` line: the engine writes them from verified serving evidence and explicit legacy reconciliation.",
 		);
 	}
 }
@@ -284,13 +286,19 @@ async function consumePhase(args: {
 		);
 	}
 
-	const coverage = journal.coverage(binding);
+	const legacy = legacyCoverageFromAnswer(answer);
+	const coverage = journal.coverage(binding, legacy);
 	if (!coverage.ok) {
 		throw new ManagedRoutingError(
 			`Phase ${binding.phase} of ${binding.path} cannot be committed: ${coverage.reason}.`,
 		);
 	}
-	const trailers = [...new Set(coverage.served.map(routeTrailer))];
+	const trailers = [
+		...new Set([
+			...coverage.served.map(routeTrailer),
+			...(coverage.legacy ?? []).map(legacyRouteTrailer),
+		]),
+	];
 	// The intent names the HEAD the commit is built on, read under the lock; reconciliation needs the commit's parent to equal it.
 	const baseHead = (await repo.headSha()) ?? null;
 	const intent = await journal.openIntent(binding, {

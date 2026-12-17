@@ -11,7 +11,13 @@
  */
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { ManagedRoutingError } from "./policy";
-import type { ManagedPhaseBinding, ManagedRouteAuthorization, ServedRoute, SettlementState } from "./types";
+import type {
+	ManagedLegacyCoverage,
+	ManagedPhaseBinding,
+	ManagedRouteAuthorization,
+	ServedRoute,
+	SettlementState,
+} from "./types";
 
 /** `customType` of every journal entry in the root session. */
 export const MANAGED_JOURNAL_TYPE = "managed-routing";
@@ -68,7 +74,9 @@ export interface AttemptSettlement {
 	reason?: string;
 }
 
-export type PhaseCoverage = { ok: true; served: ServedRoute[] } | { ok: false; reason: string };
+export type PhaseCoverage =
+	| { ok: true; served: ServedRoute[]; legacy?: ManagedLegacyCoverage[] }
+	| { ok: false; reason: string };
 
 /**
  * One selected path of a commit as the commit must leave it, by content digest (never the content), so a
@@ -405,13 +413,26 @@ export class ManagedJournal {
 	}
 
 	/**
-	 * Whether every row of `binding` is covered: its newest attempt is `verified`, and no attempt of
-	 * the phase is still running (or unknown). `served` lists each distinct route and level that covered a row.
+	 * Whether every row of `binding` is covered. A row with a native attempt needs
+	 * its newest attempt `verified`; a row with no native attempt may be covered
+	 * by an explicit legacy reconciliation from Borg. Legacy rows are returned
+	 * separately and never counted as native `served` evidence. No attempt of the
+	 * phase may still be running (or unknown).
 	 */
-	coverage(binding: ManagedPhaseBinding): PhaseCoverage {
+	coverage(
+		binding: ManagedPhaseBinding,
+		legacy: readonly ManagedLegacyCoverage[] = [],
+	): PhaseCoverage {
 		const phase = phaseKey(binding);
 		if (binding.ordinals.length === 0) {
 			return { ok: false, reason: `phase ${binding.phase} of ${binding.path} has no assignment rows to verify` };
+		}
+		const legacyRows = new Map<number, ManagedLegacyCoverage>();
+		for (const row of legacy) {
+			if (!binding.ordinals.includes(row.ordinal) || legacyRows.has(row.ordinal)) {
+				return { ok: false, reason: `legacy coverage names row ${row.ordinal} outside this phase or twice` };
+			}
+			legacyRows.set(row.ordinal, row);
 		}
 		for (const ordinal of binding.ordinals) {
 			const latest = this.#latest(phase, ordinal);
@@ -428,9 +449,15 @@ export class ManagedJournal {
 			}
 		}
 		const served: ServedRoute[] = [];
+		const legacyServed: ManagedLegacyCoverage[] = [];
 		for (const ordinal of binding.ordinals) {
 			const latest = this.#latest(phase, ordinal);
+			const legacyRow = legacyRows.get(ordinal);
 			if (!latest) {
+				if (legacyRow) {
+					legacyServed.push(legacyRow);
+					continue;
+				}
 				return { ok: false, reason: `row ${ordinal} has no verified settlement: no managed child ever claimed it` };
 			}
 			const state = this.#stateOf(latest);
@@ -444,7 +471,7 @@ export class ManagedJournal {
 				served.push(latest.served);
 			}
 		}
-		return { ok: true, served };
+		return { ok: true, served, ...(legacyServed.length > 0 ? { legacy: legacyServed } : {}) };
 	}
 
 	/**

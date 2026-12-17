@@ -2,8 +2,8 @@
  * A real temp git repository, a session journal and a fake routing policy for the managed phase
  * commit tests. The policy executable answers only `phase` and `settle`, logs every operation, and
  * reads what `phase` answers from a config file the test can rewrite: `binding`, optional
- * `generation` and `held` (amendment C2), and `rebound`, the answer given when the call carries
- * `rebind`.
+ * `generation`, `held` (amendment C2) and `legacy` (pre-`borg.37` reconciliation), and `rebound`,
+ * the answer given when the call carries `rebind`.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -30,7 +30,12 @@ const [configPath, dir] = process.argv.slice(2);
 	const reply = value => process.stdout.write(JSON.stringify({ protocol: 1, ...value }));
 	if (input.op === "phase") {
 		if (input.rebind && config.rebound) return reply(config.rebound);
-		return reply({ binding: config.binding, generation: config.generation, held: config.held });
+		return reply({
+			binding: config.binding,
+			generation: config.generation,
+			held: config.held,
+			legacy: config.legacy,
+		});
 	}
 	if (input.op === "settle") return reply({ state: input.outcome, changed: true });
 	reply({ refused: { reason: "unexpected op " + input.op } });

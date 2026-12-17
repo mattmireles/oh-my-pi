@@ -14,7 +14,7 @@ import type { CustomTool } from "../../extensibility/custom-tools/types";
 import description from "../../prompts/tools/begin-plan-phase.md" with { type: "text" };
 import { ManagedRoutingError, runPolicyOperation } from "./policy";
 import type { ManagedRoot } from "./roots";
-import type { HeldRow, ManagedPhaseBinding } from "./types";
+import type { HeldRow, ManagedLegacyCoverage, ManagedPhaseBinding } from "./types";
 
 const beginPlanPhaseSchema = type({
 	path: type("string").describe("Repository-relative path of the tracked plan"),
@@ -71,6 +71,43 @@ export function heldRowsFromAnswer(answer: Record<string, unknown>): HeldRow[] {
 			generation: entry.generation,
 			hold: entry.hold,
 			state: entry.state as HeldRow["state"],
+		};
+	});
+}
+
+const LEGACY_EVIDENCE = /^[0-9a-f]{64}$/;
+
+/**
+ * The pre-`borg.37` assignments the policy reconciled as legacy. Absent means
+ * none. A malformed list blocks the bind: legacy coverage is a claim about
+ * work the engine cannot verify, so it is never guessed or partially read.
+ */
+export function legacyCoverageFromAnswer(answer: Record<string, unknown>): ManagedLegacyCoverage[] {
+	if (answer.legacy === undefined) return [];
+	const malformed = () => new ManagedRoutingError("The routing policy's phase answer carries malformed legacy coverage.");
+	if (!Array.isArray(answer.legacy)) throw malformed();
+	const seen = new Set<number>();
+	return answer.legacy.map(entry => {
+		if (
+			!isRecord(entry) ||
+			typeof entry.ordinal !== "number" ||
+			!Number.isSafeInteger(entry.ordinal) ||
+			entry.ordinal < 1 ||
+			seen.has(entry.ordinal) ||
+			typeof entry.route !== "string" ||
+			entry.route.length === 0 ||
+			(entry.level !== undefined && (typeof entry.level !== "string" || entry.level.length === 0)) ||
+			typeof entry.evidence !== "string" ||
+			!LEGACY_EVIDENCE.test(entry.evidence)
+		) {
+			throw malformed();
+		}
+		seen.add(entry.ordinal);
+		return {
+			ordinal: entry.ordinal,
+			route: entry.route,
+			...(entry.level === undefined ? {} : { level: entry.level }),
+			evidence: entry.evidence,
 		};
 	});
 }
@@ -133,6 +170,10 @@ export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof b
 			);
 			const binding = phaseBindingFromAnswer(answer, cwd);
 			const held = heldRowsFromAnswer(answer);
+			const legacy = legacyCoverageFromAnswer(answer);
+			if (legacy.some(row => !binding.ordinals.includes(row.ordinal))) {
+				throw new ManagedRoutingError("The routing policy's legacy coverage names a row outside this phase.");
+			}
 			if (params.rebind) {
 				// The policy abandoned the live holds of the old worker: end its attempts here too, so a
 				// child still running for it sends nothing more, and the journal frees the rows with it.
@@ -143,11 +184,15 @@ export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof b
 			// claimed, never fresh spendable rows; an attempt of a dead process pauses the phase.
 			const outstanding = root.unclaimedRows(binding);
 			const pause = root.pauseReason(binding, binding.ordinals);
+			const legacyNote =
+				legacy.length > 0
+					? ` Legacy-reconciled rows: ${legacy.map(row => row.ordinal).join(", ")} (pre-borg.37 evidence, not native verification).`
+					: "";
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Bound phase ${binding.phase} of ${binding.path} (${binding.ordinals.length} rows${binding.difficulty ? `, ${binding.difficulty}` : ""}, generation ${binding.generation}). Outstanding rows: ${outstanding.length > 0 ? outstanding.join(", ") : "none"}.${pause ? ` Paused: ${pause}.` : ""}`,
+						text: `Bound phase ${binding.phase} of ${binding.path} (${binding.ordinals.length} rows${binding.difficulty ? `, ${binding.difficulty}` : ""}, generation ${binding.generation}). Outstanding rows: ${outstanding.length > 0 ? outstanding.join(", ") : "none"}.${pause ? ` Paused: ${pause}.` : ""}${legacyNote}`,
 					},
 				],
 				details: {
@@ -156,6 +201,7 @@ export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof b
 					digest: binding.digest,
 					generation: binding.generation,
 					outstanding,
+					legacy,
 				},
 			};
 		},

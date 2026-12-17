@@ -9,6 +9,7 @@
 import { escapeHarnessTags } from "../../session/harness-tags";
 import type { SingleResult } from "../task-details";
 import type {
+	ManagedLegacyCoverage,
 	ManagedResultBlock,
 	ManagedRouteAuthorization,
 	ManagedServedEvidence,
@@ -129,4 +130,20 @@ export function routeTrailer(served: Pick<ServedRoute, "route" | "level">): stri
 	const level = served.level;
 	const effort = level === undefined ? "none" : level === "xhigh" ? "max" : level === "minimal" ? "low" : level;
 	return `Model-Route: ${slug} effort=${effort}`;
+}
+
+/**
+ * The `Legacy-Route` trailer for one pre-`borg.37` reconciled row. It is
+ * deliberately not a `Model-Route`: the route comes from the old engine's
+ * structured job result, not a native verified settlement. The evidence digest
+ * names the exact legacy records the operator reconciled.
+ */
+export function legacyRouteTrailer(
+	legacy: Pick<ManagedLegacyCoverage, "route" | "level" | "evidence">,
+): string {
+	const identity = legacy.route.slice(legacy.route.indexOf("/") + 1);
+	const slug = identity.split("@", 1)[0]!;
+	const level = legacy.level;
+	const effort = level === undefined ? "none" : level === "xhigh" ? "max" : level === "minimal" ? "low" : level;
+	return `Legacy-Route: ${slug} effort=${effort} evidence=${legacy.evidence}`;
 }

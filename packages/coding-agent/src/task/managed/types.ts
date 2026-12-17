@@ -137,6 +137,22 @@ export interface ServedRoute {
 	pool?: string | null;
 }
 
+/**
+ * One pre-`borg.37` assignment Borg reconciled from the original root's own
+ * records. It is deliberately not a `verified` settlement: the engine never
+ * observed the primary turn, so the commit gate writes a separate
+ * `Legacy-Route` trailer and the journal keeps no fabricated attempt.
+ */
+export interface ManagedLegacyCoverage {
+	ordinal: number;
+	/** Exact `provider/id[@upstream]` identity from the old structured job result. */
+	route: string;
+	/** Effective thinking level; absent for a model without an effort surface. */
+	level?: string;
+	/** SHA-256 over the legacy journal records and the policy claim. */
+	evidence: string;
+}
+
 /** One row of the phase Borg already holds (policy `phase` answer, amendment C2). */
 export interface HeldRow {
 	ordinal: number;
