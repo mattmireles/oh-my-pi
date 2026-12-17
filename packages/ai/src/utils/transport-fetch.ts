@@ -39,9 +39,10 @@ export function transportFetch(
 	model: Model<Api>,
 	fetchImpl: FetchImpl | undefined,
 	beforeDispatch?: () => void,
+	onResponse?: (response: Response, input: Parameters<FetchImpl>[0], init: Parameters<FetchImpl>[1]) => Promise<void>,
 ): FetchImpl {
 	const given = fetchImpl as TransportFetch | undefined;
-	if (given?.[TRANSPORT_FETCH]) return given;
+	if (given?.[TRANSPORT_FETCH] && !onResponse) return given;
 	const base =
 		given ??
 		(model.provider === "anthropic" && model.api === "anthropic-messages" ? lazyCoworkFetch : globalThis.fetch);
@@ -62,9 +63,11 @@ export function transportFetch(
 		const extraCa = resolveExtraCa();
 		if (extraCa) init = withExtraCaInit(init, extraCa);
 		if (proxyUrl || proxyFallback) init = withProxyInit(input, init, proxyUrl, proxyFallback);
-		if (!isRequestDebugEnabled()) return base(input, init);
-		const session = await createFetchRequestDebugSession(input, init);
-		return session.wrapResponse(await base(input, init));
+		const debug = isRequestDebugEnabled() ? await createFetchRequestDebugSession(input, init) : undefined;
+		if (!debug && !onResponse) return base(input, init);
+		const response = await base(input, init);
+		await onResponse?.(response, input, init);
+		return debug ? debug.wrapResponse(response) : response;
 	};
 	if (base.preconnect) fetch.preconnect = base.preconnect;
 	fetch[TRANSPORT_FETCH] = true;

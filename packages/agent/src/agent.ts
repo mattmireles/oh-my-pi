@@ -513,6 +513,8 @@ export class Agent {
 	#cursorToolResultDrain: CursorToolResultEntry[] | undefined;
 
 	streamFn: StreamFn;
+	/** Installed for the first request of an authorized child only, never restored from messages. */
+	replaceRejectedRequest?: AgentLoopConfig["replaceRejectedRequest"];
 	getApiKey?: (model: Model) => Promise<ApiKey | undefined> | ApiKey | undefined;
 	/** Prepare actual queue deliveries after dequeue gates; commit runs only while ownership remains valid. */
 	prepareQueuedMessages?: PrepareQueuedMessages;
@@ -2276,6 +2278,7 @@ export class Agent {
 			pruneToolDescriptions: this.#pruneToolDescriptions,
 			getPruneToolDescriptions: () => this.#pruneToolDescriptions,
 			onModelCallDispatch: () => this.#onModelCallDispatch?.(),
+			replaceRejectedRequest: this.replaceRejectedRequest,
 			getWireTools: requested => {
 				if (!requestWire) return this.#wireToolsFor(requested);
 				const wire = requestWire.wire;

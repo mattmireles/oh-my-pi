@@ -2185,6 +2185,8 @@ async function emitHarmonyAudit(
 
 interface PreparedProviderCall {
 	model: Model;
+	/** Re-encode this exact hook-approved input for a new model without firing context hooks twice. */
+	transformed?: AgentMessage[];
 	context: Context;
 	promptToolWireTools: Context["tools"];
 	ownedDialect: Dialect | undefined;
@@ -2291,12 +2293,13 @@ async function prepareProviderCall(
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	laps?: Laps,
+	transformed?: AgentMessage[],
 ): Promise<PreparedProviderCall> {
 	const model = config.getModel?.() ?? config.model;
 	// Read with the model: a host prompt rebuild can flip pruning during the awaits below.
 	const pruneToolDescriptions = config.getPruneToolDescriptions?.() ?? !!config.pruneToolDescriptions;
-	let messages = context.messages;
-	if (config.transformContext) {
+	let messages = transformed ?? context.messages;
+	if (!transformed && config.transformContext) {
 		messages = await config.transformContext(messages, signal);
 	}
 	laps?.lap("transformContextMs");
@@ -2354,7 +2357,14 @@ async function prepareProviderCall(
 		llmContext = config.sentToolDefinitions.withInactiveTools(llmContext, llmContext.inactiveTools);
 	}
 	laps?.lap("finishContextMs");
-	return { model, context: llmContext, promptToolWireTools, ownedDialect, laps };
+	return {
+		model,
+		context: llmContext,
+		promptToolWireTools,
+		ownedDialect,
+		laps,
+		transformed: config.replaceRejectedRequest ? messages : undefined,
+	};
 }
 
 /**
@@ -2594,6 +2604,8 @@ async function streamAssistantResponse(
 				!config.transformAssistantMessage || config.transformAssistantMessagePreservesToolCalls === true;
 
 			let providerStreamSettled = false;
+			let replaceable = config.replaceRejectedRequest;
+			let pendingStart: AssistantMessage | undefined;
 			let speculationSettled = false;
 			const responseIterator = response[Symbol.asyncIterator]();
 			const finishAbortedStream = async (): Promise<AssistantMessage> => {
@@ -2652,6 +2664,50 @@ async function streamAssistantResponse(
 					}
 
 					const event = next.value;
+					// Some SDKs emit an empty start before even opening the connection. Hold only that
+					// marker, never a delta. No failed intermediate message reaches the transcript.
+					if (replaceable && event.type === "start" && !pendingStart && event.partial.content.length === 0) {
+						pendingStart = event.partial;
+						continue;
+					}
+					if (
+						replaceable &&
+						event.type === "error" &&
+						!requestSignal?.aborted &&
+						cursorToolResults.length === 0 &&
+						(await replaceable(await response.result(), requestSignal))
+					) {
+						providerStreamSettled = true;
+						await speculationCoordinator?.close("request rejected before acceptance");
+						speculationSettled = true;
+						await finishChat(event.error);
+						requestSignal?.throwIfAborted();
+						return streamAssistantResponse(
+							context,
+							config,
+							signal,
+							stream,
+							telemetry,
+							invokeAgentSpan,
+							stepCounter,
+							streamFn,
+							harmonyRetryAttempt,
+							hostToolChoice,
+							forcedToolChoice,
+							await prepareProviderCall(context, config, signal, undefined, providerCall.transformed),
+							undefined,
+							canDispatchFinalToolCalls,
+						);
+					}
+					replaceable = undefined;
+					if (pendingStart && event.type !== "error" && event.type !== "done") {
+						partialMessage = pendingStart;
+						pendingStart = undefined;
+						addedPartial = true;
+						context.messages.push(partialMessage);
+						turnSnapshot = snapshotAssistantMessage(partialMessage);
+						stream.push({ type: "message_start", message: turnSnapshot });
+					}
 					if (event.type === "done" || event.type === "error") {
 						const result = await response.result();
 						const streamedContent = turnSnapshot?.content;

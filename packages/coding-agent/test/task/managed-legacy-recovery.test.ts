@@ -107,11 +107,13 @@ describe("pre-borg.37 legacy coverage", () => {
 		const malformed = await setupPhaseRepo({ rows: 1 });
 		await malformed.setConfig({ legacy: [{ ...legacyRow, ordinal: 0 }] });
 		const first = malformed.open(memoryStore());
+		cleanups.push(malformed.detach);
 		await expect(malformed.bind(first)).rejects.toThrow(/malformed legacy/);
 
 		const outside = await setupPhaseRepo({ rows: 1 });
 		await outside.setConfig({ legacy: [{ ...legacyRow, ordinal: 2 }] });
 		const second = outside.open(memoryStore());
+		cleanups.push(outside.detach);
 		await expect(outside.bind(second)).rejects.toThrow(/outside this phase/);
 	});
 });

@@ -9,17 +9,8 @@
  * so they cross the subagent worker bridge and live in revived session specs.
  */
 
-/** Version reported as `managedRouting` in the RPC `ready` frame and `get_state`. */
-export const MANAGED_ROUTING_VERSION = 1;
-
-/** Version of the engine ↔ policy JSON protocol, sent as `protocol` on every operation. */
-export const POLICY_PROTOCOL_VERSION = 1;
-
-/**
- * Agents that keep their own model chains even in a managed session (the plan's
- * Mode table): host-shipped specialists, never a project-level definition.
- */
-export const UNMANAGED_SPECIALIST_AGENTS: Readonly<Record<string, true>> = {
+/** Vision/tool roles. Only legacy protocol 1 leaves their model chain unmanaged. */
+export const SPECIALIST_AGENTS: Readonly<Record<string, true>> = {
 	"computer-use": true,
 	"research-browser": true,
 };
@@ -43,6 +34,9 @@ export interface ManagedCredentials {
  */
 export interface ManagedRouteAuthorization {
 	kind: "route";
+	protocol?: 2;
+	/** Explicit policy permission, for an automatic nonterminal decision only. */
+	retry?: { digest: string; tiers: string[] };
 	/** Engine-generated opaque offer id the decision referenced. */
 	offer: string;
 	/** Root session id of the spawn tree. */
@@ -84,7 +78,7 @@ export interface ManagedDecisionFacts {
 }
 
 /**
- * A spawn that keeps its own model chain: a specialist ({@link UNMANAGED_SPECIALIST_AGENTS}) or the
+ * A spawn that keeps its own model chain: a legacy specialist ({@link SPECIALIST_AGENTS}) or the
  * child of a system job (a `/security` scan). The child session runs ungated.
  */
 export interface ManagedExemptAuthorization {

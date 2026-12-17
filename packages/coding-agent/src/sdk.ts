@@ -2744,7 +2744,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		effectiveThinkingLevel = logger.time("resolveThinkingLevelForModel", () =>
 			resolveConfiguredThinkingLevel(resolvedModel, thinkingLevel),
 		);
-		if (!options.deferInteractiveStartupWork) {
+		if (
+			!options.deferInteractiveStartupWork &&
+			!(options.managedAuthorization?.kind === "route" && options.managedAuthorization.protocol === 2)
+		) {
 			void prewarmModelConnection(resolvedModel);
 			prefetchCredentialUsage(resolvedModel, providerSessionId);
 		}
@@ -5481,6 +5484,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					options.managedAuthorization,
 					settings,
 					managedRootById(options.rootSessionId)?.journal,
+					accountPoolScope,
+					modelRegistry,
 				)
 			: undefined;
 		const onPayload = async (payload: unknown, model?: Model, signal?: AbortSignal) => {
@@ -5749,13 +5754,24 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				);
 				// The provider calls `onPayload` as it sends, past any wait for an in-flight
 				// slot: the prompt cache entry's lifetime starts there, not here.
-				const onPayload = merged.onPayload;
 				mainRequestProvider = streamModel.provider;
 				// The transcript's connection line follows the request from here to its reply's message_end.
 				const request = session.requests.begin(streamModel);
-				const stream = primaryStreamFn(streamModel, requestContext, {
+				const transport = managedGate?.transport(
+					streamModel,
+					merged,
+					extensionRunner.hasHandlers("before_provider_request") ||
+						extensionRunner.hasHandlers("after_provider_response"),
+				);
+				const outboundModel =
+					transport && streamModel.api === "openai-codex-responses" && streamModel.preferWebsockets !== false
+						? { ...streamModel, preferWebsockets: false }
+						: streamModel;
+				const onPayload = transport?.onPayload ?? merged.onPayload;
+				const stream = primaryStreamFn(outboundModel, requestContext, {
 					...merged,
 					...request.instrument(merged),
+					...transport,
 					...(fallbackCreditRedemption !== undefined ? { fallbackCreditRedemption } : {}),
 					// A managed child sends exactly its authorized level: no provider-side effort downgrade.
 					...(managedGate && managedGate.grant?.kind !== "exempt" ? { pinReasoningEffort: true } : {}),
@@ -5778,7 +5794,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				// loop (side-channel, advisor, and maintenance requests use
 				// dedicated wrappers), so it owns the warmer. The replay omits the
 				// one-shot fallback-credit redemption.
-				session.startCacheWarming(streamModel, requestContext, merged);
+				if (!transport) session.startCacheWarming(streamModel, requestContext, merged);
 				return stream;
 			},
 			cursorExecHandlers,
@@ -5790,6 +5806,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// A stray sloppy payload in plain text becomes a real edit tool call so
 			// the normal pipeline (validation, approval, rendering) executes it.
 			transformAssistantMessage: async (message, signal) => {
+				managedGate?.reportDenial(message, signal);
 				if (cfgEditRecoverInlineEdits.get(settings)) {
 					// The live tool is an ExtensionToolWrapper whose proxy forwards the
 					// EditTool `mode` getter; a bridge/custom edit tool without a sloppy

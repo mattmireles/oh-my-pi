@@ -1,3 +1,4 @@
+import { readBoundedBody } from "@oh-my-pi/pi-utils/bounded-json";
 import type { Api } from "../types";
 import { callerAbortReason } from "./abort";
 import type { AbortSourceTracker } from "../utils/abort";
@@ -6,10 +7,91 @@ import {
 	type RawHttpRequestDump,
 	stripRawHttpRequestDiagnostics,
 } from "../utils/http-inspector";
-import { getHeadersFromError, getShouldRetryFromHeaders, stripRetryAfterHint } from "../utils/retry-after";
+import {
+	getHeadersFromError,
+	getRetryAfterMsFromHeaders,
+	getShouldRetryFromHeaders,
+	stripRetryAfterHint,
+} from "../utils/retry-after";
 import { addFlag, classify, classifyMessage, Flag, is, status } from "./flags";
 import { formatMessage } from "./format";
-import { isModelScopedLimit, isUsageLimitOutcome } from "./rate-limit";
+import {
+	calculateRateLimitBackoffMs,
+	isModelScopedLimit,
+	isModelScopedLimitText,
+	isUsageLimitOutcome,
+	rejectionKind,
+} from "./rate-limit";
+
+/** Redacted facts from one physical response. Never derived from a stream event, synthetic status or transcript. */
+export interface ProviderRejection {
+	kind: NonNullable<ReturnType<typeof rejectionKind>>;
+	modelScoped: boolean;
+	retryAfterMs: number;
+	providerTimed: boolean;
+}
+
+// A refusal envelope should be small and complete at receipt. A long body or missing EOF is not proof.
+const MAX_DENIAL_BYTES = 16 * 1024;
+const DENIAL_READ_TIMEOUT_MS = 500;
+
+/** Consumes a terminal HTTP denial before SDK conversion. Never use a partial or cancelled body as proof. */
+export async function providerRejection(
+	response: Response,
+	signal?: AbortSignal,
+): Promise<ProviderRejection | undefined> {
+	if (
+		signal?.aborted ||
+		response.ok ||
+		response.redirected ||
+		![404, 429, 503, 529].includes(response.status) ||
+		response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json"
+	)
+		return;
+	const length = response.headers.get("content-length");
+	if (length !== null && (!/^\d+$/.test(length) || Number(length) > MAX_DENIAL_BYTES)) {
+		void response.body?.cancel().catch(() => {});
+		return;
+	}
+	const deadline = AbortSignal.timeout(DENIAL_READ_TIMEOUT_MS);
+	const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+	let body: unknown;
+	try {
+		const read = await readBoundedBody(response, MAX_DENIAL_BYTES, { signal: stop });
+		if (
+			!read ||
+			read.truncated ||
+			stop.aborted ||
+			(length !== null && !response.headers.has("content-encoding") && Number(length) !== read.bytes.byteLength)
+		)
+			return;
+		body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(read.bytes));
+	} catch {
+		// Transport failure, invalid UTF-8/JSON, or cancellation. The request stays terminal.
+		return;
+	}
+	const kind = rejectionKind(response.status, body);
+	if (!kind) return;
+	const { error } = body as {
+		error: { message: string; scope?: string; resets_in_seconds?: number; resets_at?: number };
+	};
+	const hint =
+		getRetryAfterMsFromHeaders(response.headers) ??
+		(typeof error.resets_in_seconds === "number"
+			? error.resets_in_seconds * 1000
+			: typeof error.resets_at === "number"
+				? error.resets_at * 1000 - Date.now()
+				: undefined);
+	const timed = hint !== undefined && hint > 0 && Number.isSafeInteger(Math.ceil(hint) + Date.now());
+	return {
+		kind,
+		modelScoped: kind === "model-unavailable" || error.scope === "model" || isModelScopedLimitText(error.message),
+		providerTimed: timed,
+		retryAfterMs: timed
+			? hint
+			: calculateRateLimitBackoffMs(kind === "quota-exhausted" ? "QUOTA_EXHAUSTED" : "RATE_LIMIT_EXCEEDED"),
+	};
+}
 
 /** Context a provider catch block hands to {@link finalize}. */
 export interface FinalizeOptions {

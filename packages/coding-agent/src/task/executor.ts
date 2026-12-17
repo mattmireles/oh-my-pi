@@ -49,6 +49,7 @@ import {
 	resolveAgentPrewalkPattern,
 	resolveConfiguredModelPatterns,
 	resolveExplicitModelRole,
+	resolveExactModelIdentity,
 	resolveModelOverride,
 	resolveModelOverrideWithAuthFallback,
 } from "../config/model-resolver";
@@ -110,7 +111,7 @@ import { type ContinuingSubagents, INTERRUPTED_TURN_ERROR } from "../session/exi
 import { SKILL_PROMPT_MESSAGE_TYPE, usageContextTokens } from "../session/messages";
 import type { CompletionJournal } from "../session/model-usage-journal";
 import { canArmPrewalkHandoff } from "../session/prewalk";
-import { hasConversationalHistory, SessionManager } from "../session/session-manager";
+import { extractSessionInit, hasConversationalHistory, SessionManager } from "../session/session-manager";
 import { EMPTY_SKILL_VISIBILITY, type SkillVisibilitySnapshot } from "../session/session-tools";
 import { remapMovePath } from "../session/move-control";
 import type { SessionStorage } from "../session/session-storage";
@@ -185,10 +186,10 @@ import {
 	type PerCallModelGrants,
 	resolveOfflineSubagentAllowedProvider,
 } from "./model-approval";
-import { managedGateOf } from "./managed/authorization";
+import { authorizedSelector, managedGateOf } from "./managed/authorization";
 import { ManagedRoutingError } from "./managed/policy";
 import { adoptManagedRoot, managedRootById, type ManagedRootSnapshot, managedRootSnapshot } from "./managed/roots";
-import type { ManagedAuthorization, ManagedServedEvidence } from "./managed/types";
+import type { ManagedAuthorization, ManagedRouteAuthorization, ManagedServedEvidence } from "./managed/types";
 import { assembleYieldResult, endsRunOnYield, yieldItem } from "./yield-sections";
 import {
 	cfgTaskPrewalk,
@@ -760,6 +761,13 @@ export interface ExecutorOptions {
 	 * equal it exactly and the child session enforces it on every request.
 	 */
 	managedAuthorization?: ManagedAuthorization;
+	/** One item, one authorization at a time. The barrier and its journal stay on the owning thread. */
+	replaceRejected?: (
+		id: string,
+		child: string,
+		reason: string,
+		signal: AbortSignal,
+	) => Promise<ManagedRouteAuthorization>;
 	/**
 	 * Called once when the child session dispatches its first chat request to a provider: from then on
 	 * the run may have spent (a managed route settles its holds `spent`, not `refused-pre-spend`).
@@ -5490,7 +5498,8 @@ export async function runSubprocess(options: ExecutorOptions): Promise<SingleRes
 			options = { ...options, mcpManager: manager, mcpServers: intersectMCPServers(options.mcpServers, servers) };
 		}
 	}
-	const pool = isMainThread() && options.settings ? subagentWorkerPool(options.settings) : undefined;
+	const pool =
+		!options.replaceRejected && isMainThread() && options.settings ? subagentWorkerPool(options.settings) : undefined;
 	return pool ? runSubprocessPlaced(pool, options, runSubprocessOnThisThread) : runSubprocessOnThisThread(options);
 }
 
@@ -5652,6 +5661,10 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 	const subagentSettings = createSubagentSettings(
 		settings,
 		{
+			// A paired attempt owns retry, including on warm revival. Never override the parent's settings.
+			...(options.managedAuthorization?.kind === "route" && options.managedAuthorization.protocol === 2
+				? { "retry.enabled": false }
+				: undefined),
 			...compactionThresholdSettings(options.compactionThresholdOverride),
 			...cacheRetentionSettings(options.cacheRetentionOverride),
 			...subagentLspWritethroughSettings(settings),
@@ -6547,6 +6560,58 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// last report turn, or a `yield`) as the run's result. Only a kept-alive
 			// agent has wake turns left to answer held messages in.
 			if (options.keepAlive !== false) releaseIrcWakes = session.holdIrcWakes();
+			const gate = managedGateOf(session);
+			if (gate?.grant?.kind === "route" && gate.grant.retry && options.replaceRejected) {
+				session.agent.replaceRejectedRequest = async (message, signal) => {
+					const denied = gate.takeRejection(message);
+					const current = gate.grant;
+					if (
+						!denied ||
+						current?.kind !== "route" ||
+						!session.model ||
+						session.primaryTurns ||
+						signal?.aborted ||
+						abortSignal.aborted
+					)
+						return false;
+					if (
+						!current.retry ||
+						!options.replaceRejected ||
+						progress.toolCount ||
+						session.agent.hasQueuedMessages()
+					)
+						return false;
+					const stop = signal ? AbortSignal.any([abortSignal, signal]) : abortSignal;
+					stop.throwIfAborted();
+					const next = await options.replaceRejected(id, session.sessionId, denied.kind, stop);
+					stop.throwIfAborted();
+					if (progress.toolCount || session.agent.hasQueuedMessages())
+						throw new ManagedRoutingError("The request changed while authorizing a replacement.");
+					const replacement = resolveExactModelIdentity(next.route, modelRegistry);
+					if (!replacement) throw new ManagedRoutingError("Authorized replacement is no longer available.");
+					sessionSpec.options.assertDispatchModel?.(replacement);
+					gate.replace(next, () => options.onFirstChatDispatch?.());
+					const level = next.level as ConfiguredThinkingLevel | undefined;
+					await session.setModelTemporary(replacement, level, { metadataResolved: true });
+					stop.throwIfAborted();
+					sessionSpec.options.managedAuthorization = next;
+					sessionSpec.options.model = replacement;
+					sessionSpec.options.thinkingLevel = level;
+					progress.resolvedModelIdentity = next.route;
+					progress.resolvedThinkingLevel = level;
+					progress.resolvedModel = authorizedSelector(next);
+					progress.modelOverride = [progress.resolvedModel];
+					const init = extractSessionInit(sessionManager.getEntries());
+					if (!init) throw new ManagedRoutingError("The child has no session contract to update.");
+					sessionManager.appendSessionInit({
+						...init,
+						resolvedModel: progress.resolvedModel,
+						perCallModelIdentity: next.route,
+						perCallThinkingLevel: level ?? null,
+					});
+					return true;
+				};
+			}
 			const outcome = await driveSessionToResult(session, monitor, task, {
 				solutionSpace: options.solutionSpace,
 				structured,
@@ -6666,6 +6731,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			}
 			const session = monitor.takeActiveSession();
 			if (session) {
+				if (session.agent) session.agent.replaceRejectedRequest = undefined;
 				monitor.captureSalvage(session);
 				if (options.keepAlive !== false) {
 					attachIrcWakeTurnMonitor(session, wakeOptions);
@@ -6768,7 +6834,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			agent,
 			task,
 			assignment,
-			modelOverride,
+			modelOverride: monitor.progress.modelOverride,
 			modelRole,
 			outputSchema,
 			outputSchemaMode: options.outputSchemaMode,

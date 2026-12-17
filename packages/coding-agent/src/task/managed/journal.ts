@@ -246,7 +246,7 @@ export class ManagedJournal {
 	}
 
 	/** Resolve once everything recorded so far is on disk; reject when the store latched a write failure. */
-	async #durable(): Promise<void> {
+	async durable(): Promise<void> {
 		await this.#store?.flush?.();
 	}
 
@@ -328,9 +328,10 @@ export class ManagedJournal {
 	 * Whether the phase ended attempt `id` (or it failed or was cancelled): a live child of it must send
 	 * nothing more. An attempt this journal never recorded (another session's) is not revoked.
 	 */
-	attemptRevoked(id: string): boolean {
-		const state = this.#attempts.get(id)?.state;
-		return state !== undefined && Object.hasOwn(REPLACEABLE, state);
+	attemptRevoked(id: string, paired = false): boolean {
+		const attempt = this.#attempts.get(id);
+		if (!attempt) return false;
+		return Object.hasOwn(REPLACEABLE, attempt.state) || (paired && this.#stateOf(attempt) === "unknown");
 	}
 
 	/** Why new work on `rows` must wait, or undefined. */
@@ -399,7 +400,8 @@ export class ManagedJournal {
 		const attempt = this.#attempts.get(id);
 		// Unknown: another session's attempt (the root moved to a new transcript); nothing here records it.
 		if (!attempt) return { applied: false, state: "unknown", known: false };
-		if (attempt.state !== "active") return { applied: false, state: attempt.state, known: true };
+		const state = this.#stateOf(attempt);
+		if (state !== "active") return { applied: false, state, known: true };
 		this.#record({
 			k: "settle",
 			id,
@@ -528,7 +530,7 @@ export class ManagedJournal {
 		};
 		this.#record({ k: "intent", intent });
 		try {
-			await this.#durable();
+			await this.durable();
 		} catch (error) {
 			this.#apply({ k: "intent-closed", id: intent.id, outcome: "no-write" });
 			return `the commit intent could not be persisted (${error instanceof Error ? error.message : String(error)}); nothing was written to Git`;
@@ -549,6 +551,6 @@ export class ManagedJournal {
 			outcome: close.outcome,
 			...(close.outcome === "committed" ? { sha: close.sha } : {}),
 		});
-		if (close.outcome === "committed") await this.#durable();
+		if (close.outcome === "committed") await this.durable();
 	}
 }

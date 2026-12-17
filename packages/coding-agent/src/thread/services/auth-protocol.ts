@@ -269,7 +269,7 @@ export type AuthStorageProtocol = {
 		[reports: readonly UsageReport[], options?: UsagePoolsOptions],
 		Array<UsagePoolBinding | undefined>
 	>;
-	"usage.credentialPools": RpcMethod<[provider: string], UsageCredentialPool[]>;
+	"usage.credentialPools": RpcMethod<[provider: string, modelId?: string], UsageCredentialPool[]>;
 	"usage.observe": RpcMethod<[entry: ObservedUsageInput], void>;
 	"usage.recordClient": RpcMethod<[report: ClientUsageReport], boolean>;
 	"usage.clientSummary": RpcMethod<[sinceMs: number], ClientUsageSummary>;

@@ -71,7 +71,7 @@ const scopedRegistryTargets = new WeakMap<ModelRegistry, ModelRegistry>();
  */
 export class SessionAccountPoolScope {
 	readonly #authStorage: Pick<AuthStorage, "sessions">;
-	readonly #pools: OAuthAccountPools;
+	#pools: OAuthAccountPools;
 	/** Provider id → restriction lease, by restricted provider session id. */
 	readonly #leases = new Map<string, Map<string, SessionRestrictionLease>>();
 	#primarySessionId: string;
@@ -113,6 +113,13 @@ export class SessionAccountPoolScope {
 	adopt(sessionId: string): void {
 		this.restrict(sessionId);
 		this.#primarySessionId = sessionId;
+	}
+
+	/** Move an authorized child to a newly scheduled pool under the same primary session id. */
+	replace(pools: OAuthAccountPools): void {
+		this.release();
+		this.#pools = pools;
+		this.restrict(this.#primarySessionId);
 	}
 
 	/** Lift every restriction this scope installed. */

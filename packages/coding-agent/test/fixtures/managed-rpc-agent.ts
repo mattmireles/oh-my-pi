@@ -9,6 +9,7 @@ import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { ManagedRoot } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
+import { parseSubagentPolicy } from "@oh-my-pi/pi-coding-agent/task/managed/policy-argv";
 
 // Real RPC dispatch over one session under the test's temp root (argv[2]); argv[3] = "managed" registers
 // the session as a managed root the way `createAgentSession` does for `--subagent-policy`.
@@ -33,4 +34,8 @@ const session = new AgentSession({
 	modelRegistry,
 });
 if (process.argv[3] === "managed") new ManagedRoot(["/usr/bin/false"]).attach(() => session.sessionId);
+if (process.argv[3] === "paired")
+	new ManagedRoot(["/usr/bin/false", "--protocol", "2"]).attach(() => session.sessionId);
+if (process.argv[3] === "blocked")
+	new ManagedRoot(parseSubagentPolicy('{"blocked":"offline","protocol":2}')).attach(() => session.sessionId);
 await runRpcMode(session);

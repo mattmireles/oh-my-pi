@@ -536,7 +536,10 @@ export function withProbedThinking<TApi extends Api>(
 	run: RunRequest<TApi>,
 ): AssistantMessageEventStream {
 	const thinking = model.thinking;
-	if (!thinking || model.transport === "pi-native") return run(model, context, options);
+	// A paired managed child must neither send diagnostic prompts nor replace the declared controls
+	// with a learned dialect after the policy and credential gate authorized its exact effort.
+	if (options.declaredThinkingOnly || !thinking || model.transport === "pi-native")
+		return run(model, context, options);
 	const dbPath = options.thinkingCapabilityDbPath;
 	if (options.disableReasoning || options.forceReasoningOff) {
 		// Off switches are chat-completions encodings.

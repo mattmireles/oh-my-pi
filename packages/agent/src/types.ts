@@ -554,6 +554,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions, AgentToolCallingOp
 	 * actually dispatched.
 	 */
 	onModelCallDispatch?: () => void;
+	/** Host-proven nonacceptance only. A true result supplies a fresh exact authorization on this same turn. */
+	replaceRejectedRequest?: (result: AssistantMessage, signal?: AbortSignal) => Promise<boolean>;
 
 	/**
 	 * Per-call owned-dialect resolver, read once per LLM call with the model

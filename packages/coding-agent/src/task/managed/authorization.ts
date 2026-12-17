@@ -5,14 +5,18 @@
  * on every retry and after any revival — so a substituted model, level or
  * account never sends a byte.
  */
-import type { Api, Model } from "@oh-my-pi/pi-ai";
+import type { Api, AssistantMessage, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
+import { type ProviderRejection, providerRejection } from "@oh-my-pi/pi-ai/error";
+import { transportFetch } from "@oh-my-pi/pi-ai/utils/transport-fetch";
+import type { SessionAccountPoolScope } from "../../config/account-pools";
 import { type ApiKey, isApiKeyResolver } from "@oh-my-pi/pi-ai/auth-retry";
 import { isRecord } from "@oh-my-pi/pi-utils";
-import { formatModelStringWithRouting } from "../../config/model-resolver";
+import { formatModelStringWithRouting, resolveExactModelIdentity } from "../../config/model-resolver";
+import type { ModelRegistry } from "../../config/model-registry";
 import type { Settings } from "../../config/settings";
 import type { AgentSession } from "../../session/agent-session";
 import type { ManagedJournal } from "./journal";
-import { offeredLevels } from "./offers";
+import { offeredLevels, supportsManagedRole } from "./offers";
 import { ManagedRoutingError } from "./policy";
 import type { ManagedAuthorization, ManagedDecisionFacts, ManagedOffer, ManagedRouteAuthorization } from "./types";
 
@@ -91,6 +95,7 @@ export function authorizationsFromAnswer(
 		throw new ManagedRoutingError(`Managed routing is blocked: the routing policy answer is invalid (${detail}).`);
 	}
 	const decisions = answer.decisions;
+	const reserved = new Set<string>();
 	if (!Array.isArray(decisions)) invalid("no decisions");
 	if (decisions.length !== context.items.length) {
 		invalid(`${decisions.length} decisions for ${context.items.length} items`);
@@ -131,6 +136,38 @@ export function authorizationsFromAnswer(
 		}
 		const holds = decisionHolds(decision, Math.max(1, item.rows?.length ?? 0));
 		if (typeof holds === "string") invalid(`item ${item.item} ${holds}`);
+		let retry: ManagedRouteAuthorization["retry"];
+		if (answer.protocol === 2) {
+			if (
+				decision.route !== chosen.route ||
+				decision.pool !== chosen.pool ||
+				decision.harness !== chosen.harness ||
+				JSON.stringify(decision.rows) !== JSON.stringify(item.rows) ||
+				holds.length !== (item.rows?.length ?? 1) ||
+				holds[0] !== decision.hold ||
+				holds.some(hold => reserved.has(hold))
+			)
+				invalid("mismatched binding or holds");
+			for (const hold of holds) reserved.add(hold);
+			if (decision.retry !== undefined) {
+				const metadata = decision.retry;
+				if (
+					!isRecord(metadata) ||
+					typeof metadata.digest !== "string" ||
+					!/^[a-f0-9]{64}$/.test(metadata.digest) ||
+					!Array.isArray(metadata.tiers) ||
+					metadata.tiers.length !== holds.length ||
+					!metadata.tiers.every(tier => typeof tier === "string" && /^[SABCDF]$/.test(tier)) ||
+					metadata.tiers[0] !== decision.tier ||
+					!decision.class ||
+					decision.class === "reviews" ||
+					item.pin ||
+					chosen.route.startsWith("lunaroute/")
+				)
+					invalid("invalid replacement authority");
+				retry = { digest: metadata.digest, tiers: metadata.tiers };
+			}
+		}
 		const facts: ManagedDecisionFacts = {
 			...(typeof decision.class === "string" ? { class: decision.class } : {}),
 			...(typeof decision.tier === "string" ? { tier: decision.tier } : {}),
@@ -138,6 +175,7 @@ export function authorizationsFromAnswer(
 		};
 		return {
 			kind: "route",
+			...(answer.protocol === 2 ? { protocol: 2 as const, retry } : {}),
 			offer: chosen.offer,
 			root: context.root,
 			cwd: context.cwd,
@@ -246,12 +284,23 @@ export class ManagedSessionGate {
 	readonly #journal: Pick<ManagedJournal, "attemptRevoked"> | undefined;
 	/** Pools of the credentials this child's requests resolved (`null`: a login whose pool is unprovable). */
 	readonly #pools = new Set<string | null>();
+	#credentialId?: number;
+	#requests = 0;
+	#rejection?: ProviderRejection;
+	#denied?: number | "native-retry";
+	#onSend?: () => void;
+	readonly #scope?: SessionAccountPoolScope;
+	readonly #registry?: ModelRegistry;
 
 	constructor(
 		grant: ManagedAuthorization | undefined,
 		settings: Settings,
 		journal?: Pick<ManagedJournal, "attemptRevoked">,
+		scope?: SessionAccountPoolScope,
+		registry?: ModelRegistry,
 	) {
+		this.#registry = registry;
+		this.#scope = scope;
 		this.#grant = grant;
 		this.#settings = settings;
 		this.#journal = journal;
@@ -271,9 +320,24 @@ export class ManagedSessionGate {
 			const key = await getApiKey(model);
 			if (!isApiKeyResolver(key)) return key;
 			return async context => {
+				// The native auth driver must not retry the bearer or rotate on an inferred stream error.
+				if (
+					this.#grant?.kind === "route" &&
+					this.#grant.protocol === 2 &&
+					(context.error !== undefined || context.lastChance)
+				)
+					return undefined;
 				const resolved = await key(context);
 				const credentialId = typeof resolved === "object" ? resolved.credentialId : undefined;
-				if (credentialId !== undefined) this.#pools.add(poolOf(model.provider, credentialId));
+				if (credentialId !== undefined) {
+					const pool = poolOf(model.provider, credentialId);
+					this.#pools.add(pool);
+					this.#credentialId = credentialId;
+					const grant = this.#grant;
+					if (grant?.kind === "route" && grant.protocol === 2 && pool !== grant.pool) {
+						throw new ManagedRoutingError("The resolved subscription is not the authorized one.");
+					}
+				}
 				return resolved;
 			};
 		};
@@ -295,6 +359,154 @@ export class ManagedSessionGate {
 		return this.#grant;
 	}
 
+	/** A managed attempt has one physical send per turn. Successful HTTP, including SSE errors, is never replaceable. */
+	transport(model: Model<Api>, options: SimpleStreamOptions, hooks: boolean): SimpleStreamOptions | undefined {
+		const grant = this.#grant;
+		if (grant?.kind !== "route" || grant.protocol !== 2) return;
+		if (grant.credentials && this.#credentialId === undefined)
+			throw new ManagedRoutingError("The authorized credential was not resolved.");
+		if (grant.level && (options.disableReasoning || options.forceReasoningOff || options.minimizeEffort)) {
+			throw new ManagedRoutingError("The provider request cannot suppress or minimize the authorized effort.");
+		}
+		this.#onSend?.();
+		this.#onSend = undefined;
+		const first = ++this.#requests === 1;
+		this.#rejection = undefined;
+		const stop = new AbortController();
+		const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
+		let approvedPayload = false;
+		let sent = false;
+		const refuseRetry = () => {
+			this.#denied ??= "native-retry";
+			stop.abort();
+			throw new ManagedRoutingError("Native provider retry is disabled on a managed attempt.");
+		};
+		return {
+			signal,
+			declaredThinkingOnly: true,
+			maxHttpAttempts: 1,
+			// Thinking probes install their own onPayload hook. A transport call that skipped the
+			// approved payload path cannot consume this attempt or supply its rejection evidence.
+			onPayload: async (payload, target, signal) => {
+				if (approvedPayload || sent) refuseRetry();
+				const replacement = await options.onPayload?.(payload, target, signal);
+				approvedPayload = true;
+				return replacement;
+			},
+			preferWebsockets: false,
+			codexSseMaxAttempts: 1,
+			maxRetryDelayMs: 0,
+			providerRetryWait: refuseRetry,
+			onProviderRetry: refuseRetry,
+			fetch: transportFetch(
+				model,
+				options.fetch,
+				() => {
+					signal.throwIfAborted();
+					if (!approvedPayload) throw new ManagedRoutingError("A managed request bypassed payload approval.");
+					if (sent) refuseRetry();
+					this.checkRequest(model, options);
+					sent = true;
+				},
+				async (response, input, init) => {
+					if (response.ok) return;
+					this.#denied = response.status;
+					const url = new URL(input instanceof Request ? input.url : String(input));
+					const method = init?.method ?? (input instanceof Request ? input.method : undefined);
+					if (
+						method === "POST" &&
+						/\/(messages|responses|chat\/completions)$/.test(url.pathname) &&
+						url.origin === new URL(model.baseUrl).origin &&
+						!signal.aborted
+					) {
+						const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+						const active =
+							requestSignal && requestSignal !== signal ? AbortSignal.any([signal, requestSignal]) : signal;
+						const proof = await providerRejection(response, active);
+						// A later denial cools its own credential too; it can never restart the turn.
+						if (proof && this.#credentialId !== undefined) {
+							const block = await this.#registry!.authStorage.limits.markReached(model.provider, undefined, {
+								...proof,
+								modelId: model.id,
+								credentialId: this.#credentialId,
+								recordOnly: true,
+							});
+							if (!block.blockedUntilMs)
+								throw new ManagedRoutingError("Could not confirm the rejected credential block.");
+						}
+						if (first && !hooks && !active.aborted) this.#rejection = proof;
+					}
+					// Stop SDK/auth retry before it can rotate a key or wait on a reset. The caller's signal is untouched.
+					stop.abort();
+					// The bounded reader owns this denial. Never hand a consumed or stalled body to the SDK.
+					throw stop.signal.reason;
+				},
+			),
+		};
+	}
+
+	/** The provider's private retry stop is not a caller cancellation. Restore its failure before publication. */
+	reportDenial(message: AssistantMessage, signal?: AbortSignal): void {
+		const denial = this.#denied;
+		if (
+			denial === undefined ||
+			signal?.aborted ||
+			(message.stopReason !== "aborted" && message.stopReason !== "error")
+		)
+			return;
+		const status = typeof denial === "number" ? denial : undefined;
+		message.stopReason = "error";
+		message.errorStatus = status;
+		message.errorId = undefined;
+		message.stopDetails = undefined;
+		message.errorClassificationMessage = undefined;
+		message.errorMessage = `Provider request failed${status ? ` (HTTP ${status})` : ""}; not replayed. Check provider availability and Settings › Models.`;
+	}
+
+	/** Consume the direct denial once. A usage or billing frame outweighs a provider error code. */
+	takeRejection(message: AssistantMessage): ProviderRejection | undefined {
+		const proof = this.#rejection;
+		this.#rejection = undefined;
+		if (
+			!proof ||
+			this.#requests !== 1 ||
+			message.content.length ||
+			message.responseId ||
+			message.providerRetries?.length ||
+			(message.stopReason !== "error" && message.stopReason !== "aborted")
+		)
+			return;
+		const { cost, ...usage } = message.usage;
+		if (Object.values(usage).some(Boolean) || Object.values(cost).some(Boolean)) return;
+		return proof;
+	}
+
+	/** Install the paired policy's decision only after the prior attempt's terminal acknowledgement. */
+	replace(next: ManagedRouteAuthorization, onSend: () => void): void {
+		const prior = this.#grant;
+		if (
+			prior?.kind !== "route" ||
+			!prior.retry ||
+			!this.#scope ||
+			next.protocol !== 2 ||
+			next.call !== prior.call ||
+			next.item !== prior.item ||
+			next.root !== prior.root ||
+			next.attempt <= prior.attempt ||
+			next.agent !== prior.agent
+		) {
+			throw new ManagedRoutingError("Invalid managed attempt transition.");
+		}
+		const credentials = next.credentials;
+		this.#scope.replace(credentials ? { [credentials.provider]: credentials.identityKeys } : {});
+		this.#grant = next;
+		this.#credentialId = undefined;
+		this.#pools.clear();
+		this.#requests = 0;
+		this.#denied = undefined;
+		this.#onSend = onSend;
+	}
+
 	/**
 	 * Adopt a fresh authorization for new work on this live child (a workpool follow-up turn). It
 	 * must name the same route, level and pool: a live child never changes route.
@@ -313,6 +525,8 @@ export class ManagedSessionGate {
 		}
 		this.#grant = next;
 		// Each authorized turn proves its own pool: evidence from an earlier turn never carries over.
+		this.#denied = undefined;
+		this.#credentialId = undefined;
 		this.#pools.clear();
 	}
 
@@ -325,8 +539,44 @@ export class ManagedSessionGate {
 			);
 		}
 		if (grant.kind === "exempt") return;
+		if (grant.protocol === 2) {
+			if (this.#denied !== undefined) throw new ManagedRoutingError("The provider rejected this authorization.");
+			// The session may have refitted a private model copy before a grant or capability was withdrawn.
+			const live = this.#registry && resolveExactModelIdentity(grant.route, this.#registry);
+			if (model.thinking?.unverified || live?.thinking?.unverified)
+				throw new ManagedRoutingError("The authorized model no longer declares its thinking levels.");
+			if (
+				!live ||
+				live.api !== model.api ||
+				live.baseUrl !== model.baseUrl ||
+				(grant.level && !offeredLevels(live, { settings: this.#settings }).includes(grant.level))
+			) {
+				throw new ManagedRoutingError("The authorized model or effort is no longer available.");
+			}
+			if (!supportsManagedRole(grant.agent, model) || !supportsManagedRole(grant.agent, live)) {
+				throw new ManagedRoutingError(
+					"This managed specialist needs a model with image input and tools. Check Settings › Models.",
+				);
+			}
+			if (grant.credentials) {
+				const login = this.#registry!.authStorage.usage.credentialPools(live.provider, live.id).find(
+					row => row.credentialId === this.#credentialId,
+				);
+				if (
+					!login?.identityKey ||
+					login.blocked ||
+					!grant.credentials.identityKeys.includes(login.identityKey) ||
+					(login.pool ?? null) !== grant.pool
+				) {
+					throw new ManagedRoutingError("The authorized login is no longer available for this model.");
+				}
+			}
+		}
 		// The phase that authorized this child ended (or replaced its attempt): nothing more is sent.
-		if (grant.journalAttempt !== undefined && this.#journal?.attemptRevoked(grant.journalAttempt)) {
+		if (
+			grant.journalAttempt !== undefined &&
+			this.#journal?.attemptRevoked(grant.journalAttempt, grant.protocol === 2)
+		) {
 			throw new ManagedRoutingError(
 				"Managed routing refused this request: the plan phase that authorized this subagent ended, so it sends nothing more.",
 			);

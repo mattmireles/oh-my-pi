@@ -10,13 +10,20 @@ import { STANDARD_EFFORTS, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort"
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { modelKind } from "@oh-my-pi/pi-catalog/types";
 import type { Api, Model, UsageCredentialPool } from "@oh-my-pi/pi-ai";
+import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
 import { formatModelStringWithRouting, getModelMatchPreferences } from "../../config/model-resolver";
 import { effortCeilingFor } from "../../thinking/levels";
 import type { ToolSession } from "../../tools";
 import { assertPerCallModelApproved, parentModelGrantPattern, type PerCallModelGrants } from "../model-approval";
 import { taskEffortCeiling } from "../settings";
 import type { EffectiveSubagentPolicy } from "../structured-subagent";
-import { ACP_CHILD_APIS, type ManagedCredentials, type ManagedOffer } from "./types";
+import { ACP_CHILD_APIS, type ManagedCredentials, type ManagedOffer, SPECIALIST_AGENTS } from "./types";
+import { managedRootFor } from "./roots";
+
+/** Specialist offers and send-time checks require a transport that actually forwards screenshots. */
+export function supportsManagedRole(agent: string, model: Model<Api>): boolean {
+	return !Object.hasOwn(SPECIALIST_AGENTS, agent) || (sendsImageInputOnWire(model) && model.supportsTools !== false);
+}
 
 /** The grants a per-call selector for `policy`'s agent is checked against; the same inputs preflight uses. */
 export function managedGrantsFor(session: ToolSession, policy: EffectiveSubagentPolicy): PerCallModelGrants {
@@ -54,11 +61,13 @@ function credentialGroups(
 	provider: string,
 	logins: readonly UsageCredentialPool[],
 	accountPool: readonly string[] | undefined,
+	excludeBlocked: boolean,
 ): Array<{ pool: string | null; credentials?: ManagedCredentials }> {
 	if (logins.length === 0) return accountPool ? [] : [{ pool: null }];
 	const proven = new Map<string, string[]>();
 	let unproven: UsageCredentialPool | undefined;
 	for (const login of logins) {
+		if (excludeBlocked && login.blocked) continue;
 		if (login.identityKey === null) continue;
 		if (accountPool && !accountPool.includes(login.identityKey)) continue;
 		if (login.pool === undefined) {
@@ -82,7 +91,11 @@ function credentialGroups(
  * Every route `policy`'s agent may be dispatched to now. Empty when nothing qualifies; the policy
  * then refuses with its own corrective action.
  */
-export async function buildAgentOffers(session: ToolSession, policy: EffectiveSubagentPolicy): Promise<ManagedOffer[]> {
+export async function buildAgentOffers(
+	session: ToolSession,
+	policy: EffectiveSubagentPolicy,
+	paired = managedRootFor(session)?.protocol === 2,
+): Promise<ManagedOffer[]> {
 	const registry = session.modelRegistry;
 	if (!registry) return [];
 	let available = registry.getAvailable("all");
@@ -95,6 +108,8 @@ export async function buildAgentOffers(session: ToolSession, policy: EffectiveSu
 	const offers: ManagedOffer[] = [];
 	const seen = new Set<string>();
 	for (const model of available) {
+		// An unknown dialect may use its declared ladder. A provisional ladder would require probing.
+		if (paired && (model.thinking?.unverified || !supportsManagedRole(policy.agentName, model))) continue;
 		if (modelKind(model) !== "chat" || Object.hasOwn(ACP_CHILD_APIS, model.api)) continue;
 		try {
 			assertPerCallModelApproved(model, grants, registry);
@@ -102,15 +117,20 @@ export async function buildAgentOffers(session: ToolSession, policy: EffectiveSu
 			continue;
 		}
 		const route = formatModelStringWithRouting(model);
-		let logins = loginsByProvider.get(model.provider);
+		let logins = paired ? undefined : loginsByProvider.get(model.provider);
 		if (!logins) {
-			logins = registry.authStorage.usage.credentialPools(model.provider);
-			loginsByProvider.set(model.provider, logins);
+			logins = registry.authStorage.usage.credentialPools(model.provider, paired ? model.id : undefined);
+			if (!paired) loginsByProvider.set(model.provider, logins);
 		}
 		const levels = offeredLevels(model, session);
 		// A reasoning model with nothing at or below the ceiling has no level the engine may send.
 		if (levels.length === 0 && getSupportedEfforts(model).length > 0) continue;
-		for (const group of credentialGroups(model.provider, logins, policy.oauthAccountPools?.[model.provider])) {
+		for (const group of credentialGroups(
+			model.provider,
+			logins,
+			policy.oauthAccountPools?.[model.provider],
+			paired,
+		)) {
 			const dedupe = `${route}\0${group.pool ?? ""}`;
 			if (seen.has(dedupe)) continue;
 			seen.add(dedupe);

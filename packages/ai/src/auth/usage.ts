@@ -32,7 +32,7 @@ import { githubApiBaseUrlFor } from "../usage/github-copilot";
 import { DEFAULT_USAGE_PROVIDERS } from "../usage/registry";
 import { raceSignal } from "./abort";
 import type { SessionAffinity } from "./affinity";
-import { type CredentialBlocks, providerTypeKey } from "./blocks";
+import { type CredentialBlocks, credentialBlockScopesForRequest, providerTypeKey } from "./blocks";
 import type { KeyOverrides } from "./cascade";
 import {
 	buildUsageCredential,
@@ -725,7 +725,7 @@ export class UsageService implements UsageApi {
 		});
 	}
 
-	credentialPools(provider: string): UsageCredentialPool[] {
+	credentialPools(provider: string, modelId?: string): UsageCredentialPool[] {
 		// Indexes into the provider's stored rows, as credential blocks are keyed.
 		const logins = this.#deps.pool
 			.entries(provider)
@@ -737,13 +737,18 @@ export class UsageService implements UsageApi {
 		if (logins.length === 0) return [];
 		const secret = usagePoolSecret(this.#deps.poolKeyPath);
 		const blockKey = providerTypeKey(provider, "oauth");
+		const strategy = modelId === undefined ? undefined : this.#deps.strategies(provider);
+		const scopes =
+			modelId === undefined
+				? undefined
+				: credentialBlockScopesForRequest(strategy, { modelId }, strategy?.blockScope?.({ modelId }));
 		return logins.map(({ credential, index, id }) => {
 			const identity = secret ? usageStableIdentity(buildUsageCredential(credential)) : undefined;
 			return {
 				credentialId: id,
 				identityKey: resolveCredentialIdentityKey(provider, credential),
 				...(secret && identity !== undefined ? { pool: usagePoolKey(secret, provider, identity) } : {}),
-				...(this.#deps.blocks.isBlocked(provider, blockKey, index) ? { blocked: true as const } : {}),
+				...(this.#deps.blocks.isBlocked(provider, blockKey, index, scopes) ? { blocked: true as const } : {}),
 			};
 		});
 	}

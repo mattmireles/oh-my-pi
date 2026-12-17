@@ -11,7 +11,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
-import { POLICY_PROTOCOL_VERSION } from "./types";
+import { routingProtocol } from "./policy-argv";
 
 /** A managed call the engine refuses: blocked policy, policy refusal or a violated authorization. */
 export class ManagedRoutingError extends Error {
@@ -96,7 +96,8 @@ export async function runPolicyOperation(
 	const problem = await policyExecutableProblem(argv);
 	if (problem) throw new ManagedRoutingError(`Managed routing is blocked: ${problem}.`);
 	signal?.throwIfAborted();
-	const input = JSON.stringify({ protocol: POLICY_PROTOCOL_VERSION, ...payload });
+	const protocol = routingProtocol(argv);
+	const input = JSON.stringify({ ...payload, protocol });
 	let child: Bun.Subprocess<Uint8Array, "pipe", "pipe">;
 	try {
 		child = Bun.spawn([...argv], {
@@ -145,11 +146,11 @@ export async function runPolicyOperation(
 			throw new ManagedRoutingError("Managed routing is blocked: the routing policy answer is not a JSON object.");
 		}
 		// Every answer echoes the protocol (B4): a policy that does not is another version, never trusted.
-		if (answer.protocol !== POLICY_PROTOCOL_VERSION) {
+		if (answer.protocol !== protocol) {
 			throw new PolicyProtocolError(
 				answer.protocol === undefined
-					? `Managed routing is blocked: the routing policy answer does not echo protocol ${POLICY_PROTOCOL_VERSION}; update Borg.`
-					: `Managed routing is blocked: the routing policy speaks protocol ${JSON.stringify(answer.protocol)}, not ${POLICY_PROTOCOL_VERSION}.`,
+					? `Managed routing is blocked: the routing policy answer does not echo protocol ${protocol}; update Borg.`
+					: `Managed routing is blocked: the routing policy speaks protocol ${JSON.stringify(answer.protocol)}, not ${protocol}.`,
 				answer,
 			);
 		}

@@ -62,6 +62,8 @@ import {
 	type PerCallModelGrants,
 } from "./model-approval";
 import { adoptManagedRoot, managedRootById, type ManagedRootSnapshot } from "./managed/roots";
+import { SPECIALIST_AGENTS } from "./managed/types";
+import { supportsManagedRole } from "./managed/offers";
 import { cfgTaskAgentAccountPools, taskEffortCeiling } from "./settings";
 import type { AgentDefinition } from "./types";
 
@@ -325,6 +327,12 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 	const resolveParentSession = () =>
 		ref.parentId === spec.rootAgentId ? spec.root : registry.get(ref.parentId ?? "")?.session;
 	const parentSession = resolveParentSession();
+	const managedSpecialist =
+		managedRootById(spec.rootSessionId)?.protocol === 2 && init.agent && Object.hasOwn(SPECIALIST_AGENTS, init.agent);
+	if (managedSpecialist && !init.perCallModel) {
+		await reopened.close();
+		throw new Error("A legacy specialist has no exact managed route to revive.");
+	}
 	let perCallModel: Model | undefined;
 	let assertApprovedModel: ((model: Model) => void) | undefined;
 	if (init.perCallModel) {
@@ -359,6 +367,17 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 						init.agent,
 					)
 				: undefined;
+			if (
+				managedSpecialist &&
+				(!configuredAgent ||
+					configuredAgent.source === "project" ||
+					parentSession?.getSessionAgents().includes(configuredAgent) ||
+					!supportsManagedRole(configuredAgent.name, perCallModel))
+			) {
+				throw new PerCallModelError(
+					"The specialist definition or its authorized visual model is no longer available.",
+				);
+			}
 			const matchPreferences = structuredClone(getModelMatchPreferences(spec.settings.grantAuthority()));
 			// One grants object per live parent model keeps approval decisions cached across requests.
 			const grantsByParentModel = new Map<string | undefined, PerCallModelGrants>();

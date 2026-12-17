@@ -7,7 +7,17 @@
  * The trusted routing policy of a managed session: the policy command's argv, or the reason the host
  * could not provide one (managed-blocked: every ordinary delegation is refused with that reason).
  */
-export type SubagentPolicy = readonly string[] | { readonly blocked: string };
+export type SubagentPolicy = readonly string[] | { readonly blocked: string; readonly protocol?: 2 };
+
+/** The trusted launch selects the wire version, including when the host must block delegation. */
+export function routingProtocol(policy: SubagentPolicy): 1 | 2 {
+	if ("blocked" in policy) return policy.protocol ?? 1;
+	const flag = policy.indexOf("--protocol", 1);
+	if (flag === -1) return 1;
+	if (flag !== policy.length - 2 || policy.at(-1) !== "2")
+		throw new Error("Invalid managed protocol suffix: expected --protocol 2");
+	return 2;
+}
 
 /**
  * Parse the launch value: a non-empty JSON array of non-empty strings (the policy command's argv), or
@@ -29,9 +39,14 @@ export function parseSubagentPolicy(raw: string): SubagentPolicy {
 		}
 		return parsed;
 	}
-	if (typeof parsed === "object" && parsed !== null && "blocked" in parsed && Object.keys(parsed).length === 1) {
+	if (typeof parsed === "object" && parsed !== null && "blocked" in parsed) {
 		const reason = parsed.blocked;
-		if (typeof reason === "string" && reason.trim().length > 0) return { blocked: reason.trim() };
+		if (typeof reason === "string" && reason.trim().length > 0) {
+			if (Object.keys(parsed).length === 1) return { blocked: reason.trim() };
+			if (Object.keys(parsed).length === 2 && "protocol" in parsed && parsed.protocol === 2) {
+				return { blocked: reason.trim(), protocol: 2 };
+			}
+		}
 	}
 	throw new Error('expected a JSON argv array or {"blocked":"<non-empty reason>"}');
 }

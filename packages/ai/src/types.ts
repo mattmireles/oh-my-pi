@@ -1000,6 +1000,8 @@ export type ReasoningSummary = "auto" | "concise" | "detailed";
 
 // Unified options with reasoning passed to streamSimple() and completeSimple()
 export interface SimpleStreamOptions extends Omit<StreamOptions, "apiKey"> {
+	/** @internal The managed send gate authorized one declared request, never capability discovery. */
+	declaredThinkingOnly?: boolean;
 	/**
 	 * API key for the request: either a static bearer string, or an
 	 * {@link ApiKeyResolver} that mints/rotates the key across the central

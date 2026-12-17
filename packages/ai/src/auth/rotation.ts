@@ -411,6 +411,25 @@ export class RateLimits implements LimitsApi {
 		// Heuristic/default fallbacks are guesses; provider-stated hints and
 		// report-derived extensions are timed.
 		let providerTimed = options?.providerTimed === true;
+		if (options?.recordOnly) {
+			this.#deps.blocks.mark(
+				provider,
+				routing.providerKey,
+				sessionCredential.index,
+				blockedUntil,
+				routing.blockScope,
+				providerTimed,
+			);
+			return {
+				switched: false,
+				blockedUntilMs: this.#deps.blocks.blockedUntil(
+					provider,
+					routing.providerKey,
+					sessionCredential.index,
+					routing.blockScope,
+				),
+			};
+		}
 
 		// Epoch ms of the usage-report-derived reset. Authoritative only when
 		// EVERY exhausted window carries a future reset: a permanent cap

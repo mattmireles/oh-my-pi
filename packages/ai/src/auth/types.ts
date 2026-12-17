@@ -818,6 +818,8 @@ export type ObservedUsageInput = {
 
 /** Mark a session credential blocked with caller and provider timing. */
 export type MarkUsageLimitOptions = {
+	/** Persist just the physical rejection, without a usage probe, rotation or sibling wait. */
+	recordOnly?: boolean;
 	retryAfterMs?: number;
 	/**
 	 * Whether `retryAfterMs` came from provider-stated timing (a parsed
@@ -1483,7 +1485,7 @@ export interface UsageApi {
 	 * that restricts a session to it, and whether a block keeps selection off it now, so a host can
 	 * bind a request to exactly the subscription it scheduled.
 	 */
-	credentialPools(provider: string): UsageCredentialPool[];
+	credentialPools(provider: string, modelId?: string): UsageCredentialPool[];
 	/**
 	 * Forward one completed request's usage to the store's observer hook.
 	 * Broker-backed stores batch these into per-install reports so the broker

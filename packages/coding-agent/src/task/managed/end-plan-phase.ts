@@ -9,7 +9,7 @@
 import { type } from "@oh-my-pi/omptype";
 import type { CustomTool } from "../../extensibility/custom-tools/types";
 import description from "../../prompts/tools/end-plan-phase.md" with { type: "text" };
-import { settleHoldIds } from "./dispatch";
+import { awaitManagedCleanup, settleHoldIds } from "./dispatch";
 import type { ManagedRoot } from "./roots";
 
 const endPlanPhaseSchema = type({});
@@ -26,19 +26,19 @@ export function createEndPlanPhaseTool(root: ManagedRoot): CustomTool<typeof end
 			const bindings = [...root.bindings.values()];
 			// Revoke first, synchronously: a child awaiting startup then finds its attempt ended at the
 			// send gate, and no row can be claimed again, before the (awaited) hold releases below.
-			const ended = bindings.map(binding => root.journal.endPhase(binding));
-			root.revoke(ended.flat().map(attempt => attempt.id));
+			const ended = bindings.flatMap(binding => root.journal.endPhase(binding));
+			root.revoke(ended.map(attempt => attempt.id));
 			for (const binding of bindings) root.unbindPhase(binding.cwd);
 			root.disarm();
 			let abandoned = 0;
 			let released = 0;
-			for (const attempts of ended) {
-				for (const attempt of attempts) {
-					await settleHoldIds(root, attempt.holds, attempt.spent ? "abandoned" : "refused-pre-spend");
-					if (attempt.spent) abandoned++;
-					else released++;
-				}
-			}
+			await awaitManagedCleanup(
+				ended.map(attempt => {
+					if (attempt.spent) abandoned += attempt.holds.length;
+					else released += attempt.holds.length;
+					return settleHoldIds(root, attempt.holds, attempt.spent ? "abandoned" : "refused-pre-spend");
+				}),
+			);
 			const phases = bindings.length;
 			return {
 				content: [

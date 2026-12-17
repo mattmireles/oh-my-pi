@@ -14,7 +14,7 @@ import type { FileLockHandle } from "@oh-my-pi/pi-utils/file-lock";
 import type { ToolSession } from "../../tools";
 import { spawnRootSessionId } from "../root-session";
 import { type JournalStore, ManagedJournal, phaseKey, REBIND_REMEDY } from "./journal";
-import { type SubagentPolicy, subagentPolicyBlocked } from "./policy-argv";
+import { routingProtocol, type SubagentPolicy, subagentPolicyBlocked } from "./policy-argv";
 import { ManagedRoutingError } from "./policy";
 import type { HeldRow, ManagedPhaseBinding, ManagedRouteAuthorization } from "./types";
 
@@ -22,6 +22,7 @@ import type { HeldRow, ManagedPhaseBinding, ManagedRouteAuthorization } from "./
 export class ManagedRoot {
 	/** The trusted launch value: the policy command's argv, or the host's managed-blocked reason. */
 	readonly policy: SubagentPolicy;
+	readonly protocol: 1 | 2;
 	/** Every session id this root has held; a child spawned before `/new` still names the old one. */
 	readonly #ids = new Set<string>();
 	#currentId: (() => string | undefined) | undefined;
@@ -42,6 +43,7 @@ export class ManagedRoot {
 
 	constructor(policy: SubagentPolicy) {
 		this.policy = policy;
+		this.protocol = routingProtocol(policy);
 	}
 
 	/** Why this root is managed-blocked (the host's reason); undefined when its policy can run. */
@@ -83,7 +85,8 @@ export class ManagedRoot {
 	 * thread has no view of it, so it is stopped through this signal instead.
 	 */
 	revocation(id: string): AbortSignal {
-		if (this.journal.attemptRevoked(id)) return AbortSignal.abort(new ManagedRoutingError("The plan phase ended."));
+		if (this.journal.attemptRevoked(id, this.protocol === 2))
+			return AbortSignal.abort(new ManagedRoutingError("The plan phase ended."));
 		let controller = this.#revocations.get(id);
 		if (!controller) {
 			controller = new AbortController();
@@ -212,6 +215,7 @@ export class ManagedRoot {
 
 	/** Give back `rows` of `binding` claimed by an item that never spent (refused, discarded or aborted before it ran). */
 	releaseRows(binding: ManagedPhaseBinding, rows: readonly number[]): void {
+		if (this.protocol === 2 && this.bindings.get(binding.cwd)?.generation !== binding.generation) return;
 		const inflight = this.#inflight.get(phaseKey(binding));
 		if (inflight) for (const ordinal of rows) inflight.delete(ordinal);
 	}

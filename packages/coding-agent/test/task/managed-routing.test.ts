@@ -1653,7 +1653,7 @@ const BORG_FIXTURES = path.join(BORG_CHECKOUT, "apps/cli/tests/fixtures");
 const borgCheckoutPresent = existsSync(BORG_CLI);
 
 /**
- * Contract drift guard: the engine against the real `borg model policy` from the Borg Plan 079 checkout.
+ * Contract drift guard: paired workers against the real `borg model policy` from the Borg checkout.
  * Skipped only when that checkout is absent on this machine.
  */
 describe.skipIf(!borgCheckoutPresent)(
@@ -1674,20 +1674,31 @@ describe.skipIf(!borgCheckoutPresent)(
 			const storeDir = await TempDir.create("omp-borg-store-");
 			cleanups.push(() => storeDir.remove());
 			const store = storeDir.join("routing.sqlite");
+			// Reviews require attributable authorship, even before the first row has an author.
+			const rootId = crypto.randomUUID();
+			await Bun.write(
+				storeDir.join(".borg/omp/sessions.json"),
+				JSON.stringify([{ ompSessionFile: `/fixture/date_${rootId}.jsonl`, modelId: "gpt-6.3-astra" }]),
+			);
 			const h = await harness({
+				rootId,
 				parent: routeModel(ASTRA),
 				models,
 				sessionAgents,
 				policyArgv: [
+					"/usr/bin/env",
+					`HOME=${storeDir.path()}`,
 					BORG_CLI,
 					"model",
 					"policy",
 					"--catalog",
 					path.join(BORG_FIXTURES, "model-preferences.json"),
 					"--overlay",
-					"none",
+					storeDir.join("no-overlay.json"),
 					"--store",
 					store,
+					"--protocol",
+					"2",
 				],
 			});
 			const cwd = h.session.cwd;
@@ -1705,7 +1716,7 @@ describe.skipIf(!borgCheckoutPresent)(
 			return { h, store };
 		}
 
-		it("binds a phase, dispatches a row, a reviewer and an owner pin in one batch, and settles every hold", async () => {
+		it("rejects mixed reviews atomically, then serves a row and pin before an independent reviewer", async () => {
 			const sonnet = routeModel(SONNET);
 			const opus = routeModel(OPUS);
 			const sol = routeModel(SOL_62);
@@ -1717,14 +1728,21 @@ describe.skipIf(!borgCheckoutPresent)(
 			};
 			const { h, store } = await boundHarness([sonnet, opus, sol], [mention]);
 
-			// op: "dispatch": row work, an ordinary reviewer and an owner pin, one batch.
-			const result = await h.runTask([
+			const mixed = await h.runTask([
 				{ name: "Row", rows: [1] },
 				{ name: "Review", agent: "reviewer" },
 				{ name: "Pinned", agent: "opus-mention" },
 			]);
-			expect(result.text).not.toContain("Managed routing is blocked");
-			expect(result.isError).toBe(false);
+			expect(mixed.text).toContain("separate batch");
+			expect(sends(sonnet, opus, sol)).toBe(0);
+			const result = await h.runTask([
+				{ name: "Write", rows: [1] },
+				{ name: "Exact", agent: "opus-mention" },
+			]);
+			expect(result.isError, result.text).toBe(false);
+			const review = await h.runTask([{ name: "ReadBack", agent: "reviewer" }]);
+			expect(review.isError, review.text).toBe(false);
+			expect(sol.calls).toHaveLength(1);
 			expect(sends(sonnet, opus, sol)).toBe(3);
 			expect(reasoningOf(opus)).toContain(Effort.High);
 
@@ -1748,7 +1766,8 @@ describe.skipIf(!borgCheckoutPresent)(
 
 			const result = await h.runTask([{ name: "Review", agent: "reviewer" }]);
 			expect(result.text).not.toContain("missing row inventory");
-			expect(result.isError).toBe(false);
+			expect(result.isError, result.text).toBe(false);
+			expect(sol.calls).toHaveLength(0);
 			expect(sends(sonnet, opus, sol)).toBe(1);
 
 			// The reviewer claimed nothing: the phase's row is still the next one to claim.

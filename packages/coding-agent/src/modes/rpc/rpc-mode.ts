@@ -125,7 +125,6 @@ import {
 import { rpcSessionMessage } from "../../session/message-identity";
 import { RpcSessionEventForwarder } from "./rpc-session-events";
 import { ManagedSkillArming, managedRootById } from "../../task/managed/roots";
-import { MANAGED_ROUTING_VERSION } from "../../task/managed/types";
 import { RpcSessionSettleWatcher, watchedScheduledTurnProbe } from "./rpc-session-settle";
 import {
 	RpcSubagentRegistry,
@@ -2014,7 +2013,7 @@ async function serveRpcSessionFlow(
 			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
 			supportsBashExcludeFromContext: true,
 			capabilities: { durableMessageIds: true, pendingInteractions: true, inputCancellation: true },
-			...(managedRootById(session.sessionId) ? { managedRouting: MANAGED_ROUTING_VERSION } : {}),
+			managedRouting: managedRootById(session.sessionId)?.protocol,
 		}),
 	);
 	const encodeFrames = (frame: object) => frameEncoder.encodeFrames(frame);
@@ -3077,7 +3076,7 @@ async function serveRpcSessionFlow(
 					})),
 					contextUsage: session.getContextUsage(),
 					goal: session.getGoalModeState() ?? null,
-					...(managedRootById(session.sessionId) ? { managedRouting: MANAGED_ROUTING_VERSION } : {}),
+					managedRouting: managedRootById(session.sessionId)?.protocol,
 				};
 				return success(id, "get_state", state);
 			}

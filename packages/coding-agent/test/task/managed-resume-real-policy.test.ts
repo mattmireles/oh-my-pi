@@ -1,6 +1,6 @@
 /**
  * Contract drift guard for amendment C2 (resumable row claims): the engine's `begin_plan_phase` against the
- * real `borg model policy` of the Borg Plan 079 Phase 4 checkout. Skipped only when that checkout is absent.
+ * real `borg model policy` of the paired Borg checkout. Skipped only when that checkout is absent.
  */
 import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
@@ -39,9 +39,11 @@ describe.skipIf(!existsSync(BORG_CLI))(`real Borg policy CLI, resumable claims (
 			"--catalog",
 			path.join(BORG_FIXTURES, "model-preferences.json"),
 			"--overlay",
-			"none",
+			path.join(storeDir, "no-overlay.json"),
 			"--store",
 			path.join(storeDir, "routing.sqlite"),
+			"--protocol",
+			"2",
 		];
 		const managed = new ManagedRoot(argv);
 		managed.journal.attach(memoryStore());

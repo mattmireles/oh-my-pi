@@ -107,11 +107,13 @@ import {
 	type PreparedManagedSpawn,
 	prepareManagedSpawns,
 	reauthorizeManagedChild,
+	replaceRejectedSpawn,
 	renewHoldsWhileLive,
 } from "./managed/dispatch";
 import { ManagedRoutingError } from "./managed/policy";
+import { managedResultBlock } from "./managed/evidence";
 import { type ManagedRoot, managedRootFor } from "./managed/roots";
-import type { ManagedRouteAuthorization } from "./managed/types";
+import { type ManagedRouteAuthorization, SPECIALIST_AGENTS } from "./managed/types";
 
 /** A selected schema paired with its source and enforcement mode. */
 export interface StructuredSubagentSchemaResolution {
@@ -549,6 +551,21 @@ export async function resolveEffectiveSubagentPolicy(
 			`Agent "${agentName}" is disabled in settings. Enable it via /agents, or use a different agent type.${enabled.length > 0 ? ` Available: ${enabled.join(", ")}` : ""}`,
 		);
 	}
+	const specialist =
+		!request.session.systemJob &&
+		managedRootFor(request.session)?.protocol === 2 &&
+		Object.hasOwn(SPECIALIST_AGENTS, agentName);
+	if (
+		specialist &&
+		(agent.name !== agentName ||
+			(agent.source !== "bundled" && agent.source !== "user") ||
+			sessionAgents.includes(agent))
+	) {
+		throw new StructuredSubagentError(
+			"preflight",
+			`Managed ${agentName} needs a trusted user or bundled agent definition.`,
+		);
+	}
 	const effectiveAgent = planMode ? createPlanModeAgent(agent) : agent;
 	// An agent declaring `structured: true` keeps its result contract when the caller opts out (`task.structured` off).
 	const schema = resolveSchema(
@@ -607,7 +624,8 @@ export async function resolveEffectiveSubagentPolicy(
 						? parentModelGrantPattern(parentActiveModel)
 						: request.session.getActiveModelString?.(),
 				);
-	const parentActiveModelPattern = perCallModelGrants ? undefined : request.session.getActiveModelString?.();
+	const parentActiveModelPattern =
+		perCallModelGrants || specialist ? undefined : request.session.getActiveModelString?.();
 	const modelResolution = {
 		requestModel: request.model,
 		settingsOverride: agentModelOverrides[agentName],
@@ -622,7 +640,9 @@ export async function resolveEffectiveSubagentPolicy(
 	// model is already one exact selector and stays literal, never a role alias.
 	const { patterns: modelOverride, role: modelRole } = perCallModelGrants
 		? { patterns: [(perCallSelector as string).trim()], role: undefined }
-		: resolveAgentModelSelection(modelResolution);
+		: specialist
+			? { patterns: undefined, role: undefined }
+			: resolveAgentModelSelection(modelResolution);
 	const isolationEnabled = cfgTaskIsolationEnabled.get(request.session.settings);
 	const isIsolated = request.isolation?.requested === true;
 	if (isIsolated && !isolationEnabled) {
@@ -1095,7 +1115,15 @@ export async function runStructuredSubagent(
 		});
 	}
 	// A journaled attempt's child also stops when its phase ends (`end_plan_phase`), whichever thread runs it.
-	const revocation = managed?.attempt ? managed.root.revocation(managed.attempt.id) : undefined;
+	const revoked = managed?.attempt ? new AbortController() : undefined;
+	const revocation = revoked?.signal;
+	const watchAttempt = () => {
+		if (!managed?.attempt || !revoked) return;
+		const signal = managed.root.revocation(managed.attempt.id);
+		if (signal.aborted) revoked.abort(signal.reason);
+		else signal.addEventListener("abort", () => revoked.abort(signal.reason), { once: true });
+	};
+	watchAttempt();
 	const revocable: Partial<StructuredSubagentRequest> = revocation
 		? { signal: spawnRequest.signal ? AbortSignal.any([spawnRequest.signal, revocation]) : revocation }
 		: {};
@@ -1107,16 +1135,44 @@ export async function runStructuredSubagent(
 	let spendPossible = false;
 	let stopRenewal: (() => void) | undefined;
 	let finished = false;
+	let ended = false;
+	let handoff: Promise<ManagedRouteAuthorization> | undefined;
+	const replace = async (id: string, child: string, reason: string, signal: AbortSignal) => {
+		if (finished || ended || !spendPossible || !managed?.replace)
+			throw new ManagedRoutingError("This attempt cannot be replaced.");
+		ended = true;
+		stopRenewal?.();
+		if (managed.attempt) managed.root.forgetRevocation(managed.attempt.id);
+		managed.root.children.delete(id);
+		managed = await replaceRejectedSpawn(managed, child, reason, signal);
+		spendPossible = false;
+		ended = false;
+		watchAttempt();
+		const authorization = managed.authorization as ManagedRouteAuthorization;
+		managed.root.children.set(id, authorization);
+		return authorization;
+	};
 	/** Settle the managed item once, whichever way the run ended; returns the result's `managed` block. */
-	const finish = (result: SingleResult | undefined, failure?: string) => {
+	const finish = async (result: SingleResult | undefined, failure?: string) => {
 		if (!managed || finished) return undefined;
 		finished = true;
+		if (handoff) await handoff.catch(() => undefined);
+		if (ended && managed.authorization.kind === "route") {
+			return managedResultBlock(
+				managed.authorization,
+				result?.aborted ? "cancelled" : "failed",
+				result ?? { requests: 0, usage: undefined },
+			);
+		}
 		stopRenewal?.();
 		if (managed?.attempt) managed.root.forgetRevocation(managed.attempt.id);
 		return finishManagedSpawn(managed, { spendPossible, result, failure });
 	};
 	try {
 		const done = await runPreparedSubagent(request, managed, {
+			...(managed?.replace
+				? { replaceRejected: (id, child, reason, signal) => (handoff = replace(id, child, reason, signal)) }
+				: {}),
 			onFirstChatDispatch: () => {
 				if (spendPossible) return;
 				spendPossible = true;
@@ -1125,12 +1181,13 @@ export async function runStructuredSubagent(
 				stopRenewal = renewHoldsWhileLive(managed.root, managed.authorization);
 			},
 		});
-		const block = finish(done.result);
+		const block = await finish(done.result);
+		if (managed) done.policy = managed.policy;
 		if (block) done.result.managed = block;
 		return done;
 	} catch (error) {
 		const settled = error instanceof StructuredSubagentError ? error.result : undefined;
-		const block = finish(settled, error instanceof Error ? error.message : String(error));
+		const block = await finish(settled, error instanceof Error ? error.message : String(error));
 		if (block && settled) settled.managed = block;
 		throw error;
 	}
@@ -1139,7 +1196,15 @@ export async function runStructuredSubagent(
 async function runPreparedSubagent(
 	request: StructuredSubagentRequest,
 	managed: PreparedManagedSpawn | undefined,
-	hooks: { onFirstChatDispatch: () => void },
+	hooks: {
+		onFirstChatDispatch: () => void;
+		replaceRejected?: (
+			id: string,
+			child: string,
+			reason: string,
+			signal: AbortSignal,
+		) => Promise<ManagedRouteAuthorization>;
+	},
 ): Promise<StructuredSubagentResult> {
 	const policy = managed
 		? managed.policy
@@ -1169,6 +1234,7 @@ async function runPreparedSubagent(
 		const baseOptions = buildExecutorOptions(request, policy, lease, id);
 		if (managed) {
 			baseOptions.managedAuthorization = managed.authorization;
+			baseOptions.replaceRejected = hooks.replaceRejected;
 			baseOptions.onFirstChatDispatch = hooks.onFirstChatDispatch;
 			if (managed.authorization.kind === "route") managed.root.children.set(id, managed.authorization);
 		}

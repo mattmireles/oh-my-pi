@@ -8,11 +8,20 @@
  */
 import type { CreateAgentSessionOptions } from "../../sdk";
 import { managedRootById } from "./roots";
+import { ManagedRoutingError } from "./policy";
 
 /** `options` rewritten for a managed child, or undefined for any session outside a managed tree. */
 export function managedChildSessionOptions(options: CreateAgentSessionOptions): CreateAgentSessionOptions | undefined {
-	if ((options.taskDepth ?? 0) <= 0 || !managedRootById(options.rootSessionId)) return undefined;
+	const root = managedRootById(options.rootSessionId);
+	if ((options.taskDepth ?? 0) <= 0 || !root) return undefined;
 	const grant = options.managedAuthorization;
+	if (
+		root.protocol === 2 &&
+		grant &&
+		(grant.kind === "exempt" ? grant.reason !== "system-job" : grant.protocol !== 2)
+	) {
+		throw new ManagedRoutingError("A paired worker cannot adopt a legacy child authorization.");
+	}
 	if (grant?.kind === "exempt") return options;
 	const credentials = grant?.credentials;
 	return {
@@ -20,7 +29,9 @@ export function managedChildSessionOptions(options: CreateAgentSessionOptions): 
 		disableModelFallback: true,
 		disableServerSideFallback: true,
 		credentialSourceSessionId: undefined,
-		oauthAccountPools: credentials ? { [credentials.provider]: credentials.identityKeys } : options.oauthAccountPools,
-		strictAccountPools: credentials !== undefined,
+		oauthAccountPools: credentials
+			? { [credentials.provider]: credentials.identityKeys }
+			: (options.oauthAccountPools ?? (grant?.protocol === 2 ? {} : undefined)),
+		strictAccountPools: credentials !== undefined || grant?.protocol === 2,
 	};
 }

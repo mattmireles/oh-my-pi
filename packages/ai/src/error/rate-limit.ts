@@ -16,6 +16,56 @@ export type RateLimitReason =
 
 const QUOTA_EXHAUSTED_BACKOFF_MS = 30 * 60 * 1000; // 30 min
 const RATE_LIMIT_EXCEEDED_BACKOFF_MS = 30 * 1000; // 30s
+
+/** Only typed non-acceptance envelopes qualify. Usage, output, billing or unknown response shapes stop. */
+export function rejectionKind(
+	status: number,
+	body: unknown,
+): "rate-limited" | "quota-exhausted" | "model-unavailable" | undefined {
+	const envelope = asRecord(body);
+	const error = asRecord(envelope?.error);
+	if (
+		!error ||
+		!envelope ||
+		(envelope.type !== undefined && envelope.type !== "error") ||
+		Object.keys(envelope).some(k => !["type", "error", "request_id"].includes(k)) ||
+		Object.keys(error).some(
+			k =>
+				![
+					"type",
+					"code",
+					"message",
+					"param",
+					"status",
+					"scope",
+					"resets_at",
+					"resets_in_seconds",
+					"plan_type",
+				].includes(k),
+		) ||
+		Object.values(error).some(value => value !== null && typeof value === "object") ||
+		typeof error.message !== "string" ||
+		!error.message.trim()
+	)
+		return;
+	const code = error.code ?? error.type;
+	if (status === 429) {
+		if (code === "rate_limit_error" || code === "rate_limit_exceeded" || code === "rate_limit_reached")
+			return "rate-limited";
+		if (
+			code === "usage_limit_reached" ||
+			code === "quota_exceeded" ||
+			code === "insufficient_quota" ||
+			error.status === "RESOURCE_EXHAUSTED"
+		)
+			return "quota-exhausted";
+	}
+	if (
+		(status === 404 || status === 503 || status === 529) &&
+		(code === "model_unavailable" || code === "model_not_found" || code === "overloaded_error")
+	)
+		return "model-unavailable";
+}
 const CONCURRENT_LIMIT_BACKOFF_MS = 5 * 1000; // 5s
 const MODEL_CAPACITY_BASE_MS = 45 * 1000; // 45s base
 const MODEL_CAPACITY_JITTER_MS = 30 * 1000; // ±15s

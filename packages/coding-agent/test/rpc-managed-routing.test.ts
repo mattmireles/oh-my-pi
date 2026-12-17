@@ -7,7 +7,10 @@ import { expect, it } from "bun:test";
 import * as path from "node:path";
 import { readJsonl, TempDir } from "@oh-my-pi/pi-utils";
 
-async function rpcExchange(mode: "managed" | "stock", requests: object[]): Promise<Record<string, unknown>[]> {
+async function rpcExchange(
+	mode: "managed" | "stock" | "paired" | "blocked",
+	requests: object[],
+): Promise<Record<string, unknown>[]> {
 	using dir = TempDir.createSync("omp-rpc-managed-");
 	const child = Bun.spawn(
 		[process.execPath, path.join(import.meta.dir, "fixtures", "managed-rpc-agent.ts"), dir.path(), mode],
@@ -58,6 +61,14 @@ it("a managed engine advertises the routing capability; pools are opt-in", async
 	expect(byId(responses, "usage")).toEqual({ providers: [] });
 	expect(byId(responses, "pools")).toMatchObject({ providers: [], pools: [], sampledAt: expect.any(Number) });
 }, 30_000);
+
+for (const mode of ["paired", "blocked"] as const) {
+	it(`advertises protocol 2 on a ${mode} launch`, async () => {
+		const [ready, ...responses] = await rpcExchange(mode, REQUESTS);
+		expect(ready).toMatchObject({ type: "ready", managedRouting: 2 });
+		expect(byId(responses, "state")).toMatchObject({ managedRouting: 2 });
+	}, 30_000);
+}
 
 it("a stock engine's ready frame, state and usage answer carry nothing new", async () => {
 	const [ready, ...responses] = await rpcExchange("stock", REQUESTS);
