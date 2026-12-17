@@ -78,6 +78,7 @@
 
 ### Changed
 
+- The stop-time todo reminder is no longer repeated on every new prompt while its open tasks are unchanged, and it tells the agent to leave blocked work open with what would unblock it instead of marking it complete
 - Interactive startup loads fewer modules, and reading settings or caches no longer unlocks stored credentials.
 - Cross-instance agent messaging now spans projects: `agent://peers` still lists this folder's instances, `agent://peers?all` lists every project's, and `agent://<pid>` reads or messages an instance in any folder; `@p2p:` includes local agents and peers from every project, labeled with their folder when different, while plain `@` searches only this folder's peers
 - The `@` mention palette and mention chips draw their icons from the symbol preset: Nerd Font glyphs under `nerd`, plain ASCII under `ascii`, and a single-width unicode set otherwise (themes can override the `mention.*` symbols)
