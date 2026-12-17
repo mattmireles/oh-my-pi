@@ -101,6 +101,8 @@ export interface TaskItem {
 	isolated?: boolean;
 	/** One-based rows of the bound plan phase this item implements (managed root sessions only). */
 	rows?: number[];
+	/** Delivery of this background spawn's result; overrides the call's {@link TaskParams.wake}. */
+	wake?: "each" | "all";
 }
 
 /**
@@ -138,6 +140,11 @@ export interface TaskParams {
 	isolated?: boolean;
 	/** See {@link TaskItem.rows} (flat form). */
 	rows?: number[];
+	/**
+	 * Batch form: `"each"` (default) delivers every background result as it lands; `"all"` holds each
+	 * briefly for the others and delivers them in batches. Per-item `wake` overrides it.
+	 */
+	wake?: "each" | "all";
 }
 
 /**

@@ -361,9 +361,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions, AgentToolCallingOp
 	transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
 
 	/**
-	 * Optional transform applied to the final provider context after conversion,
-	 * normalization, and append-only context handling, but before telemetry capture
-	 * and provider send.
+	 * Optional transform applied to the final provider context after conversion
+	 * and normalization, but before telemetry capture and provider send.
 	 */
 	transformProviderContext?: (context: Context, model: Model, signal?: AbortSignal) => Context | Promise<Context>;
 
@@ -551,9 +550,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions, AgentToolCallingOp
 	/**
 	 * Called once per provider request, immediately before the stream function is invoked: after
 	 * `beforeModelCall`, cancellation checks and provider-context transforms, so the request is
-	 * actually dispatched.
+	 * actually dispatched. `context` is the provider context the request is built from.
 	 */
-	onModelCallDispatch?: () => void;
+	onModelCallDispatch?: (context: Context) => void;
 	/** Host-proven nonacceptance only. A true result supplies a fresh exact authorization on this same turn. */
 	replaceRejectedRequest?: (result: AssistantMessage, signal?: AbortSignal) => Promise<boolean>;
 

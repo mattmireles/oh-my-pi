@@ -66,7 +66,7 @@ import {
 	mapToOpenAIResponsesToolChoice,
 	type OpenAIResponsesToolChoice,
 } from "../utils/tool-choice";
-import { compactGrammarDefinition } from "./grammar";
+import { wireGrammarDefinition } from "./grammar";
 import {
 	type OpenAIEffortControlState,
 	planStableOpenAIEffort,
@@ -1249,8 +1249,11 @@ const streamOpenAIResponsesOnce = (
 								error instanceof Error &&
 								/previous[ _]?response/i.test(error.message) &&
 								/zero[ _-]?data[ _-]?retention/i.test(error.message);
+							// A poisoned chain answers a bare `invalid_prompt`; a usage-policy verdict
+							// judges the prompt, so replaying the full transcript is refused too.
 							const isPromptBlocked =
 								error instanceof Error &&
+								!AIError.isPromptPolicyRefusal(error.message) &&
 								((error as { code?: string }).code === "invalid_prompt" ||
 									/invalid_prompt|Request blocked/i.test(error.message));
 							if (!zdrRejection && !isPromptBlocked && !isOpenAIResponsesStalePreviousResponseError(error)) {
@@ -1343,6 +1346,7 @@ const streamOpenAIResponsesOnce = (
 					onCompleted,
 					requestServiceTier: options?.serviceTier,
 					toolNamesByWire: wireToolNames,
+					tools: context.tools,
 				});
 				try {
 					await processResponsesStream(
@@ -2222,7 +2226,7 @@ export function convertTools(
 				format: {
 					type: "grammar",
 					syntax: tool.customFormat.syntax,
-					definition: compactGrammarDefinition(tool.customFormat.syntax, tool.customFormat.definition),
+					definition: wireGrammarDefinition(tool.customFormat),
 				},
 			} as unknown as OpenAITool);
 			continue;

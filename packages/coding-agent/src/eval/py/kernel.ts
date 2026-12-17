@@ -18,6 +18,7 @@ import {
 	isBunTestRuntime,
 	isRecord,
 	logger,
+	raiseOomScore,
 	Snowflake,
 } from "@oh-my-pi/pi-utils";
 import { Settings } from "../../config/settings";
@@ -468,6 +469,7 @@ export class PythonKernel extends BaseKernel {
 			interruptEvent?.close();
 			throw err;
 		}
+		raiseOomScore(proc.pid);
 
 		kernel.setProcess(proc);
 		const board = registerOnBoard({
