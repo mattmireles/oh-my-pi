@@ -408,6 +408,7 @@ export class ManagedSessionGate {
 					this.checkRequest(model, options);
 					sent = true;
 				},
+				undefined,
 				async (response, input, init) => {
 					if (response.ok) return;
 					this.#denied = response.status;
