@@ -213,6 +213,7 @@ const AGENTS: AgentDefinition[] = [
 	{ ...testAgent("task"), tools: ["read"] },
 	{ ...testAgent("reviewer"), tools: ["read"] },
 	{ ...testAgent("security-reviewer"), tools: ["read"] },
+	{ ...testAgent("second-opinion-reviewer"), tools: ["read"] },
 	{ ...testAgent("scout"), tools: ["read"] },
 	{ ...testAgent("sonic"), tools: ["read"] },
 	{ ...testAgent("computer-use"), tools: ["read"], source: "user", model: [SOL] },
@@ -1730,7 +1731,7 @@ describe.skipIf(!borgCheckoutPresent)(
 
 			const mixed = await h.runTask([
 				{ name: "Row", rows: [1] },
-				{ name: "Review", agent: "reviewer" },
+				{ name: "Review", agent: "second-opinion-reviewer" },
 				{ name: "Pinned", agent: "opus-mention" },
 			]);
 			expect(mixed.text).toContain("separate batch");
@@ -1740,7 +1741,7 @@ describe.skipIf(!borgCheckoutPresent)(
 				{ name: "Exact", agent: "opus-mention" },
 			]);
 			expect(result.isError, result.text).toBe(false);
-			const review = await h.runTask([{ name: "ReadBack", agent: "reviewer" }]);
+			const review = await h.runTask([{ name: "ReadBack", agent: "second-opinion-reviewer" }]);
 			expect(review.isError, review.text).toBe(false);
 			expect(sol.calls).toHaveLength(1);
 			expect(sends(sonnet, opus, sol)).toBe(3);
@@ -1764,7 +1765,7 @@ describe.skipIf(!borgCheckoutPresent)(
 			const sol = routeModel(SOL_62);
 			const { h } = await boundHarness([sonnet, opus, sol]);
 
-			const result = await h.runTask([{ name: "Review", agent: "reviewer" }]);
+			const result = await h.runTask([{ name: "Review", agent: "second-opinion-reviewer" }]);
 			expect(result.text).not.toContain("missing row inventory");
 			expect(result.isError, result.text).toBe(false);
 			expect(sol.calls).toHaveLength(0);

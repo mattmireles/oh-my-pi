@@ -127,8 +127,6 @@ export function buildUsageCredential(credential: AuthCredential): UsageCredentia
 		apiEndpoint: credential.apiEndpoint,
 		kiroProfileArn: credential.kiroProfileArn,
 		region: credential.region,
-		inferenceRegion: credential.inferenceRegion,
-		activeOrganizationId: credential.activeOrganizationId,
 	};
 }
 
@@ -176,8 +174,6 @@ function usageIdentityParts(credential: UsageCredential): string[] {
 	const enterpriseUrl = credential.enterpriseUrl?.trim().toLowerCase();
 	if (enterpriseUrl) parts.push(`enterprise:${enterpriseUrl}`);
 	if (credential.region) parts.push(`region:${credential.region}`);
-	if (credential.inferenceRegion) parts.push(`inference:${credential.inferenceRegion}`);
-	if (credential.activeOrganizationId) parts.push(`selected-org:${credential.activeOrganizationId}`);
 	return parts;
 }
 

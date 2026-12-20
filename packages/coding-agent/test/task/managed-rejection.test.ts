@@ -343,7 +343,7 @@ async function harness(
 			...(mode === "terminal" ? { lastResortRoute: "lunaroute/glm-5.3" } : {}),
 			tasks:
 				mode === "reviewer"
-					? [{ id: "reviews", tiers: { S: [`anthropic/${haiku}`, `openai-codex/${sol}`] } }]
+					? [{ id: "reviews", tiers: { B: [`anthropic/${haiku}`, `openai-codex/${sol}`] } }]
 					: [{ id: "software-engineering", tiers: { C: ["Claude Haiku 5.5"], B: ["GPT-6.2 Sol"] } }],
 		}),
 	);
