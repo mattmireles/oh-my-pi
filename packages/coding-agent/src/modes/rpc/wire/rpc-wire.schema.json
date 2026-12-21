@@ -3109,6 +3109,10 @@
 				"managedRouting": {
 					"type": "integer",
 					"description": "Managed subagent routing protocol version; present only when launched with `--subagent-policy`."
+				},
+				"managedTasks": {
+					"type": "integer",
+					"description": "Host-only execution protocol; absent on chat workers."
 				}
 			},
 			"required": [
@@ -5506,6 +5510,18 @@
 				"managedRouting": {
 					"type": "integer",
 					"description": "Managed subagent routing protocol version; present only when launched with `--subagent-policy`."
+				},
+				"managedTasks": {
+					"type": "integer",
+					"description": "Host-only execution protocol; absent on chat workers."
+				},
+				"sessionId": {
+					"type": "string",
+					"description": "The execution root's native id, not the shard envelope id."
+				},
+				"sessionFile": {
+					"type": "string",
+					"description": "Private journal of the execution root."
 				}
 			},
 			"required": [

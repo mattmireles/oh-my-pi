@@ -13,6 +13,7 @@
 import type { FileLockHandle } from "@oh-my-pi/pi-utils/file-lock";
 import type { ToolSession } from "../../tools";
 import { spawnRootSessionId } from "../root-session";
+import type { SingleResult } from "../task-details";
 import { type JournalStore, ManagedJournal, phaseKey, REBIND_REMEDY } from "./journal";
 import { routingProtocol, type SubagentPolicy, subagentPolicyBlocked } from "./policy-argv";
 import { ManagedRoutingError } from "./policy";
@@ -20,6 +21,17 @@ import type { HeldRow, ManagedPhaseBinding, ManagedRouteAuthorization } from "./
 
 /** Live state of one managed root. */
 export class ManagedRoot {
+	/** Only a dedicated paired RPC launch may admit host calls. */
+	readonly executionOnly: boolean;
+	nativeTask?: object;
+	/** Active only between exclusive admission and terminal settlement in rpc-managed-tasks. */
+	readonly tasks = new Map<string, {
+		origin: string;
+		digest: string;
+		check(): void;
+		consume(params: unknown): void;
+		settled(result: SingleResult): void;
+	}>();
 	/** The trusted launch value: the policy command's argv, or the host's managed-blocked reason. */
 	readonly policy: SubagentPolicy;
 	readonly protocol: 1 | 2;
@@ -41,9 +53,12 @@ export class ManagedRoot {
 	/** Latest authorization of each child agent, for reauthorizing its follow-up work. */
 	readonly children = new Map<string, ManagedRouteAuthorization>();
 
-	constructor(policy: SubagentPolicy) {
+	constructor(policy: SubagentPolicy, executionOnly = false) {
 		this.policy = policy;
 		this.protocol = routingProtocol(policy);
+		if (executionOnly && (this.protocol !== 2 || "blocked" in policy))
+			throw new ManagedRoutingError("Managed tasks require a live protocol 2 policy.");
+		this.executionOnly = executionOnly;
 	}
 
 	/** Why this root is managed-blocked (the host's reason); undefined when its policy can run. */
@@ -285,17 +300,20 @@ export function managedRootFor(
 export interface ManagedRootSnapshot {
 	rootSessionId: string;
 	policy: SubagentPolicy;
+	executionOnly?: boolean;
 }
 
 export function managedRootSnapshot(rootSessionId: string | undefined): ManagedRootSnapshot | undefined {
 	const root = managedRootById(rootSessionId);
-	return root && rootSessionId !== undefined ? { rootSessionId, policy: root.policy } : undefined;
+	return root && rootSessionId !== undefined
+		? { rootSessionId, policy: root.policy, ...(root.executionOnly ? { executionOnly: true } : {}) }
+		: undefined;
 }
 
 /** Register a main-thread root in this worker, once per root id. */
 export function adoptManagedRoot(snapshot: ManagedRootSnapshot): void {
 	if (managedRootById(snapshot.rootSessionId)) return;
-	new ManagedRoot(snapshot.policy).adoptId(snapshot.rootSessionId);
+	new ManagedRoot(snapshot.policy, snapshot.executionOnly).adoptId(snapshot.rootSessionId);
 }
 
 /** Skills whose admitted user invocation arms plan execution on a managed root. */

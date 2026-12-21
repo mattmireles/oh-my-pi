@@ -601,6 +601,8 @@ export interface SessionState {
 	goal?: GoalModeState | null;
 	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
 	managedRouting?: number;
+	/** Host-only execution protocol; absent on chat workers. */
+	managedTasks?: number;
 }
 
 export interface PublishedShellJob {
@@ -1359,6 +1361,12 @@ export interface ReadyEvent {
 	supportsBashExcludeFromContext?: boolean;
 	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
 	managedRouting?: number;
+	/** Host-only execution protocol; absent on chat workers. */
+	managedTasks?: number;
+	/** The execution root's native id, not the shard envelope id. */
+	sessionId?: string;
+	/** Private journal of the execution root. */
+	sessionFile?: string;
 }
 
 export type PromptStatus = "completed" | "aborted" | "error";

@@ -822,6 +822,8 @@ export interface CreateAgentSessionOptions {
 	 * Never read from settings, project config, environment or extensions; absent = stock behavior.
 	 */
 	subagentPolicy?: SubagentPolicy;
+	/** Host-launched non-inferencing RPC root. Never inherited by a child. */
+	managedTasks?: 1;
 	/**
 	 * A system job (a `/security` scan): its spawns keep their own model policy outside managed routing,
 	 * even inside a managed root's tree (plan Mode table: system jobs keep their existing policies).
@@ -2211,9 +2213,20 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	if (managedChildOptions) options = managedChildOptions;
 	const managedRoot =
 		options.subagentPolicy && !managedChildOptions && !(options.taskDepth ?? 0) && !options.parentTaskPrefix
-			? new ManagedRoot(options.subagentPolicy)
+			? new ManagedRoot(options.subagentPolicy, options.managedTasks === 1)
 			: undefined;
-	if (managedRoot) {
+	if (options.managedTasks) {
+		if (!managedRoot || !options.sessionManager || !options.settings || options.model || options.modelPattern || options.systemJob)
+			throw new Error("Managed task execution requires a persistent root without a parent model.");
+		// Keep authorization and its live revocation in the same worker as the send gate.
+		options = {
+			...options,
+			settings: options.shardSession ? options.settings : options.settings.overlay({ "task.workerThreads": 0 }),
+			deferHintCompression: true,
+			autoTitle: false,
+			assertDispatchModel: () => { throw new Error("An execution root cannot send a model request."); },
+		};
+	} else if (managedRoot) {
 		options = {
 			...options,
 			customTools: [
@@ -2323,7 +2336,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		: options.modelPattern?.trim()
 			? [options.modelPattern.trim()]
 			: [];
-	const hasExplicitModel = options.model !== undefined || deferredModelPatterns.length > 0;
+	// Explicitly model-less: skip restore and settings selection, but hydrate the child offer catalog.
+	const hasExplicitModel = !!options.managedTasks || options.model !== undefined || deferredModelPatterns.length > 0;
 	const hydrateStartupModelCaches =
 		options.hydrateStartupModelCaches ?? modelRegistry.createStartupModelCacheHydrator();
 	const startStartupModelCacheHydration = (providers?: ReadonlySet<string>) => {
@@ -4177,7 +4191,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// Fall back to first available model with a valid API key, honoring the
 		// path-scoped `enabledModels` allow-list when configured. Skip when the
 		// user explicitly requested a model via --model that wasn't found.
-		if (!model && deferredModelPatterns.length === 0) {
+		if (!options.managedTasks && !model && deferredModelPatterns.length === 0) {
 			await hydrateFullStartupModelCaches();
 			// Retry the configured default role against the current catalog,
 			// setting `model` (+ thinking level) when it resolves. Extension
@@ -4632,6 +4646,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// comment above for the safety invariant this enforces.
 		for (const tool of toolRegistry.values()) {
 			toolRegistry.set(tool.name, new ExtensionToolWrapper(tool, extensionRunner));
+		}
+		if (managedRoot?.executionOnly && builtInRegistryToolNames.has("task")) {
+			// A same-name extension is never a host executor. Preserve the native approval wrapper.
+			managedRoot.nativeTask = toolRegistry.get("task");
 		}
 		// Image and speech generation are optional custom tools gated by live settings.
 		// They install here, not through the custom-tools extension, so the settings
@@ -6390,7 +6408,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			modelRegistry,
 			allowSessionModelFallback: options.hasUI === true && options.allowSessionModelFallback !== false,
 			interactivePrompts: options.interactivePrompts,
-			rebindModelAfterDiscovery: options.model === undefined || options.rebindModelAfterDiscovery === true,
+			rebindModelAfterDiscovery: !options.managedTasks && (options.model === undefined || options.rebindModelAfterDiscovery === true),
 			toolRegistry,
 			reconcileBrowserMcpFilter: mcpManager
 				? async enabled => {

@@ -64,6 +64,8 @@ export interface ManagedRouteAuthorization {
 	 * attempt is still live, so a phase that ended (or replaced it) stops the child before a byte is sent.
 	 */
 	journalAttempt?: string;
+	/** Requires the live, revocable RPC admission at every native send. */
+	hostTask?: true;
 	/** One-based plan rows this item claimed. */
 	rows?: number[];
 	/** What the policy said about its choice (class, tier, reason); informational, never authority. */

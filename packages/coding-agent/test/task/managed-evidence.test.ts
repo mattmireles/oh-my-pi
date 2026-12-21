@@ -120,6 +120,12 @@ describe("serving evidence (contract §1)", () => {
 		expect(judgeServing(authorization(), { ...settled, managedEvidence: undefined }).state).toBe("unverified");
 	});
 
+	it("does not convert absent fallback evidence from an older worker to direct service", () => {
+		const incomplete = structuredClone(settled);
+		Reflect.deleteProperty(incomplete.managedEvidence.served, "isFallback");
+		expect(judgeServing(authorization(), incomplete).state).toBe("unverified");
+	});
+
 	it.each([
 		["another route", { route: OPUS, level: "medium", isFallback: false }],
 		["another level", { route: SONNET, level: "high", isFallback: false }],

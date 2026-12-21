@@ -16,6 +16,7 @@ import type { ModelRegistry } from "../../config/model-registry";
 import type { Settings } from "../../config/settings";
 import type { AgentSession } from "../../session/agent-session";
 import type { ManagedJournal } from "./journal";
+import { managedRootById } from "./roots";
 import { offeredLevels, supportsManagedRole } from "./offers";
 import { ManagedRoutingError } from "./policy";
 import type { ManagedAuthorization, ManagedDecisionFacts, ManagedOffer, ManagedRouteAuthorization } from "./types";
@@ -540,6 +541,15 @@ export class ManagedSessionGate {
 			);
 		}
 		if (grant.kind === "exempt") return;
+		if (grant.hostTask) {
+			const root = managedRootById(grant.root);
+			const admission = root?.tasks.get(grant.call);
+			const attempt = grant.journalAttempt && root?.journal.attempt(grant.journalAttempt);
+			if (!admission || !attempt || !attempt.child || attempt.state !== "active" ||
+				attempt.call !== grant.call || attempt.item !== grant.item || attempt.digest !== admission.digest)
+				throw new ManagedRoutingError("The host task is no longer active.");
+			admission.check();
+		}
 		if (grant.protocol === 2) {
 			if (this.#denied !== undefined) throw new ManagedRoutingError("The provider rejected this authorization.");
 			// The session may have refitted a private model copy before a grant or capability was withdrawn.

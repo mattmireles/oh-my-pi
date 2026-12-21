@@ -12,6 +12,13 @@ async function rpcExchange(
 	requests: object[],
 ): Promise<Record<string, unknown>[]> {
 	using dir = TempDir.createSync("omp-rpc-managed-");
+	const env = {
+		HOME: dir.path(),
+		PATH: Bun.env.PATH ?? "/usr/bin:/bin",
+		OMP_NO_AMBIENT_KEYS: "1",
+		PI_CODING_AGENT_DIR: dir.path(),
+		PI_NO_TITLE: "1",
+	};
 	const child = Bun.spawn(
 		[process.execPath, path.join(import.meta.dir, "fixtures", "managed-rpc-agent.ts"), dir.path(), mode],
 		{
@@ -19,7 +26,7 @@ async function rpcExchange(
 			stdin: "pipe",
 			stdout: "pipe",
 			stderr: "pipe",
-			env: { ...Bun.env, PI_CODING_AGENT_DIR: dir.path(), PI_NO_TITLE: "1" },
+			env,
 		},
 	);
 	const frames: Record<string, unknown>[] = [];
@@ -48,14 +55,28 @@ const REQUESTS = [
 	{ id: "state", type: "get_state" },
 	{ id: "usage", type: "get_subscription_usage" },
 	{ id: "pools", type: "get_subscription_usage", includePools: true },
+	{ id: "host", type: "start_managed_task", toolCallId: "call_a", handle: "0".repeat(64), params: {} },
+	{ id: "cancel", type: "cancel_managed_task", toolCallId: "call_a", handle: "0".repeat(64) },
 ];
 
 function byId(frames: Record<string, unknown>[], id: string): Record<string, unknown> {
 	return frames.find(frame => frame.id === id)?.data as Record<string, unknown>;
 }
 
+function expectChatOnly(ready: Record<string, unknown>, responses: Record<string, unknown>[]) {
+	expect(Object.hasOwn(ready, "managedTasks")).toBe(false);
+	expect(Object.hasOwn(byId(responses, "state"), "managedTasks")).toBe(false);
+	for (const id of ["host", "cancel"]) {
+		expect(responses.find(frame => frame.id === id)).toMatchObject({
+			success: false,
+			error: expect.stringContaining("Unknown command:"),
+		});
+	}
+}
+
 it("a managed engine advertises the routing capability; pools are opt-in", async () => {
 	const [ready, ...responses] = await rpcExchange("managed", REQUESTS);
+	expectChatOnly(ready!, responses);
 	expect(ready).toMatchObject({ type: "ready", managedRouting: 1 });
 	expect(byId(responses, "state")).toMatchObject({ managedRouting: 1 });
 	expect(byId(responses, "usage")).toEqual({ providers: [] });
@@ -65,6 +86,7 @@ it("a managed engine advertises the routing capability; pools are opt-in", async
 for (const mode of ["paired", "blocked"] as const) {
 	it(`advertises protocol 2 on a ${mode} launch`, async () => {
 		const [ready, ...responses] = await rpcExchange(mode, REQUESTS);
+		expectChatOnly(ready!, responses);
 		expect(ready).toMatchObject({ type: "ready", managedRouting: 2 });
 		expect(byId(responses, "state")).toMatchObject({ managedRouting: 2 });
 	}, 30_000);
@@ -72,7 +94,9 @@ for (const mode of ["paired", "blocked"] as const) {
 
 it("a stock engine's ready frame, state and usage answer carry nothing new", async () => {
 	const [ready, ...responses] = await rpcExchange("stock", REQUESTS);
+	expectChatOnly(ready!, responses);
 	expect(Object.hasOwn(ready!, "managedRouting")).toBe(false);
 	expect(Object.hasOwn(byId(responses, "state"), "managedRouting")).toBe(false);
 	expect(byId(responses, "usage")).toEqual({ providers: [] });
 }, 30_000);
+

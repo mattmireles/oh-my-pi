@@ -3272,6 +3272,7 @@ async function driveSessionToResult(
 		{ forceFinalYield = false }: { forceFinalYield?: boolean } = {},
 	): Promise<void> => {
 		for (let attempt = 1; attempt <= MAX_PROMPT_DISPATCH_ATTEMPTS; attempt++) {
+			checkAbort();
 			if (forceFinalYield) session.forcedFinalYield = true;
 			try {
 				await awaitAbortable(session.prompt(text, { ...promptOptions, runCommands: false, throwOnDrop: true }));
@@ -6357,6 +6358,20 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			};
 
 			const sessionManager = await awaitAbortable(sessionManagerPromise);
+			if (managedRoute?.kind === "route" && managedRoute.hostTask) {
+				try {
+					const root = managedRootById(managedRoute.root);
+					const admission = root?.tasks.get(managedRoute.call);
+					if (!root || !admission || !managedRoute.journalAttempt || !sessionManager.getSessionFile())
+						throw new ManagedRoutingError("A host task requires an admitted, persistent native child.");
+					await root.journal.assignChild(managedRoute.journalAttempt, id, sessionManager.getSessionId());
+					admission.check();
+					checkAbort();
+				} catch (error) {
+					await sessionManager.close();
+					throw error;
+				}
+			}
 			if (options.parentArtifactManager) {
 				sessionManager.adoptArtifactManager(options.parentArtifactManager);
 			}

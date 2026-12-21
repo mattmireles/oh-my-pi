@@ -15,6 +15,7 @@ import { cfgTaskPerCallModelAllow } from "@oh-my-pi/pi-coding-agent/task/setting
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { jobResults } from "@oh-my-pi/pi-coding-agent/session/transcript/tool-execution";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
 import { ManagedRoot } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
@@ -38,10 +39,11 @@ import {
 import * as policy from "@oh-my-pi/pi-coding-agent/task/managed/policy";
 import { parseSubagentPolicy, routingProtocol } from "@oh-my-pi/pi-coding-agent/task/managed/policy-argv";
 import { git, initRepo } from "../helpers/tcodingagen38";
-import type { TaskParams, TaskToolDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
+import { isTaskToolDetails, type TaskParams, type TaskToolDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
 import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { mockDiscovery, taskSession, testAgent } from "../helpers/Ucodingagen10";
+import { useSessionHarness } from "../helpers/agent-session-9";
 import { authorization, memoryStore } from "./managed-phase-fixture";
 
 const checkout = process.env.BORG_POLICY_CHECKOUT;
@@ -123,6 +125,7 @@ async function harness(
 		| "stall"
 		| "action"
 		| "billed"
+		| "async"
 		| "normal"
 		| "sibling"
 		| "parallel"
@@ -280,7 +283,7 @@ async function harness(
 			baseUrl,
 			input: ["text", "image"],
 			reasoning: true,
-			thinking: { mode: "effort", efforts: [Effort.Medium] },
+			thinking: { mode: "effort", efforts: mode === "async" ? [Effort.Low, Effort.Medium] : [Effort.Medium] },
 			contextWindow: 128000,
 			maxTokens: 8192,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -401,7 +404,9 @@ async function harness(
 	root.journal.attach(journal);
 	root.attach(() => rootId);
 	cleanups.push(() => root.detach());
-	const agents = ["computer-use", "research-browser", "task", "reviewer"].map(name => ({
+	const roles = ["computer-use", "research-browser", "task", "reviewer"];
+	if (mode === "async") roles.push("scout");
+	const agents = roles.map(name => ({
 		...testAgent(name),
 		model: ["missing/frontmatter"],
 		tools: ["read"],
@@ -555,6 +560,61 @@ it("never treats a partial, oversized or stalled denial as a complete provider r
 }, 2500);
 
 describe.skipIf(!checkout || !existsSync(path.join(checkout, "apps/cli/bin/borg")))("paired managed policy", () => {
+	describe("ordinary async task receipts", () => {
+		const parents = useSessionHarness();
+		for (const mode of ["async", "reviewer"] as const) {
+			it(`journals only each settled worker's managed verdict on ${mode === "async" ? "success" : "provider refusal"}`, async () => {
+				const h = await harness(mode);
+				const manager = new AsyncJobManager({});
+				cleanups.push(async () => {
+					await manager.dispose();
+				});
+				Object.assign(h.session, { asyncJobManager: manager });
+				for (const agent of h.agents) agent.blocking = false;
+				const run = vi.spyOn(executor, "runSubprocess");
+				const { session } = parents.create({ agentId: "Parent" });
+				const call = { toolCallId: "ordinary", toolName: "task" };
+				const roles = mode === "async" ? ["scout", "computer-use"] : ["reviewer"];
+				const args = {
+					context: "Review the fixture.",
+					tasks: roles.map((agent, index) => ({ name: `Worker${index}`, agent, task: "Inspect", solutionSpace: "Read only" })),
+				};
+				let latest: TaskToolDetails | undefined;
+				const initial = await h.tool.execute(call.toolCallId, args, undefined, partialResult => {
+					latest = partialResult.details;
+					session.agent.emitExternalEvent({ type: "tool_execution_update", ...call, args, partialResult });
+				});
+				session.agent.emitExternalEvent({ type: "tool_execution_end", ...call, result: initial });
+				expect(initial.details?.async?.state).toBe("running");
+				expect(initial.details?.results).toEqual([]);
+				expect(initial.details?.progress?.some(row => row.managed !== undefined)).toBe(false);
+				const jobs = initial.details!.async!;
+				await Promise.all((jobs.jobIds ?? [jobs.jobId]).map(id => manager.getJob(id)!.promise));
+				const recorded = jobResults(session.sessionManager.getEntries()).get(call.toolCallId)?.result.details;
+				if (!isTaskToolDetails(recorded)) throw new Error("No terminal task job_result");
+				expect(recorded.results).toEqual([]);
+				expect(recorded.progress?.map(row => row.agent)).toEqual(roles);
+				if (mode === "reviewer") {
+					expect(h.calls).toEqual([haiku]);
+					expect(recorded.async?.state).toBe("failed");
+					expect(recorded.progress?.[0]?.managed).toEqual({ state: "failed", served: null });
+					return;
+				}
+				expect(recorded.async?.state).toBe("completed");
+				expect(recorded.progress?.map(row => row.managed)).toEqual([
+					{ state: "verified", served: { route: `anthropic/${haiku}`, level: "low" } },
+					{ state: "verified", served: { route: `anthropic/${haiku}`, level: "medium" } },
+				]);
+				const first = recorded.progress![0]!;
+				const wake = run.mock.calls.find(([options]) => options.id === first.id)?.[0].onWakeJob;
+				wake?.({ jobId: "later", state: "running", text: "Later work", progress: { ...first, status: "running" } });
+				expect(latest?.async?.jobId).toBe("later");
+				expect(latest?.progress?.some(row => row.managed !== undefined)).toBe(false);
+				expect(first.managed?.state).toBe("verified");
+			}, 15_000);
+		}
+	});
+
 	it("blocks an auxiliary POST that bypasses payload approval, even to the right route", async () => {
 		const h = await harness("dialect");
 		const model = h.models[1]!;

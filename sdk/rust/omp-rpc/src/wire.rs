@@ -3457,6 +3457,9 @@ pub struct SessionState {
 	/// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
 	#[serde(rename = "managedRouting", default, skip_serializing_if = "Option::is_none")]
 	pub managed_routing: Option<i64>,
+	/// Host-only execution protocol; absent on chat workers.
+	#[serde(rename = "managedTasks", default, skip_serializing_if = "Option::is_none")]
+	pub managed_tasks: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4781,6 +4784,15 @@ pub struct ReadyEvent {
 	/// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
 	#[serde(rename = "managedRouting", default, skip_serializing_if = "Option::is_none")]
 	pub managed_routing: Option<i64>,
+	/// Host-only execution protocol; absent on chat workers.
+	#[serde(rename = "managedTasks", default, skip_serializing_if = "Option::is_none")]
+	pub managed_tasks: Option<i64>,
+	/// The execution root's native id, not the shard envelope id.
+	#[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
+	pub session_id: Option<String>,
+	/// Private journal of the execution root.
+	#[serde(rename = "sessionFile", default, skip_serializing_if = "Option::is_none")]
+	pub session_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

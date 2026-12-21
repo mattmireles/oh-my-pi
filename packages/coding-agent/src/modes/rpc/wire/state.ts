@@ -214,6 +214,7 @@ export const stateDefs = {
 			"number.integer",
 			"Managed subagent routing protocol version; present only when launched with `--subagent-policy`.",
 		),
+		"managedTasks?": doc("number.integer", "Host-only execution protocol; absent on chat workers."),
 	},
 
 	PublishedShellJob: {

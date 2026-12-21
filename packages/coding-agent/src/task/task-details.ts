@@ -225,6 +225,8 @@ export type AgentStreaming =
 export interface AgentProgress extends WireAgentProgress {
 	agentSource: AgentSource;
 	assignment?: string;
+	/** Original async spawn only. AgentSession persists its terminal task update as job_result, not as a SingleResult. */
+	managed?: Pick<ManagedResultBlock, "state" | "served">;
 	/**
 	 * What the model is producing now, while a response streams. A call it finished writing stays
 	 * until it starts running ({@link currentTool}); reasoning and prose clear when the response ends.

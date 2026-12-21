@@ -993,7 +993,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	}
 
 	#isBatchEnabled(): boolean {
-		return cfgTaskBatch.get(this.session.settings);
+		// The private host batch is independent of the model-facing schema.
+		return cfgTaskBatch.get(this.session.settings) ||
+			((this.session.taskDepth ?? 0) === 0 && managedRootFor(this.session)?.executionOnly === true);
 	}
 
 	#isStructured(): boolean {
@@ -1247,6 +1249,12 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		// Schema defaults fill `agent` for model calls, but internal callers
 		// and stale transcripts can bypass arktype. `spawnParamsFor` resolves each
 		// item's agent type against the session's actual default agent.
+		const managedRoot = managedRootFor(this.session);
+		if (managedRoot?.executionOnly) {
+			const admission = managedRoot.tasks.get(toolCallId);
+			if (!admission || (this.session.taskDepth ?? 0) !== 0) return createTaskModeError("No active host task.");
+			admission.consume(rawParams);
+		}
 		const defaultAgent = this.#defaultAgent();
 		const batchEnabled = this.#isBatchEnabled();
 		const plan = planSpawns(
@@ -1305,7 +1313,6 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		}
 		const policies = preflights.map(preflight => preflight.policy!);
 		// Managed: one dispatch decides every item, and every hook ran, before any item starts.
-		const managedRoot = managedRootFor(this.session);
 		if (managedRoot) {
 			try {
 				const prepared = await prepareManagedSubagents({
@@ -1330,7 +1337,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				);
 			}
 		}
-		const itemBlocking = policies.map(policy => policy.effectiveAgent.blocking === true);
+		const forceInline = managedRoot?.executionOnly === true;
+		const itemBlocking = policies.map(policy => forceInline || policy.effectiveAgent.blocking === true);
 
 		// Execution mode is per item: an item whose agent type declares
 		// `blocking: true` runs inline on this turn (the parent waits on its
@@ -1461,7 +1469,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		const buildAsyncDetails = (jobId = primaryJobId): TaskToolDetails => {
 			const progress = spawns.map(spawn => {
 				const wake = wakeRuns.get(spawn.agentId);
-				return wake ? { ...wake.progress, status: wake.state } : { ...spawn.progress };
+				const row = wake ? { ...wake.progress, status: wake.state } : { ...spawn.progress };
+				// A wake reuses the task card, never the first run's receipt (including sibling rows).
+				if (wakeRuns.size && row.managed) delete row.managed;
+				return row;
 			});
 			return {
 				projectAgentsDir: syncProjectAgentsDir,
@@ -1868,6 +1879,12 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						singleResult.exitCode !== 0 ||
 						singleResult.error !== undefined;
 					progress.status = singleResult?.aborted ? "aborted" : resultFailed ? "failed" : "completed";
+					// Async jobs intentionally keep results empty. Only the settled native verdict
+					// belongs on this spawn's job_result, never raw evidence, usage or the authorization.
+					if (managed && singleResult?.managed && singleResult.id === agentId && singleResult.index === progress.index) {
+						const { state, served } = singleResult.managed;
+						progress.managed = { state, served };
+					}
 					progress.durationMs = singleResult?.durationMs ?? Math.max(0, Date.now() - startedAt);
 					progress.tokens = singleResult?.tokens ?? 0;
 					progress.requests = singleResult?.requests ?? 0;

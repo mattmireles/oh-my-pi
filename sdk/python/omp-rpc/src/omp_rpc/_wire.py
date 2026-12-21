@@ -141,14 +141,16 @@ _SLOW_MODE_SCOPE_VALUES: Final[frozenset[str]] = frozenset({"session", "global"}
 _decode_slow_mode_scope = cast("Decoder[SlowModeScope]", literal(_SLOW_MODE_SCOPE_VALUES))
 
 
-SubscriptionLimitStatus: TypeAlias = Literal["ok", "warning", "exhausted", "blocked", "unknown"]
-"""`blocked`: a provider refusal holds the account until its reset. `exhausted`: the provider said so or the amounts are used up."""
-_SUBSCRIPTION_LIMIT_STATUS_VALUES: Final[frozenset[str]] = frozenset({"ok", "warning", "exhausted", "blocked", "unknown"})
-_decode_subscription_limit_status = cast("Decoder[SubscriptionLimitStatus]", literal(_SUBSCRIPTION_LIMIT_STATUS_VALUES))
 AdvisorStatus: TypeAlias = Literal["running", "paused", "quota_exhausted", "error", "no_model"]
 """`paused`: turned off in the advisor roster (`enabled: false`). The process-wide `/pause` gate is not an advisor status."""
 _ADVISOR_STATUS_VALUES: Final[frozenset[str]] = frozenset({"running", "paused", "quota_exhausted", "error", "no_model"})
 _decode_advisor_status = cast("Decoder[AdvisorStatus]", literal(_ADVISOR_STATUS_VALUES))
+
+
+SubscriptionLimitStatus: TypeAlias = Literal["ok", "warning", "exhausted", "blocked", "unknown"]
+"""`blocked`: a provider refusal holds the account until its reset. `exhausted`: the provider said so or the amounts are used up."""
+_SUBSCRIPTION_LIMIT_STATUS_VALUES: Final[frozenset[str]] = frozenset({"ok", "warning", "exhausted", "blocked", "unknown"})
+_decode_subscription_limit_status = cast("Decoder[SubscriptionLimitStatus]", literal(_SUBSCRIPTION_LIMIT_STATUS_VALUES))
 
 
 BtwStatus: TypeAlias = Literal["running", "complete", "cancelled", "error", "interrupted"]
@@ -771,6 +773,8 @@ class SessionState:
     """Current goal mode; null when the session has no goal."""
     managed_routing: int | None = None
     """Managed subagent routing protocol version; present only when launched with `--subagent-policy`."""
+    managed_tasks: int | None = None
+    """Host-only execution protocol; absent on chat workers."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1593,6 +1597,12 @@ class ReadyEvent:
     """`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."""
     managed_routing: int | None = None
     """Managed subagent routing protocol version; present only when launched with `--subagent-policy`."""
+    managed_tasks: int | None = None
+    """Host-only execution protocol; absent on chat workers."""
+    session_id: str | None = None
+    """The execution root's native id, not the shard envelope id."""
+    session_file: str | None = None
+    """Private journal of the execution root."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2482,6 +2492,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
         goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
         managed_routing=optional(payload, "managedRouting", decode_int, path),
+        managed_tasks=optional(payload, "managedTasks", decode_int, path),
     )
 
 
@@ -3362,6 +3373,9 @@ def parse_ready_event(value: object, path: str = "ReadyEvent") -> ReadyEvent:
         max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
         supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
         managed_routing=optional(payload, "managedRouting", decode_int, path),
+        managed_tasks=optional(payload, "managedTasks", decode_int, path),
+        session_id=optional(payload, "sessionId", decode_str, path),
+        session_file=optional(payload, "sessionFile", decode_str, path),
     )
 
 

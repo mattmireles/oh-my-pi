@@ -2770,6 +2770,8 @@ type SessionState struct {
 	Goal *GoalModeState `json:"goal"`
 	// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
 	ManagedRouting *int64 `json:"managedRouting,omitempty"`
+	// Host-only execution protocol; absent on chat workers.
+	ManagedTasks *int64 `json:"managedTasks,omitempty"`
 }
 
 func (v *SessionState) UnmarshalJSON(data []byte) error {
@@ -2821,6 +2823,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("contextUsage", &out.ContextUsage)
 	d.defaulted("goal", &out.Goal, `null`)
 	d.optional("managedRouting", &out.ManagedRouting)
+	d.optional("managedTasks", &out.ManagedTasks)
 	if d.err != nil {
 		return d.err
 	}
@@ -5600,6 +5603,12 @@ type ReadyEvent struct {
 	SupportsBashExcludeFromContext *bool `json:"supportsBashExcludeFromContext,omitempty"`
 	// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
 	ManagedRouting *int64 `json:"managedRouting,omitempty"`
+	// Host-only execution protocol; absent on chat workers.
+	ManagedTasks *int64 `json:"managedTasks,omitempty"`
+	// The execution root's native id, not the shard envelope id.
+	SessionID *string `json:"sessionId,omitempty"`
+	// Private journal of the execution root.
+	SessionFile *string `json:"sessionFile,omitempty"`
 }
 
 func (v *ReadyEvent) UnmarshalJSON(data []byte) error {
@@ -5617,6 +5626,9 @@ func (v *ReadyEvent) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("maxReassembledFrameBytes", &out.MaxReassembledFrameBytes)
 	d.optional("supportsBashExcludeFromContext", &out.SupportsBashExcludeFromContext)
 	d.optional("managedRouting", &out.ManagedRouting)
+	d.optional("managedTasks", &out.ManagedTasks)
+	d.optional("sessionId", &out.SessionID)
+	d.optional("sessionFile", &out.SessionFile)
 	if d.err != nil {
 		return d.err
 	}

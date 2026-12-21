@@ -30,6 +30,7 @@ export interface ServingVerdict {
 /** Whether `served` is exactly what `authorization` allows: route, level and no fallback. */
 function servedAsAuthorized(authorization: ManagedRouteAuthorization, served: ServedRoute): string | undefined {
 	if (served.isFallback) return `it was served by fallback routing on ${served.route}`;
+	if (served.isFallback !== false) return `no direct serving proof for ${served.route}`;
 	if (served.route !== authorization.route) {
 		return `it was served on ${served.route}, not the authorized ${authorization.route}`;
 	}

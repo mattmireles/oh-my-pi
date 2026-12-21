@@ -10,6 +10,7 @@ import {
 	ensureSqliteLockShim,
 	errorMessage,
 	hasFsCode,
+	isAmbientKeyLockEnv,
 	isEnoent,
 	isEnotdir,
 	outsideShardSession,
@@ -110,6 +111,7 @@ import { offerForeignConfigMigration, pendingForeignConfigMigration } from "./mo
 import { formatSessionContinuationNotice } from "./modes/persistence-failure";
 import type { ShardSessionFactory } from "./modes/rpc/rpc-shard";
 import { SHARD_DISABLED_FEATURES } from "./modes/rpc/rpc-shard-policy";
+import { routingProtocol } from "./task/managed/policy-argv";
 import { cfgSecretsEnabled } from "./secrets/settings";
 import { claimRpcInput } from "./modes/rpc/rpc-input";
 import type { NoticeEvent } from "./modes/rpc/wire/rpc-wire.generated";
@@ -758,6 +760,10 @@ export function shardEffectSettingsDiffering(shard: Settings, session: Settings)
 export function createShardSessionFactory(args: ShardSessionFactoryOptions): ShardSessionFactory {
 	return async (spec, shardSessionId) => {
 		const cwd = spec.cwd;
+		if (args.baseOptions.managedTasks) {
+			if (spec.model) throw new Error("Execution-only roots cannot select a model.");
+			prepareExecutionDirectory(spec.sessionDir);
+		}
 		if (await directoryIsMissing(cwd, { strict: true })) throw new Error(`Working directory does not exist: ${cwd}`);
 		const sessionBase = await args.settings.cloneForCwd(cwd);
 		// A per-process chat applies on-disk edits of its project config live; the session's own settings do the same.
@@ -780,7 +786,7 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 		return withShardSettings(nextSettings, async () => {
 			const hydrateStartupModelCaches = args.modelRegistry.createStartupModelCacheHydrator();
 			const nextOptions: CreateAgentSessionOptions = { ...args.baseOptions, hydrateStartupModelCaches };
-			if (args.parsedArgs.models === undefined) {
+			if (!nextOptions.managedTasks && args.parsedArgs.models === undefined) {
 				const scope = await resolveScopedModels(
 					args.parsedArgs,
 					args.modelRegistry,
@@ -885,13 +891,13 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 				if (!session.model && (spec.model || args.parsedArgs.model)) {
 					throw new Error(noModelMessage);
 				}
-				session.validateRetryFallbackChains();
+				if (!nextOptions.managedTasks) session.validateRetryFallbackChains();
 				session.setScopedModelsRefresher(async () => {
 					await rebuildScopedModels(session, args.parsedArgs, args.modelRegistry, nextSettings);
 				});
-				watchScopedModelSettings(session, args.parsedArgs, args.modelRegistry, nextSettings);
+				if (!nextOptions.managedTasks) watchScopedModelSettings(session, args.parsedArgs, args.modelRegistry, nextSettings);
 				const configuredScope = args.parsedArgs.models ?? cfgEnabledModels.get(nextSettings);
-				if (configuredScope.length > 0) {
+				if (!nextOptions.managedTasks && configuredScope.length > 0) {
 					await rebuildScopedModels(session, args.parsedArgs, args.modelRegistry, nextSettings);
 					void rebuildScopedModelsAfterDiscovery(session, args.parsedArgs, args.modelRegistry, nextSettings).catch(
 						error => logger.warn("Scoped model rebuild after discovery failed", { error: String(error) }),
@@ -906,7 +912,9 @@ export function createShardSessionFactory(args: ShardSessionFactoryOptions): Sha
 				setToolUIContext: created.setToolUIContext,
 				subagentEventBus,
 				mcpManager: created.mcpManager,
-				modelFallbackMessage: created.modelFallbackMessage ?? (!session.model ? noModelMessage : undefined),
+				modelFallbackMessage: nextOptions.managedTasks
+					? undefined
+					: created.modelFallbackMessage ?? (!session.model ? noModelMessage : undefined),
 			};
 		}).catch(error => {
 			sessionBase.stopWatching();
@@ -1910,9 +1918,9 @@ export async function buildSessionOptions(
 	if (parsed.noPrewalk && (parsed.prewalk || parsed.prewalkInto !== undefined)) {
 		throw new Error("--no-prewalk cannot be combined with --prewalk or --prewalk-into");
 	}
-	options.suppressAutoPrewalk = parsed.noPrewalk;
+	options.suppressAutoPrewalk = parsed.managedTasks ? true : parsed.noPrewalk;
 	const explicitPrewalk = parsed.prewalk === true || parsed.prewalkInto !== undefined;
-	const prewalkEnabled = parsed.noPrewalk
+	const prewalkEnabled = options.suppressAutoPrewalk
 		? false
 		: explicitPrewalk
 			? true
@@ -1974,7 +1982,7 @@ export async function buildSessionOptions(
 		options.planYolo = { target: resolved.model, thinkingLevel: resolved.thinkingLevel };
 	}
 
-	applyStartupScopedModels(options, parsed, scopedModels, activeSettings, restoringSession);
+	if (!parsed.managedTasks) applyStartupScopedModels(options, parsed, scopedModels, activeSettings, restoringSession);
 
 	// First-input titling and replan-driven title refresh both read this one field.
 	if (titleSystemPrompt) options.titleSystemPrompt = titleSystemPrompt;
@@ -1994,6 +2002,7 @@ export async function buildSessionOptions(
 		options.requireYieldTool = true;
 	}
 	if (parsed.subagentPolicy) options.subagentPolicy = parsed.subagentPolicy;
+	if (parsed.managedTasks) options.managedTasks = parsed.managedTasks;
 	if (parsed.noLsp) options.enableLsp = false;
 	if (parsed.noSkills) {
 		options.skills = [];
@@ -2034,6 +2043,23 @@ export async function disposeSessionQuietly(session: AgentSession): Promise<void
 	await session.dispose().catch(() => undefined);
 }
 
+/** Only the trusted launch (or the shard's open envelope) supplies this directory. */
+function prepareExecutionDirectory(dir: string | undefined): void {
+	const managed = dir && path.isAbsolute(dir) ? path.resolve(dir) : undefined;
+	const chat = managed && path.dirname(managed);
+	if (
+		!managed || !chat || path.basename(managed) !== "managed" ||
+		!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(path.basename(chat)) ||
+		path.basename(path.dirname(chat)) !== "sessions"
+	) throw new CliUsageError("Managed tasks require a private sessions/<chat UUID>/managed directory.");
+	// The host owns the tree. Never create directories at a shard client's chosen path.
+	for (const directory of [path.dirname(chat), chat, managed]) {
+		const stat = fsSync.lstatSync(directory);
+		if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & (directory === managed ? 0o077 : 0o022)))
+			throw new CliUsageError("Managed tasks require a private session directory.");
+	}
+}
+
 export async function runRootCommand(
 	parsedArgs: Args,
 	rawArgs: string[],
@@ -2072,6 +2098,31 @@ export async function runRootCommand(
 			process.exit(0);
 		}
 
+		if (parsedArgs.managedTasks) {
+			const policy = parsedArgs.subagentPolicy;
+			if (
+				(parsedArgs.mode !== "rpc-ui" && parsedArgs.mode !== "rpc-shard") ||
+				!policy || "blocked" in policy || routingProtocol(policy) !== 2 || !path.isAbsolute(policy[0]!) ||
+				policy.includes("--managed-tasks") ||
+				!parsedArgs.offline || !isAmbientKeyLockEnv() || parsedArgs.noUi || parsedArgs.noSession ||
+				parsedArgs.model || parsedArgs.models || parsedArgs.provider || parsedArgs.preset || parsedArgs.apiKey ||
+				parsedArgs.smol || parsedArgs.slow || parsedArgs.prewalk || parsedArgs.prewalkInto || parsedArgs.planYolo ||
+				parsedArgs.providerSessionId || parsedArgs.providerPromptCacheKey || parsedArgs.addDir?.length ||
+				parsedArgs.continue || parsedArgs.fork || parsedArgs.restore || parsedArgs.resume === true ||
+				parsedArgs.fromClaude || parsedArgs.fromCodex || parsedArgs.fromAgy || parsedArgs.sessionId ||
+				parsedArgs.messages.length || parsedArgs.goal || parsedArgs.join || parsedArgs.outputSchema
+			) throw new CliUsageError("Managed tasks require an offline, ambient-key-blocked protocol 2 RPC UI host without a parent model.");
+			if (parsedArgs.mode !== "rpc-shard") {
+				prepareExecutionDirectory(parsedArgs.sessionDir);
+				if (parsedArgs.resume) {
+					const stat = fsSync.lstatSync(parsedArgs.resume);
+					if (
+						path.dirname(parsedArgs.resume) !== path.resolve(parsedArgs.sessionDir!) || !stat.isFile() ||
+						stat.uid !== process.getuid?.() || stat.nlink !== 1 || (stat.mode & 0o077)
+					) throw new CliUsageError("Resume the exact managed execution file in this chat.");
+				}
+			}
+		}
 		if (parsedArgs.mode === "rpc-shard") {
 			// A shard serves sessions its clients open; none of these name a session or a directory of the shard.
 			const sessionFlag = parsedArgs.continue
@@ -2094,7 +2145,7 @@ export async function runRootCommand(
 		}
 		// A pending invalid `--mode` leaves `mode` unset: the post-extension recheck reports it first.
 		if (parsedArgs.invalidFlagValues.length === 0) rejectNoUiWithoutRpc(parsedArgs);
-		if (!parsedArgs.help && !isBunTestRuntime()) {
+		if (!parsedArgs.help && !parsedArgs.managedTasks && !isBunTestRuntime()) {
 			syncRelayInstallsOnStartup();
 			// Sessions answer `omp debug <action> <pid>`; one-shot subcommands never advertise it.
 			registerDebugSignal();
@@ -2262,7 +2313,7 @@ export async function runRootCommand(
 		let hydrateLaunchModelCaches = modelRegistry.createStartupModelCacheHydrator();
 		// ACP's settings-derived scope belongs to each session/new workspace.
 		const resolveStartupScopedModels = () =>
-			mode === "acp" && parsedArgs.models === undefined
+			parsedArgs.managedTasks || (mode === "acp" && parsedArgs.models === undefined)
 				? Promise.resolve([])
 				: resolveScopedModels(parsedArgs, modelRegistry, settingsInstance, hydrateLaunchModelCaches);
 		let scopedModels = await logger.time("resolveModelScope", resolveStartupScopedModels);
@@ -2344,6 +2395,11 @@ export async function runRootCommand(
 					),
 		);
 		const autoResumed = !explicitSessionSelection && parsedArgs.continue === true;
+		if (parsedArgs.managedTasks && parsedArgs.resume &&
+			(!sessionManager || sessionManager.getSessionFile() !== parsedArgs.resume ||
+				!sessionManager.getEntries().some(entry => entry.type === "custom" && entry.customType === "managed-execution") ||
+				fsSync.realpathSync(sessionManager.getCwd()) !== fsSync.realpathSync(cwd)))
+			throw new CliUsageError("The execution session or workspace changed.");
 
 		/** Moves startup into a resumed session's recorded project, re-resolving its settings-derived scope. */
 		const adoptResumedProject = async (manager: SessionManager, recordedCwd: string | undefined) => {
@@ -2486,7 +2542,7 @@ export async function runRootCommand(
 				printMode: !isInteractive && !isProtocolMode,
 				autoTitle: isInteractive,
 				showsTitle: isProtocolMode,
-				deferHintCompression: isInteractive,
+				deferHintCompression: isInteractive || !!parsedArgs.managedTasks,
 				settings: settingsInstance,
 				telemetry: startupTelemetry,
 				topLevelExtensions: startupTopLevelExtensions,
@@ -2573,7 +2629,7 @@ export async function runRootCommand(
 				shardExtensionSources: {},
 			});
 			// Marketplace auto-update is shard-wide work: it runs once here, outside any session's scope.
-			scheduleMarketplaceAutoUpdate(marketplaceAutoUpdateOptions);
+			if (!parsedArgs.managedTasks) scheduleMarketplaceAutoUpdate(marketplaceAutoUpdateOptions);
 			// New sessions clone the shard's settings at open, so on-disk config edits reach the sessions
 			// opened after them (never one already open).
 			settingsInstance.startWatching();
@@ -2795,10 +2851,10 @@ export async function runRootCommand(
 			startDeferredInteractiveWork,
 		} = createdSession;
 		// Long-lived hosts join the agent mesh; an RPC client (e.g. a web UI) stands in for the user.
-		if (isInteractive || isRpcMode(mode)) {
+		if (!parsedArgs.managedTasks && (isInteractive || isRpcMode(mode))) {
 			session.addDisposer(bindAgentMesh(sessionOptions.cwd ?? getProjectDir(), settingsInstance, session));
 		}
-		if (!isInteractive) session.validateRetryFallbackChains();
+		if (!isInteractive && !parsedArgs.managedTasks) session.validateRetryFallbackChains();
 
 		const sessionToolNames = session.getAllToolNames();
 		try {
@@ -2823,8 +2879,10 @@ export async function runRootCommand(
 			}
 			throw error;
 		}
-		recordSessionActivation(session.sessionManager);
-		scheduleMarketplaceAutoUpdate(marketplaceAutoUpdateOptions);
+		if (!parsedArgs.managedTasks) {
+			recordSessionActivation(session.sessionManager);
+			scheduleMarketplaceAutoUpdate(marketplaceAutoUpdateOptions);
+		}
 
 		// Cold revive: a `parked` subagent restored from disk has no in-memory reviver, so install one bound to
 		// this top-level session that rebuilds it from its JSONL. Not in ACP: one global factory cannot serve
@@ -2912,7 +2970,7 @@ export async function runRootCommand(
 		session.setScopedModelsRefresher(async () => {
 			await rebuildScopedModels(session, parsedArgs, modelRegistry, settingsInstance);
 		});
-		watchScopedModelSettings(session, parsedArgs, modelRegistry, settingsInstance);
+		if (!parsedArgs.managedTasks) watchScopedModelSettings(session, parsedArgs, modelRegistry, settingsInstance);
 
 		// Only a resumed session can start with unsaved role edits to its preset.
 		const modelPresetWarning = unsavedModelPresetWarning(session.settings);
@@ -2935,7 +2993,7 @@ export async function runRootCommand(
 		// sessions opened via `shard_open` follow the same rule.
 		if (isRpcMode(mode) && !parsedArgs.model && !session.model) {
 			if (modelRegistryError) writeStartupWarning(modelRegistryError.message);
-			writeStartupWarning(modelFallbackMessage || "No models available.");
+			if (!parsedArgs.managedTasks) writeStartupWarning(modelFallbackMessage || "No models available.");
 		} else if (!isInteractive && !session.model) {
 			if (modelRegistryError) process.stderr.write(`${chalk.red(modelRegistryError.message)}\n\n`);
 			process.stderr.write(`${chalk.red(modelFallbackMessage || "No models available.")}\n`);

@@ -34,6 +34,8 @@ type RpcSubagentOutput = (frame: RpcSubagentFrame) => void;
 
 /** What the roster needs of the session it serves, read live (the session changes under it). */
 export interface RpcSubagentSessionSource {
+	/** A host execution root has no parent turn to project progress through. */
+	executionOnly?: boolean;
 	/** The session's current transcript file. */
 	sessionFile(): string | undefined;
 	/** The session's registry agent id (`main`, or `shard:<id>` in a shard); restored top-level subagents are its children. */
@@ -254,6 +256,7 @@ export class RpcSubagentRegistry {
 		this.#observabilityBus = observabilityBus;
 		this.#output = output;
 		this.#session = session;
+		if (session.executionOnly) this.#subscriptionLevel = "progress";
 		this.#unsubscribers.push(
 			observabilityBus.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, data => {
 				this.handleLifecycle(data as SubagentLifecyclePayload);

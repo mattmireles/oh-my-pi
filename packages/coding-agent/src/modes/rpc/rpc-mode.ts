@@ -120,6 +120,7 @@ import { RpcPlanController } from "./rpc-plan";
 import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
 import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
 import { RpcLiveBridge, type RpcLiveSessionFactory } from "./rpc-live";
+import { RpcManagedTasks } from "./rpc-managed-tasks";
 import { RpcOutputWriter, streamDeltaOf } from "./rpc-output";
 import {
 	RpcExtensionUserMessageTracker,
@@ -509,7 +510,7 @@ export function dispatchRpcControlFrame(parsed: unknown, deps: RpcInputFrameDeps
  * the `navigate_tree` whose summary it stops.
  * A Set, not a Record: `type` is untrusted input and must not hit prototype keys.
  */
-const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
+const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<string>([
 	"bash",
 	"predict_word",
 	"live_start",
@@ -1984,6 +1985,10 @@ async function serveRpcSessionFlow(
 	process.env.PI_NOTIFICATIONS = "off";
 
 	const frameEncoder = new RpcFrameEncoder(transport?.reserveBytes ?? 0);
+	const root = managedRootById(session.sessionId);
+	const tasks = root?.executionOnly ? await RpcManagedTasks.open(session, root) : undefined;
+	if (tasks && (!subagentEventBus || !setToolUIContext || headless))
+		throw new Error("A managed task worker needs lifecycle and approval channels.");
 	// The writer can fail before the bridge is constructed.
 	let dictationBridge: RpcDictationBridge | undefined = undefined;
 	let outputWriter: Pick<RpcOutputWriter, "write" | "writeDelta" | "close">;
@@ -2003,6 +2008,7 @@ async function serveRpcSessionFlow(
 		const stdout =
 			process.platform === "win32" ? fs.createWriteStream("", { fd: 1, autoClose: false }) : process.stdout;
 		outputWriter = new RpcOutputWriter(stdout, failure => {
+			tasks?.close();
 			logger.error("RPC output delivery failed", { error: String(failure) });
 			dictationBridge?.dispose();
 			void session
@@ -2020,7 +2026,8 @@ async function serveRpcSessionFlow(
 			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
 			supportsBashExcludeFromContext: true,
 			capabilities: { durableMessageIds: true, pendingInteractions: true, inputCancellation: true },
-			managedRouting: managedRootById(session.sessionId)?.protocol,
+			managedRouting: root?.protocol,
+			...(tasks && { managedTasks: 1, sessionId: session.sessionId, sessionFile: session.sessionFile }),
 		}),
 	);
 	const encodeFrames = (frame: object) => frameEncoder.encodeFrames(frame);
@@ -2139,6 +2146,7 @@ async function serveRpcSessionFlow(
 		? new RpcSubagentRegistry(subagentEventBus, output, {
 				sessionFile: () => session.sessionFile,
 				agentId: () => session.getAgentId(),
+				executionOnly: !!tasks,
 			})
 		: undefined;
 
@@ -2387,7 +2395,7 @@ async function serveRpcSessionFlow(
 		} else if (heldFrames) {
 			heldFrames.push(parsed);
 		} else {
-			inputDispatcher.dispatch(parsed);
+			dispatchIncoming(parsed);
 		}
 	};
 	// A transport error during startup must not be an unhandled rejection; the final await below still throws it.
@@ -2397,6 +2405,7 @@ async function serveRpcSessionFlow(
 		? transport.frames(receiveFrame, reportParseError)
 		: readRpcInputFrames(options.input ?? claimRpcInput(), receiveFrame, reportParseError);
 	const rejectStartupDialogs = (): void => {
+		tasks?.close();
 		if (heldFrames) pendingExtensionRequests.rejectAll("RPC client disconnected during startup");
 	};
 	inputRead.then(rejectStartupDialogs, rejectStartupDialogs);
@@ -2448,6 +2457,7 @@ async function serveRpcSessionFlow(
 		},
 		onShutdown: () => {
 			shutdownState.requested = true;
+			tasks?.close();
 			dictationBridge.dispose();
 		},
 		trackAgentInvokingMessage: task => {
@@ -3102,8 +3112,8 @@ async function serveRpcSessionFlow(
 						? advisorOverview.advisors.map(({ name, status, model }) => ({ name, status, model }))
 						: [],
 					messageCount: session.messages.length,
-					systemPrompt: session.systemPrompt,
-					dumpTools: session.agent.state.tools.map(tool => ({
+					systemPrompt: tasks ? [] : session.systemPrompt,
+					dumpTools: tasks ? [] : session.agent.state.tools.map(tool => ({
 						name: tool.name,
 						description: tool.description,
 						parameters: toolWireSchema(tool),
@@ -3112,7 +3122,9 @@ async function serveRpcSessionFlow(
 					contextUsage: session.getContextUsage(),
 					goal: session.getGoalModeState() ?? null,
 					managedRouting: managedRootById(session.sessionId)?.protocol,
+					...(tasks && { managedTasks: 1 as const }),
 				};
+				tasks?.stateReported();
 				return success(id, "get_state", state);
 			}
 
@@ -3802,7 +3814,7 @@ async function serveRpcSessionFlow(
 			}
 
 			default: {
-				const unknownCommand = command as { type: string };
+				const unknownCommand = command as { id?: string; type: string };
 				return error(id, unknownCommand.type, `Unknown command: ${unknownCommand.type}`);
 			}
 		}
@@ -3847,6 +3859,9 @@ async function serveRpcSessionFlow(
 		acceptInput: command => inputGate.accept(command),
 	});
 
+	const dispatchIncoming = (parsed: unknown) => {
+		if (!tasks?.handle(parsed, output, job => shutdownCoordinator.track(job))) inputDispatcher.dispatch(parsed);
+	};
 	// Startup is over: run the frames held back meanwhile, then every later frame, through the dispatcher.
 	// Side-channel frames dispatch immediately, ordinary commands serialize through inputDispatcher, and bash
 	// remains background-dispatched so abort_bash can overtake it. readRpcInputFrames reads line-by-line so a
@@ -3854,7 +3869,7 @@ async function serveRpcSessionFlow(
 	// the reader and killing the whole process (issue #5194).
 	const held = heldFrames;
 	heldFrames = undefined;
-	for (const parsed of held) inputDispatcher.dispatch(parsed);
+	for (const parsed of held) dispatchIncoming(parsed);
 	await inputRead;
 
 	// stdin closed — RPC client is gone. Fail pending side-channel requests

@@ -1200,6 +1200,11 @@ export async function runStructuredSubagent(
 		ended = false;
 		watchAttempt();
 		const authorization = managed.authorization as ManagedRouteAuthorization;
+		if (managed.root.executionOnly) {
+			if (!managed.attempt) throw new ManagedRoutingError("No durable replacement attempt.");
+			await managed.root.journal.assignChild(managed.attempt.id, id, child);
+			signal.throwIfAborted();
+		}
 		managed.root.children.set(id, authorization);
 		return authorization;
 	};
@@ -1235,11 +1240,18 @@ export async function runStructuredSubagent(
 		const block = await finish(done.result);
 		if (managed) done.policy = managed.policy;
 		if (block) done.result.managed = block;
+		// Snapshot native evidence before an extension's tool_result hook can rewrite details.
+		if (managed?.root.executionOnly && managed.attempt)
+			managed.root.tasks.get(managed.attempt.call)?.settled(done.result);
 		return done;
 	} catch (error) {
 		const settled = error instanceof StructuredSubagentError ? error.result : undefined;
 		const block = await finish(settled, error instanceof Error ? error.message : String(error));
-		if (block && settled) settled.managed = block;
+		if (block && settled) {
+			settled.managed = block;
+			if (managed?.root.executionOnly && managed.attempt)
+				managed.root.tasks.get(managed.attempt.call)?.settled(settled);
+		}
 		throw error;
 	}
 }
@@ -1290,6 +1302,13 @@ async function runPreparedSubagent(
 		await refreshSkillsForAutoload(request.session, policy.agent);
 		const baseOptions = buildExecutorOptions(request, policy, lease, id);
 		if (managed) {
+			if (managed.root.executionOnly) {
+				request.signal?.throwIfAborted();
+				if (!managed.attempt) throw new ManagedRoutingError("No durable managed task attempt.");
+				// A missing description would send the private assignment through a tiny-model label call.
+				baseOptions.description = policy.agentName;
+				managed.root.tasks.get(managed.attempt.call)?.check();
+			}
 			baseOptions.managedAuthorization = managed.authorization;
 			baseOptions.replaceRejected = hooks.replaceRejected;
 			baseOptions.onFirstChatDispatch = hooks.onFirstChatDispatch;
@@ -1304,6 +1323,7 @@ async function runPreparedSubagent(
 		// does not keep it), so its transcript outlives the delivered result for as long as it can be revived.
 		if (temporaryHolds) baseOptions.onRelease = temporaryHolds.releaseAgent;
 		baseOptions.planReference = await loadPlanReference(request, policy);
+		if (managed?.root.executionOnly) request.signal?.throwIfAborted();
 		let isolationContext: IsolationContext | null = null;
 		if (policy.isIsolated) {
 			try {

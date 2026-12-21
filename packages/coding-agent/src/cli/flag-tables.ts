@@ -249,6 +249,10 @@ export const STRING_SETTERS: Record<string, StringSetter> = {
 	"--output-schema-mode": oneOf("outputSchemaMode", OUTPUT_SCHEMA_MODES),
 	/** Trusted host routing policy: a JSON argv array (absolute executable first) or `{"blocked":reason}`; see `task/managed`. */
 	"--subagent-policy": assign("subagentPolicy", withFlagError(parseSubagentPolicy)),
+	"--managed-tasks": (result, value) => {
+		if (value !== "1" || result.managedTasks !== undefined) throw new CliUsageError("Expected --managed-tasks 1 once.");
+		result.managedTasks = 1;
+	},
 };
 
 const setResume: OptionalFlagConfig["set"] = (result, value) => {

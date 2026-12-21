@@ -242,6 +242,13 @@ export async function finishManagedSpawn(
 	const verdict = result
 		? judgeServing(authorization, result)
 		: { state: "failed" as const, reason: outcome.failure ?? "the attempt ended without a result" };
+	if (authorization.hostTask && verdict.state === "verified") {
+		const native = attempt && root.journal.attempt(attempt.id);
+		if (!native?.spent || !native.child || native.child !== result?.managedEvidence?.sessionId) {
+			verdict.state = "unverified";
+			verdict.reason = "Missing native dispatch or mismatched child session";
+		}
+	}
 	const state: ManagedResultBlock["state"] = verdict.state;
 	const terminal = outcome.spendPossible ? "spent" : "refused-pre-spend";
 	if (root.protocol === 2) {
@@ -387,14 +394,21 @@ async function dispatchDecisions(
 	context: DispatchContext,
 	signal: AbortSignal | undefined,
 ): Promise<ManagedRouteAuthorization[]> {
-	const argv = root.argv();
+	const task = root.tasks.get(context.call);
+	const policy = root.argv();
+	// Preserve the v2 body. An older CLI cannot parse the paired launch flags,
+	// even if the installed binary changed after the host capability probe.
+	const argv = task ? [...policy.slice(0, -2), "--managed-tasks", "1", "--protocol", "2"] : policy;
+	task?.check();
 	let answer: Record<string, unknown>;
 	try {
-		answer = await runReconciledPolicyOperation(argv, payload, signal);
+		// Finish an in-flight host allocation even if revoked: we need the exact
+		// answer to release every hold without relying on a now-stale index.
+		answer = await runReconciledPolicyOperation(argv, payload, task ? undefined : signal);
 	} catch (error) {
 		if (error instanceof PolicyProtocolError) {
 			await settleHoldIds(root, holdIdsIn(error.answer), "refused-pre-spend");
-		} else if (signal?.aborted) {
+		} else if (!task && signal?.aborted) {
 			const release = runReconciledPolicyOperation(argv, payload).then(replayed =>
 				settleHoldIds(root, holdIdsIn(replayed), "refused-pre-spend"),
 			);
@@ -408,6 +422,8 @@ async function dispatchDecisions(
 	}
 	try {
 		signal?.throwIfAborted();
+		if (task && answer.managedTasks !== 1) throw new ManagedRoutingError("The policy does not support managed tasks.");
+		task?.check();
 		return authorizationsFromAnswer(answer, context);
 	} catch (error) {
 		await settleHoldIds(root, holdIdsIn(answer), "refused-pre-spend");
@@ -510,6 +526,10 @@ async function prepare(
 ): Promise<PreparedManagedSpawn[]> {
 	const { root, session, call, specs, deps, signal } = args;
 	signal?.throwIfAborted();
+	const task = root.tasks.get(call);
+	if (root.executionOnly && (!task || session.systemJob || (session.taskDepth ?? 0) !== 0))
+		throw new ManagedRoutingError("A fresh host admission is required for this work.");
+	task?.check();
 	const number = retry ? nextAttempt() : 1;
 	const cwd = session.cwd;
 	const policies: EffectiveSubagentPolicy[] = [];
@@ -576,6 +596,7 @@ async function prepare(
 				let offers = offersByAgent.get(policy.agentName);
 				if (!offers) {
 					offers = await buildAgentOffers(session, policy, root.protocol === 2);
+					if (task) offers = offers.filter(offer => offer.pool && offer.credentials);
 					offersByAgent.set(policy.agentName, offers);
 				}
 				if (root.protocol === 2 && !retry) originals.set(spec.item, offers);
@@ -627,7 +648,7 @@ async function prepare(
 				...(retry
 					? { retry: { previous: retry.previous.attempt, offers: items[0]!.offers.map(o => o.offer) } }
 					: {}),
-				sessionHarness: "omp",
+				sessionHarness: task?.origin ?? "omp",
 				binding: bindingWire,
 				items: items.map((item, position) => {
 					const wire = wireItem(item, specs[routeIndexes[position]!]!.request);
@@ -687,12 +708,15 @@ async function prepare(
 						"The plan phase was ended or changed while this batch was being authorized; nothing was started. Call begin_plan_phase again.",
 					);
 				}
+			}
+			if (binding || task) {
 				for (const index of routeIndexes) {
 					const authorization = authorizations[index];
-					const rows = specs[index]!.rows;
-					if (authorization?.kind !== "route" || !rows?.length) continue;
+					const rows = specs[index]!.rows ?? [];
+					if (authorization?.kind !== "route" || (!task && !rows.length)) continue;
 					const attempt = root.journal.beginAttempt({
 						binding,
+						taskDigest: task?.digest,
 						rows,
 						call,
 						item: specs[index]!.item,
@@ -700,7 +724,11 @@ async function prepare(
 					});
 					attempts[index] = attempt;
 					// The send gate reads the attempt's journal state through this id.
-					authorizations[index] = { ...authorization, journalAttempt: attempt.id };
+					authorizations[index] = {
+						...authorization,
+						journalAttempt: attempt.id,
+						...(task ? { hostTask: true } : {}),
+					};
 				}
 			}
 		}
@@ -715,6 +743,7 @@ async function prepare(
 			retry,
 		});
 		if (root.protocol === 2 && attempts.length) await root.journal.durable();
+		task?.check();
 		if (root.protocol === 2 && root.bindings.get(cwd) !== binding)
 			throw new ManagedRoutingError("The bound phase changed during dispatch.");
 		signal?.throwIfAborted();
@@ -825,6 +854,7 @@ export async function reauthorizeManagedChild(args: {
 	signal?: AbortSignal;
 }): Promise<ManagedRouteAuthorization> {
 	const { root, session, childId, call, item, deps, signal } = args;
+	if (root.executionOnly) throw new ManagedRoutingError("A follow-up requires a new host task.");
 	if (root.blocked !== undefined) throw new ManagedRoutingError(`Managed routing is blocked: ${root.blocked}`);
 	const prior = root.children.get(childId);
 	if (!prior) {

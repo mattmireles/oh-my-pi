@@ -31,7 +31,7 @@ import type { FileEntry, SessionEntry, SessionTreeNode } from "../../session/ses
 import type { UsageLimitState } from "../../session/usage-limit";
 import type { AvailableSlashCommandSource } from "../../slash-commands/available-commands";
 import type { ConfiguredThinkingLevel } from "../../utils/render-utils";
-import type { AgentProgress } from "../../task/task-details";
+import type { AgentProgress, SingleResult } from "../../task/task-details";
 import type { RpcModelPickerResult } from "./rpc-model-picker";
 import type { SubagentEventPayload, SubagentLifecyclePayload, SubagentProgressPayload } from "../../task";
 import type { TodoPhase } from "../../tools/details/todo";
@@ -51,6 +51,35 @@ import type { BtwHistoryRecord } from "../../session/btw-history";
  * with the block a start event opens or an end event closes (see {@link RpcDeltaAssistantMessageEvent}).
  */
 export type RpcMessageUpdates = "full" | "delta";
+
+/** Private paired-host frames; deliberately not commands offered to stock generated RPC clients. */
+export interface RpcManagedTaskParams {
+	context: string;
+	tasks: Array<{ agent: string; task: string; solutionSpace: string }>;
+}
+
+/** The handle names a native invocation, not a transport request id or a reusable child name. */
+export interface RpcManagedTaskKey {
+	toolCallId: string;
+	handle: string;
+}
+
+/** Only the host may send these on the dedicated worker's authenticated channel. */
+export type RpcManagedTaskCommand = RpcManagedTaskKey & { id: string } & (
+	| { type: "start_managed_task"; params: RpcManagedTaskParams }
+	| { type: "cancel_managed_task" }
+);
+
+/** Private, bounded projection of settled native items. Large reports remain in the child transcript. */
+export interface RpcManagedTaskResult extends RpcManagedTaskKey {
+	type: "managed_task_result";
+	status: "completed" | "failed" | "cancelled" | "interrupted";
+	results: Array<Pick<SingleResult, "index" | "id" | "agent" | "output" | "exitCode" | "truncated"> & {
+		sessionId: string;
+		managed: NonNullable<SingleResult["managed"]>;
+	}>;
+	error?: string;
+}
 
 export type RpcCommand =
 	// Protocol
@@ -301,6 +330,8 @@ export interface RpcSessionState {
 	goal: GoalModeState | null;
 	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
 	managedRouting?: number;
+	/** Only present on the host's execution-only worker. */
+	managedTasks?: 1;
 }
 
 export interface RpcAvailableSlashCommand {

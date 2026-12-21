@@ -59,6 +59,8 @@ export interface Args extends TableFlagFields {
 	outputSchemaMode?: StructuredSubagentSchemaMode;
 	/** `--subagent-policy <json argv | {"blocked":reason}>`: managed subagent routing through this host policy. */
 	subagentPolicy?: SubagentPolicy;
+	/** Trusted RPC launch only; not a profile or settings value. */
+	managedTasks?: 1;
 	messages: string[];
 	fileArgs: string[];
 	/** Extension-registered flags this parse recognized — name to value. */
@@ -159,6 +161,7 @@ const PARSE_DEPS: ParseDeps = {
 /** String flags rejecting a missing or flag-looking value, with their error. */
 const REQUIRED_VALUE_ERRORS: Readonly<Record<string, string>> = {
 	"--goal": "--goal requires an objective.",
+	"--managed-tasks": "--managed-tasks requires protocol 1.",
 	"--preset": "--preset requires a preset name.",
 	"--output-schema": "--output-schema requires a JSON Schema or a file path.",
 	"--output-schema-mode": "--output-schema-mode requires a value (strict or permissive).",
@@ -205,7 +208,6 @@ export function parseArgs(inputArgs: string[], extensionFlags?: Map<string, { ty
 		unknownFlags: new Map(),
 		unrecognizedFlags: [],
 		invalidFlagValues: [],
-		sessionDir: $env.PI_CODING_AGENT_SESSION_DIR || undefined,
 	};
 
 	// `--` ends option parsing (POSIX end-of-options); everything after it is a literal message.
@@ -234,8 +236,9 @@ export function parseArgs(inputArgs: string[], extensionFlags?: Map<string, { ty
 		const valueLike = hasValue && (inlineValue || !next.startsWith("-"));
 
 		// Extension-registered flags shadow same-named built-ins: a value-taking built-in branch would
-		// eat the user's message. `--preset` is reserved: it applies before extensions load.
-		const extFlag = arg.startsWith("--") && arg !== "--preset" ? extensionFlags?.get(arg.slice(2)) : undefined;
+		// eat the user's message. Startup and host authority flags apply before extensions load.
+		const reserved = arg === "--preset" || arg === "--managed-tasks" || arg === "--subagent-policy";
+		const extFlag = arg.startsWith("--") && !reserved ? extensionFlags?.get(arg.slice(2)) : undefined;
 		if (extFlag) {
 			// A standalone `--` stays the end-of-options marker; `--flag=--` passes a literal "--".
 			if (extFlag.type === "boolean") {
@@ -284,6 +287,8 @@ export function parseArgs(inputArgs: string[], extensionFlags?: Map<string, { ty
 		if (inlineValue && i === flagIndex) args.splice(flagIndex + 1, 1);
 	}
 
+	// A paired worker takes the execution directory only from this launch or its shard envelope.
+	if (!result.managedTasks) result.sessionDir ??= $env.PI_CODING_AGENT_SESSION_DIR || undefined;
 	const extensionCount = (result.extensions?.length ?? 0) + (result.hooks?.length ?? 0);
 	const trustedFlagSwallowed = [...(result.extensions ?? []), ...(result.hooks ?? [])].some(
 		value => value === "--trusted-extension" || value.startsWith("--trusted-extension="),

@@ -233,7 +233,13 @@ export class ShardClient {
 
 	constructor(
 		home: ShardHome,
-		options: { command?: string[]; env?: Record<string, string>; extraArgs?: string[]; useOverlay?: boolean } = {},
+		options: {
+			command?: string[];
+			env?: Record<string, string>;
+			extraArgs?: string[];
+			useOverlay?: boolean;
+			mode?: "rpc-shard" | "rpc-ui";
+		} = {},
 	) {
 		// SHARD_ENGINE_BIN runs the suite against a compiled engine binary instead of the sources.
 		const compiled = process.env.SHARD_ENGINE_BIN;
@@ -244,7 +250,7 @@ export class ShardClient {
 				...(options.useOverlay === false ? [] : ["--config", home.overlayPath]),
 				"--offline",
 				"--mode",
-				"rpc-shard",
+				options.mode ?? "rpc-shard",
 				...(options.extraArgs ?? []),
 			],
 			{ cwd: home.launchDir, env: engineEnv(home, options.env), stdin: "pipe", stdout: "pipe", stderr: "pipe" },

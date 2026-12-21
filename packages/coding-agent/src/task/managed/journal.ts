@@ -56,6 +56,8 @@ export interface ManagedAttempt {
 	item: string;
 	/** The child session, once known. */
 	child?: string;
+	/** The native registry identity reserved before execution, distinct from the served session id. */
+	agentId?: string;
 	/** Full provider route and exact level the policy authorized. */
 	route: string;
 	level?: string;
@@ -190,6 +192,14 @@ export class ManagedJournal {
 				}
 				return;
 			}
+			case "child": {
+				const attempt = this.#attempts.get(String(data.id));
+				if (attempt) {
+					attempt.agentId = String(data.agentId);
+					attempt.child = String(data.child);
+				}
+				return;
+			}
 			case "spent": {
 				const attempt = this.#attempts.get(String(data.id));
 				if (attempt) attempt.spent = true;
@@ -200,7 +210,7 @@ export class ManagedJournal {
 				if (!attempt) return;
 				attempt.state = data.state as SettlementState;
 				if (data.served !== undefined) attempt.served = data.served as ServedRoute | null;
-				if (typeof data.child === "string") attempt.child = data.child;
+				if (typeof data.child === "string") attempt.child ??= data.child;
 				if (typeof data.reason === "string") attempt.reason = data.reason;
 				return;
 			}
@@ -348,15 +358,19 @@ export class ManagedJournal {
 
 	/** Record a new attempt claiming `rows` under `authorization`; throws when a row's newest attempt cannot be replaced. */
 	beginAttempt(args: {
-		binding: ManagedPhaseBinding;
+		binding?: ManagedPhaseBinding;
+		/** Unbound execution-only work has a request digest and no phase coverage. */
+		taskDigest?: string;
 		rows: readonly number[];
 		call: string;
 		item: string;
 		authorization: ManagedRouteAuthorization;
 	}): ManagedAttempt {
 		const { binding, rows, call, item, authorization } = args;
-		const phase = phaseKey(binding);
+		if (!binding && !args.taskDigest) throw new ManagedRoutingError("Missing attempt binding.");
+		const phase = binding ? phaseKey(binding) : "task:" + call;
 		for (const ordinal of rows) {
+			if (!binding) throw new ManagedRoutingError("Cannot claim rows without a phase.");
 			if (!binding.ordinals.includes(ordinal)) {
 				throw new ManagedRoutingError(`Row ${ordinal} is not a row of phase ${binding.phase} of ${binding.path}.`);
 			}
@@ -372,9 +386,9 @@ export class ManagedJournal {
 		const attempt: ManagedAttempt = {
 			id: crypto.randomUUID(),
 			phase,
-			digest: binding.digest,
+			digest: binding?.digest ?? args.taskDigest!,
 			ordinals: [...rows],
-			generation: this.generationFor(binding, rows),
+			generation: binding ? this.generationFor(binding, rows) : authorization.attempt,
 			call,
 			item,
 			route: authorization.route,
@@ -387,6 +401,15 @@ export class ManagedJournal {
 		this.#record({ k: "attempt", attempt });
 		this.#live.add(attempt.id);
 		return { ...attempt };
+	}
+
+	/** Bind both the registry handle and the child's actual native session before its first turn. */
+	async assignChild(id: string, agentId: string, child: string): Promise<void> {
+		const attempt = this.#attempts.get(id);
+		if (!attempt || this.#stateOf(attempt) !== "active" || attempt.agentId || !child)
+			throw new ManagedRoutingError("This attempt cannot start another child.");
+		this.#record({ k: "child", id, agentId, child });
+		await this.durable();
 	}
 
 	/** The child may have spent from here on. */
