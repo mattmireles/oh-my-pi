@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { UsageLimit, UsagePoolBinding, UsagePoolGate, UsagePoolSample, UsageReport } from "@oh-my-pi/pi-ai";
+import { parseCursorIndividualUsage } from "@oh-my-pi/pi-ai/usage/cursor";
 import {
 	poolHistoryRate,
 	poolModelIds,
@@ -291,6 +292,59 @@ describe("subscription pools for a scheduler", () => {
 		expect(poolModelIds(models, [report([]), { provider: "cursor", fetchedAt: T0, limits: [] }])).toEqual({
 			anthropic: ["claude-opus-5-5", "claude-sonnet-5-5"],
 			cursor: [],
+		});
+	});
+
+	it("projects Cursor legacy monthly split pools with cycle durationMs and explicit modelIds", () => {
+		const cycleStart = Date.parse("2026-03-01T00:00:00.000Z");
+		const cycleEnd = Date.parse("2026-04-01T00:00:00.000Z");
+		const cursorReport = parseCursorIndividualUsage(
+			{
+				billingCycleStart: new Date(cycleStart).toISOString(),
+				billingCycleEnd: new Date(cycleEnd).toISOString(),
+				individualUsage: {
+					plan: { enabled: true, limit: 40000, autoPercentUsed: 15, apiPercentUsed: 65 },
+				},
+			},
+			T0,
+		);
+		expect(cursorReport).not.toBeNull();
+		const [pool] = subscriptionPools(
+			[cursorReport!],
+			[
+				binding(POOL_A, cursorReport!, {
+					gates: [
+						{ limitId: "cursor:usd:individual-auto", modelIds: ["grok-4.7-fast"] },
+						{ limitId: "cursor:usd:individual-api", modelIds: ["claude-opus-5-5"] },
+					],
+				}),
+			],
+		);
+		expect(pool).toEqual({
+			pool: POOL_A,
+			provider: "cursor",
+			limits: [
+				{
+					id: "cursor:usd:individual-auto",
+					label: "Cursor Models",
+					modelIds: ["grok-4.7-fast"],
+					durationMs: 31 * 24 * HOUR,
+					resetsAt: cycleEnd,
+					usedFraction: 0.15,
+					status: "ok",
+					fetchedAt: T0,
+				},
+				{
+					id: "cursor:usd:individual-api",
+					label: "Other Models",
+					modelIds: ["claude-opus-5-5"],
+					durationMs: 31 * 24 * HOUR,
+					resetsAt: cycleEnd,
+					usedFraction: 0.65,
+					status: "ok",
+					fetchedAt: T0,
+				},
+			],
 		});
 	});
 });

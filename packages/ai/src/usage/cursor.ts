@@ -74,6 +74,80 @@ async function fetchCursorWeeklyResetsAt(
 	return parseTimestamp(payload.planInfo.includedUsageResetsAt);
 }
 
+/**
+ * Bounds for trusting a Cursor `end - start` span as a monthly cycle length.
+ * Rejects bogus epochs, truncated partial cycles, and multi-month spans so
+ * Borg never computes false pressure or retires spent holds prematurely.
+ */
+const MIN_MONTHLY_CYCLE_MS = 20 * DAY_MS;
+const MAX_MONTHLY_CYCLE_MS = 35 * DAY_MS;
+const CYCLE_END_KEYS = ["billingCycleEnd", "endOfMonth", "resetsAt", "nextReset"] as const;
+const CYCLE_START_KEYS = ["billingCycleStart", "startOfBillingCycle", "startOfMonth"] as const;
+
+function parsePositiveTimestamp(value: unknown): number | undefined {
+	const parsed = parseTimestamp(value);
+	return parsed !== undefined && parsed > 0 ? parsed : undefined;
+}
+
+/** Advance a UTC timestamp by one calendar month, clamping day overflow (e.g. Jan 31 -> Feb 28/29). */
+function addUtcMonthClamped(startMs: number): number {
+	const start = new Date(startMs);
+	const totalMonths = start.getUTCFullYear() * 12 + start.getUTCMonth() + 1;
+	const targetYear = Math.floor(totalMonths / 12);
+	const targetMonth = totalMonths % 12;
+	const maxDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+	return Date.UTC(
+		targetYear,
+		targetMonth,
+		Math.min(start.getUTCDate(), maxDay),
+		start.getUTCHours(),
+		start.getUTCMinutes(),
+		start.getUTCSeconds(),
+		start.getUTCMilliseconds(),
+	);
+}
+
+/**
+ * Derive a legacy Cursor monthly window's reset and duration from the same cycle source.
+ * Never guesses a 30-day fallback when cycle start is missing or out of range.
+ */
+function deriveCycle(payload: Record<string, unknown>): { resetsAt?: number; durationMs?: number } {
+	let end: number | undefined;
+	for (const key of CYCLE_END_KEYS) {
+		const parsed = parsePositiveTimestamp(payload[key]);
+		if (parsed !== undefined) {
+			end = parsed;
+			break;
+		}
+	}
+
+	let start: number | undefined;
+	for (const key of CYCLE_START_KEYS) {
+		const parsed = parsePositiveTimestamp(payload[key]);
+		if (parsed !== undefined) {
+			start = parsed;
+			break;
+		}
+	}
+
+	if (end !== undefined) {
+		if (start !== undefined) {
+			const durationMs = end - start;
+			if (durationMs >= MIN_MONTHLY_CYCLE_MS && durationMs <= MAX_MONTHLY_CYCLE_MS) {
+				return { resetsAt: end, durationMs };
+			}
+		}
+		return { resetsAt: end };
+	}
+
+	if (start !== undefined) {
+		const resetsAt = addUtcMonthClamped(start);
+		return { resetsAt, durationMs: resetsAt - start };
+	}
+
+	return {};
+}
+
 function deriveResetsAt(payload: Record<string, unknown>): number | undefined {
 	const endKeys = ["billingCycleEnd", "endOfMonth", "resetsAt", "nextReset"];
 	for (const key of endKeys) {
@@ -339,12 +413,6 @@ export function parseCursorIndividualUsage(
 		return null;
 	}
 
-	const resetsAt = deriveResetsAt(payload);
-	const window: UsageWindow = {
-		id: "monthly",
-		label: "Monthly",
-		...(resetsAt !== undefined ? { resetsAt } : {}),
-	};
 	if (isUnifiedMembership(payload)) {
 		const limits = parseUnifiedUsage(payload.individualUsage, weeklyResetsAt);
 		if (limits.length === 0) return null;
@@ -355,6 +423,14 @@ export function parseCursorIndividualUsage(
 			raw: payload,
 		};
 	}
+
+	const cycle = deriveCycle(payload);
+	const window: UsageWindow = {
+		id: "monthly",
+		label: "Monthly",
+		...(cycle.durationMs !== undefined ? { durationMs: cycle.durationMs } : {}),
+		...(cycle.resetsAt !== undefined ? { resetsAt: cycle.resetsAt } : {}),
+	};
 	const limits: UsageLimit[] = [];
 
 	const overall = isRecord(payload.individualUsage.overall) ? payload.individualUsage.overall : null;

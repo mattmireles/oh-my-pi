@@ -9,8 +9,9 @@ import {
 	type OAuthCredential,
 	SqliteAuthCredentialStore,
 } from "@oh-my-pi/pi-ai/auth-storage";
-import type { UsageFetchParams, UsageLimit, UsageReport } from "@oh-my-pi/pi-ai/usage";
+import type { UsageFetchParams, UsageLimit, UsageProvider, UsageReport } from "@oh-my-pi/pi-ai/usage";
 import * as claudeUsage from "@oh-my-pi/pi-ai/usage/claude";
+import * as cursorUsage from "@oh-my-pi/pi-ai/usage/cursor";
 
 const HOUR = 3_600_000;
 
@@ -261,5 +262,134 @@ describe("usage pools", () => {
 				},
 			]);
 		}
+	});
+
+	it("preserves explicit modelIds for Cursor split pools even when only one family is catalogued", async () => {
+		const credential = oauth({ accountId: "acct-cursor-1234", email: "cursor@example.com" });
+		await store.upsertAuthCredential("cursor", credential);
+		const fetchedAt = Date.now();
+		const splitLimits: UsageLimit[] = [
+			{
+				id: "cursor:usd:individual-auto",
+				label: "Cursor Models",
+				scope: { provider: "cursor", windowId: "monthly" },
+				window: {
+					id: "monthly",
+					label: "Monthly",
+					durationMs: 31 * 24 * HOUR,
+					resetsAt: fetchedAt + 10 * 24 * HOUR,
+				},
+				amount: { used: 12, usedFraction: 0.12, unit: "percent" },
+			},
+			{
+				id: "cursor:usd:individual-api",
+				label: "Other Models",
+				scope: { provider: "cursor", windowId: "monthly" },
+				window: {
+					id: "monthly",
+					label: "Monthly",
+					durationMs: 31 * 24 * HOUR,
+					resetsAt: fetchedAt + 10 * 24 * HOUR,
+				},
+				amount: { used: 80, usedFraction: 0.8, unit: "percent" },
+			},
+		];
+		const combinedReport: UsageReport = {
+			provider: "cursor",
+			fetchedAt,
+			limits: [
+				{
+					id: "cursor:usd:individual-overall",
+					label: "Personal Usage",
+					scope: { provider: "cursor", windowId: "monthly" },
+					window: {
+						id: "monthly",
+						label: "Monthly",
+						durationMs: 31 * 24 * HOUR,
+						resetsAt: fetchedAt + 10 * 24 * HOUR,
+					},
+					amount: { used: 20, limit: 100, remaining: 80, usedFraction: 0.2, remainingFraction: 0.8, unit: "usd" },
+				},
+			],
+			metadata: { accountId: credential.accountId, email: credential.email },
+		};
+		const splitReport: UsageReport = {
+			provider: "cursor",
+			fetchedAt,
+			limits: splitLimits,
+			metadata: { accountId: credential.accountId, email: credential.email },
+		};
+		vi.spyOn(cursorUsage.cursorUsageProvider, "fetchUsage").mockResolvedValue(splitReport);
+		const storage = new AuthStorage(store, {
+			usageProviderResolver: provider => (provider === "cursor" ? cursorUsage.cursorUsageProvider : undefined),
+			usagePoolKeyPath: keyPath,
+		});
+		storages.push(storage);
+		await storage.credentials.reload();
+		const reports = (await storage.usage.reports()) ?? [];
+		expect(reports).toHaveLength(1);
+
+		// Auto-only catalogued: keeps explicit auto modelIds and omits individual-api.
+		expect(storage.usage.pools(reports, { modelIds: { cursor: ["grok-4.7-fast"] } })[0]?.gates).toEqual([
+			{ limitId: "cursor:usd:individual-auto", modelIds: ["grok-4.7-fast"] },
+		]);
+		// API-only catalogued: keeps explicit API modelIds and omits individual-auto.
+		expect(storage.usage.pools(reports, { modelIds: { cursor: ["claude-opus-5-5"] } })[0]?.gates).toEqual([
+			{ limitId: "cursor:usd:individual-api", modelIds: ["claude-opus-5-5"] },
+		]);
+		// Both families catalogued: disjoint explicit modelIds.
+		expect(
+			storage.usage.pools(reports, { modelIds: { cursor: ["grok-4.7-fast", "claude-opus-5-5"] } })[0]?.gates,
+		).toEqual([
+			{ limitId: "cursor:usd:individual-auto", modelIds: ["grok-4.7-fast"] },
+			{ limitId: "cursor:usd:individual-api", modelIds: ["claude-opus-5-5"] },
+		]);
+		// Neither catalogued: emits no split gates instead of widening them.
+		expect(storage.usage.pools(reports, { modelIds: { cursor: [] } })[0]?.gates).toEqual([]);
+		// Combined pool applies globally, so it collapses to a wildcard gate.
+		const mergedCombined: UsageReport = { ...combinedReport, metadata: reports[0]?.metadata };
+		expect(
+			storage.usage.pools([mergedCombined], { modelIds: { cursor: ["grok-4.7-fast", "claude-opus-5-5"] } })[0]
+				?.gates,
+		).toEqual([{ limitId: "cursor:usd:individual-overall" }]);
+	});
+
+	it("keeps explicit modelIds on strategy-less limits with scope.modelId", async () => {
+		const credential = oauth({ accountId: "acct-custom-1234", email: "custom@example.com" });
+		await store.upsertAuthCredential("custom-no-strategy", credential);
+		const fetchedAt = Date.now();
+		const provider: UsageProvider = {
+			id: "custom-no-strategy",
+			async fetchUsage() {
+				return {
+					provider: "custom-no-strategy",
+					fetchedAt,
+					limits: [
+						{
+							id: "custom:model-cap",
+							label: "Model Cap",
+							scope: { provider: "custom-no-strategy", modelId: "custom-model" },
+							amount: { usedFraction: 0.3, unit: "percent" },
+						},
+					],
+					metadata: { accountId: credential.accountId, email: credential.email },
+				};
+			},
+		};
+		const storage = new AuthStorage(store, {
+			usageProviderResolver: id => (id === "custom-no-strategy" ? provider : undefined),
+			usagePoolKeyPath: keyPath,
+		});
+		storages.push(storage);
+		await storage.credentials.reload();
+		const reports = (await storage.usage.reports()) ?? [];
+		expect(reports).toHaveLength(1);
+
+		expect(storage.usage.pools(reports, { modelIds: { "custom-no-strategy": ["custom-model"] } })[0]?.gates).toEqual([
+			{ limitId: "custom:model-cap", modelIds: ["custom-model"] },
+		]);
+		expect(storage.usage.pools(reports, { modelIds: { "custom-no-strategy": [] } })[0]?.gates).toEqual([
+			{ limitId: "custom:model-cap", modelIds: ["custom-model"] },
+		]);
 	});
 });

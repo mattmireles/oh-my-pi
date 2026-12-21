@@ -763,13 +763,22 @@ export class UsageService implements UsageApi {
 	/**
 	 * The limits of `report` that gate its subscription, each with the known models it gates: per
 	 * model, the strategy's reserve scoping (`reserveUsageLimits`), so a model-family weekly cap gates
-	 * only that family and an overage wallet behind included windows gates nothing. Without known
-	 * models, the scoping of a request that names no model.
+	 * only that family and an overage wallet behind included windows gates nothing. Model-scoped
+	 * limits (explicit `limit.scope.modelId`, or strategy-scoped limits absent from the no-model `{}`
+	 * global reserve set) keep explicit `modelIds` instead of collapsing to a wildcard when only one
+	 * family or model is catalogued. Without known models, emit the scoping of a request that names no
+	 * model while preserving explicit `limit.scope.modelId` bounds.
 	 */
 	#poolGates(report: UsageReport, knownModelIds: readonly string[]): UsagePoolGate[] {
 		const strategy = this.#deps.strategies(report.provider);
 		const modelIds = [...new Set(knownModelIds)];
-		if (modelIds.length === 0) return reserveUsageLimits(strategy, report, {}).map(limit => ({ limitId: limit.id }));
+		if (modelIds.length === 0) {
+			return reserveUsageLimits(strategy, report, {}).map(limit =>
+				limit.scope.modelId !== undefined
+					? { limitId: limit.id, modelIds: [limit.scope.modelId] }
+					: { limitId: limit.id },
+			);
+		}
 		const gated = new Map<string, string[]>();
 		for (const modelId of modelIds) {
 			for (const limit of reserveUsageLimits(strategy, report, { modelId })) {
@@ -778,8 +787,15 @@ export class UsageService implements UsageApi {
 				else gated.set(limit.id, [modelId]);
 			}
 		}
+		const limitById = new Map(report.limits.map(limit => [limit.id, limit]));
+		const globalLimitIds = new Set(reserveUsageLimits(strategy, report, {}).map(limit => limit.id));
+		const hasStrategyScoping = Boolean(strategy?.scopeLimits || strategy?.scopeLimitsForReserve);
+		const isModelScoped = (limitId: string): boolean => {
+			const limit = limitById.get(limitId);
+			return limit?.scope.modelId !== undefined || (hasStrategyScoping && !globalLimitIds.has(limitId));
+		};
 		return [...gated].map(([limitId, models]) =>
-			models.length === modelIds.length ? { limitId } : { limitId, modelIds: models },
+			models.length === modelIds.length && !isModelScoped(limitId) ? { limitId } : { limitId, modelIds: models },
 		);
 	}
 

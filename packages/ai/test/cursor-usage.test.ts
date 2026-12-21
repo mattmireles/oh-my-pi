@@ -391,6 +391,127 @@ describe("parseCursorIndividualUsage", () => {
 		expect(limit?.amount).toEqual({ ...amount, unit: "usd" });
 		expect(limit?.status).toBe("ok");
 	});
+
+	it.each([
+		["28-day non-leap Feb", "2026-02-01T00:00:00.000Z", "2026-03-01T00:00:00.000Z", 28 * DAY],
+		["30-day Apr", "2026-04-01T00:00:00.000Z", "2026-05-01T00:00:00.000Z", 30 * DAY],
+		["31-day Mar", "2026-03-01T00:00:00.000Z", "2026-04-01T00:00:00.000Z", 31 * DAY],
+	])("derives exact durationMs for a %s billing cycle", (_case, start, end, expectedDurationMs) => {
+		const report = parseCursorIndividualUsage({
+			billingCycleStart: start,
+			billingCycleEnd: end,
+			individualUsage: { plan: enabledPlan },
+		});
+		const expectedResetsAt = Date.parse(end);
+		for (const limit of report?.limits ?? []) {
+			expect(limit.window).toEqual({
+				id: "monthly",
+				label: "Monthly",
+				durationMs: expectedDurationMs,
+				resetsAt: expectedResetsAt,
+			});
+		}
+	});
+
+	it("rejects zero or epoch-zero cycle timestamps and out-of-range spans without guessing 30d", () => {
+		const end = "2026-08-20T00:00:00.000Z";
+		const endMs = Date.parse(end);
+
+		const zeroStart = parseCursorIndividualUsage({
+			billingCycleStart: 0,
+			billingCycleEnd: end,
+			individualUsage: { plan: enabledPlan },
+		});
+		expect(zeroStart?.limits[0]?.window).toEqual({ id: "monthly", label: "Monthly", resetsAt: endMs });
+
+		const zeroEnd = parseCursorIndividualUsage({
+			billingCycleEnd: 0,
+			individualUsage: { plan: enabledPlan },
+		});
+		expect(zeroEnd?.limits[0]?.window).toEqual({ id: "monthly", label: "Monthly" });
+
+		const epochEndIso = parseCursorIndividualUsage({
+			billingCycleEnd: "1970-01-01T00:00:00.000Z",
+			individualUsage: { plan: enabledPlan },
+		});
+		expect(epochEndIso?.limits[0]?.window).toEqual({ id: "monthly", label: "Monthly" });
+
+		for (const badStart of [
+			"2026-08-05T00:00:00.000Z", // 15 days (< 20d)
+			"2026-07-10T00:00:00.000Z", // 41 days (> 35d)
+			"2026-08-20T00:00:00.000Z", // equal
+			"2026-08-25T00:00:00.000Z", // after end
+		]) {
+			const report = parseCursorIndividualUsage({
+				billingCycleStart: badStart,
+				billingCycleEnd: end,
+				individualUsage: { plan: enabledPlan },
+			});
+			expect(report?.limits[0]?.window).toEqual({ id: "monthly", label: "Monthly", resetsAt: endMs });
+		}
+
+		const endOnly = parseCursorIndividualUsage({
+			billingCycleEnd: end,
+			individualUsage: { plan: enabledPlan },
+		});
+		expect(endOnly?.limits[0]?.window).toEqual({ id: "monthly", label: "Monthly", resetsAt: endMs });
+	});
+
+	it.each([
+		["non-leap Jan 31 -> Feb 28", "2026-01-31T12:00:00.000Z", "2026-02-28T12:00:00.000Z", 28 * DAY],
+		["leap Jan 31 -> Feb 29", "2024-01-31T00:00:00.000Z", "2024-02-29T00:00:00.000Z", 29 * DAY],
+		["Mar 31 -> Apr 30", "2026-03-31T08:00:00.000Z", "2026-04-30T08:00:00.000Z", 30 * DAY],
+		["Dec 15 -> Jan 15", "2026-12-15T00:00:00.000Z", "2027-01-15T00:00:00.000Z", 31 * DAY],
+	])("clamps start-only UTC calendar month addition (%s)", (_case, start, expectedEnd, expectedDurationMs) => {
+		const report = parseCursorIndividualUsage({
+			startOfMonth: start,
+			individualUsage: { plan: enabledPlan },
+		});
+		expect(report?.limits[0]?.window).toEqual({
+			id: "monthly",
+			label: "Monthly",
+			durationMs: expectedDurationMs,
+			resetsAt: Date.parse(expectedEnd),
+		});
+	});
+
+	it("leaves unified X Subscription windows and legacy parseCursorUsage untouched", () => {
+		const weeklyResetsAt = Date.parse("2026-03-08T00:00:00.000Z");
+		const unified = parseCursorIndividualUsage(
+			{
+				membershipType: "unified_ultra",
+				billingCycleStart: "2026-03-01T00:00:00.000Z",
+				billingCycleEnd: "2026-04-01T00:00:00.000Z",
+				individualUsage: {
+					plan: { enabled: true, used: 1000, limit: 5000, totalPercentUsed: 20 },
+					onDemand: NO_CREDIT,
+				},
+			},
+			123,
+			weeklyResetsAt,
+		);
+		expect(unified?.limits.find(limit => limit.id === "cursor:usd:individual-auto")?.window).toEqual({
+			id: "weekly",
+			label: "Weekly",
+			durationMs: 7 * DAY,
+			resetsAt: weeklyResetsAt,
+		});
+		expect(unified?.limits.find(limit => limit.id === "cursor:usd:individual-api")?.window).toEqual({
+			id: "prepaid",
+			label: "Prepaid credit",
+		});
+
+		const legacyAuthUsage = parseCursorUsage({
+			billingCycleStart: "2026-03-01T00:00:00.000Z",
+			billingCycleEnd: "2026-04-01T00:00:00.000Z",
+			"gpt-4": { numRequests: 10, maxRequestUsage: 100 },
+		});
+		expect(legacyAuthUsage?.limits[0]?.window).toEqual({
+			id: "monthly",
+			label: "Monthly",
+			resetsAt: Date.parse("2026-04-01T00:00:00.000Z"),
+		});
+	});
 });
 
 describe("Cursor credential ranking", () => {
