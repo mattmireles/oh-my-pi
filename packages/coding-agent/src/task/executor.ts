@@ -214,6 +214,7 @@ import {
 	cfgTaskMaxRecursionDepth,
 	cfgTaskAgentAdvisor,
 	cfgTaskAgentAccountPools,
+	cfgTaskCapEffortAtParent,
 	cfgTaskEnableLsp,
 	cfgTaskPendingJobs,
 	type TaskPendingJobs,
@@ -6036,7 +6037,10 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				options.effort !== undefined || options.perCallModelGrants ? taskEffortCeiling(settings) : undefined;
 			// A managed route runs at the exact effort Borg authorized, never capped by the parent's level.
 			const managedRoute = options.managedAuthorization;
-			const parentThinking = managedRoute?.kind === "route" ? undefined : options.parentThinkingLevel;
+			const parentThinking =
+				managedRoute?.kind !== "route" && cfgTaskCapEffortAtParent.get(settings)
+					? options.parentThinkingLevel
+					: undefined;
 			const parentEffort =
 				parentThinking === ThinkingLevel.Off || parentThinking === ThinkingLevel.Inherit
 					? undefined

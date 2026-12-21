@@ -1786,7 +1786,7 @@ export class SessionAdvisors {
 				prepareImageDescriptions: async (messages, signal) => {
 					const descriptions = this.#host.imageDescriptions;
 					const describeFor = descriptions?.textOnlyModel(
-						advisorRef.agent.state.model,
+						advisorRef.agent.requireModel(),
 						this.#host.agent.state.model,
 					);
 					if (!descriptions || !describeFor) return;
@@ -1799,7 +1799,7 @@ export class SessionAdvisors {
 				},
 				withImageDescriptions: message => this.#host.imageDescriptions?.withDescriptions(message) ?? message,
 				includeReasoning: descriptor.config.includeReasoning,
-				getModelIdentity: () => formatModelString(advisorRef.agent.state.model),
+				getModelIdentity: () => formatModelString(advisorRef.agent.requireModel()),
 				beginAdvisorUpdate: inProgress => {
 					advisorRef.recorder.beginTurn();
 					// Flushes the deferred backlog on the in-progress→completed
@@ -1827,7 +1827,7 @@ export class SessionAdvisors {
 					advisorRef.retryFallbackPendingSuccess = false;
 					await this.#host.emitSessionEvent({
 						type: "retry_fallback_succeeded",
-						model: formatRetryFallbackSelector(advisorRef.agent.state.model, advisorRef.thinkingLevel),
+						model: formatRetryFallbackSelector(advisorRef.agent.requireModel(), advisorRef.thinkingLevel),
 						role: fallback.role,
 					});
 				},
@@ -1841,7 +1841,7 @@ export class SessionAdvisors {
 					const message = error instanceof Error ? error.message : String(error);
 					this.#host.emitNotice(
 						"warning",
-						`Advisor${slug ? ` "${advisorName}"` : ""} unavailable for ${formatModelString(advisorAgent.state.model)}: ${message}`,
+						`Advisor${slug ? ` "${advisorName}"` : ""} unavailable for ${formatModelString(advisorAgent.requireModel())}: ${message}`,
 						"advisor",
 					);
 				},
@@ -2255,7 +2255,7 @@ export class SessionAdvisors {
 			advisor.retryFallbackPendingSuccess = false;
 			return;
 		}
-		const currentSelector = formatRetryFallbackSelector(advisor.agent.state.model, advisor.thinkingLevel);
+		const currentSelector = formatRetryFallbackSelector(advisor.agent.requireModel(), advisor.thinkingLevel);
 		if (currentSelector === originalSelector.raw) {
 			if (!this.#host.isRetryFallbackSelectorSuppressed(originalSelector)) {
 				advisor.retryFallback = undefined;
@@ -2308,7 +2308,7 @@ export class SessionAdvisors {
 		const assistantFailure = failedMessage?.stopReason === "error" ? failedMessage : undefined;
 		if (assistantFailure?.content.some(block => block.type === "toolCall")) return false;
 
-		const currentModel = advisor.agent.state.model;
+		const currentModel = advisor.agent.requireModel();
 		const message = assistantFailure?.errorMessage ?? (error instanceof Error ? error.message : String(error));
 		const errorId = assistantFailure
 			? AIError.classifyMessage({
@@ -2497,7 +2497,7 @@ export class SessionAdvisors {
 	/** Resume only on a newly unblocked or newly added candidate for the paused request. */
 	#watchAdvisorQuotaRecovery(advisor: ActiveAdvisor, resume: () => void): () => void {
 		const auth = this.#host.modelRegistry.authStorage;
-		const { provider, id: modelId } = advisor.agent.state.model;
+		const { provider, id: modelId } = advisor.agent.requireModel();
 		const sessionId = advisor.providerSessionId;
 		let previous = new Map(
 			auth.limits.credentialBlocks(provider, sessionId, modelId).map(block => [block.credentialId, block]),
@@ -2719,7 +2719,7 @@ export class SessionAdvisors {
 			reviewStart = compacted.length - (stored.length - reviewStart);
 			attempted = true;
 		}
-		const contextWindow = agent.state.model.contextWindow ?? 0;
+		const contextWindow = agent.requireModel().contextWindow ?? 0;
 		const stop = contextWindow > 0 && this.#estimateAdvisorContextTokens(advisor) >= contextWindow;
 		return { reviewStart, attempted, stop };
 	}
@@ -2744,7 +2744,7 @@ export class SessionAdvisors {
 			return false;
 		}
 		const compactionMethod = methods.includes("remote") ? "remote" : "soft";
-		let advisorModel = agent.state.model;
+		let advisorModel = agent.requireModel();
 		let compactionSettings = resolveMethodSettings(
 			resolveModelCompactionSettings(this.#host.settings, advisorModel),
 			compactionMethod,
@@ -2783,7 +2783,7 @@ export class SessionAdvisors {
 		// 1. Try promotion first
 		if (await this.#promoteAdvisorContextModel(advisor, advisorModel, signal)) {
 			// Promotion succeeded, check if new model has enough space under its own compaction point
-			const newModel = agent.state.model;
+			const newModel = agent.requireModel();
 			compactionSettings = resolveMethodSettings(
 				resolveModelCompactionSettings(this.#host.settings, newModel),
 				compactionMethod,
@@ -2794,7 +2794,7 @@ export class SessionAdvisors {
 				if (!stillNeedsCompaction) return false;
 			}
 		}
-		advisorModel = agent.state.model;
+		advisorModel = agent.requireModel();
 		const previousSummary = messages.findLast(
 			(message): message is AdvisorCompactionSummaryMessage => message.role === "compactionSummary",
 		);
@@ -3395,7 +3395,7 @@ export class SessionAdvisors {
 
 	/** Compute one advisor's stats slice (tokens, cost, context, message counts). */
 	#computeAdvisorStat(advisor: ActiveAdvisor): PerAdvisorStat {
-		const model = advisor.agent.state.model;
+		const model = advisor.agent.requireModel();
 		const messages = advisor.agent.state.messages;
 		const contextTokens = this.#estimateAdvisorContextTokens(advisor);
 		let input = 0;
@@ -3521,13 +3521,16 @@ export class SessionAdvisors {
 				: formatSessionDumpText({
 						messages: a.agent.state.messages,
 						systemPrompt: a.agent.state.systemPrompt,
-						model: a.agent.state.model,
+						model: a.agent.requireModel(),
 						thinkingLevel: a.agent.state.thinkingLevel,
 						tools: a.agent.state.tools,
 					});
 		if (this.#advisors.length === 1) return dump(this.#advisors[0]);
 		return this.#advisors
-			.map(a => `### Advisor: ${a.name} (${a.agent.state.model.provider}/${a.agent.state.model.id})\n\n${dump(a)}`)
+			.map(
+				a =>
+					`### Advisor: ${a.name} (${a.agent.requireModel().provider}/${a.agent.requireModel().id})\n\n${dump(a)}`,
+			)
 			.join("\n\n");
 	}
 }

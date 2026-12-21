@@ -1681,6 +1681,13 @@ describe.skipIf(!borgCheckoutPresent)(
 				storeDir.join(".borg/omp/sessions.json"),
 				JSON.stringify([{ ompSessionFile: `/fixture/date_${rootId}.jsonl`, modelId: "gpt-6.3-astra" }]),
 			);
+			const fixture = (await Bun.file(path.join(BORG_FIXTURES, "model-preferences.json")).json()) as {
+				tasks: Array<{ id: string; tiers?: Record<string, string[]> }>;
+			};
+			const general = fixture.tasks.find(task => task.id === "software-engineering");
+			general!.tiers!.A = [...general!.tiers!.A!, "GLM 5.3", "DeepSeek V4.1 Flash"];
+			const catalogPath = storeDir.join("model-preferences.json");
+			await Bun.write(catalogPath, JSON.stringify(fixture));
 			const h = await harness({
 				rootId,
 				parent: routeModel(ASTRA),
@@ -1693,7 +1700,7 @@ describe.skipIf(!borgCheckoutPresent)(
 					"model",
 					"policy",
 					"--catalog",
-					path.join(BORG_FIXTURES, "model-preferences.json"),
+					catalogPath,
 					"--overlay",
 					storeDir.join("no-overlay.json"),
 					"--store",
@@ -1721,13 +1728,15 @@ describe.skipIf(!borgCheckoutPresent)(
 			const sonnet = routeModel(SONNET);
 			const opus = routeModel(OPUS);
 			const sol = routeModel(SOL_62);
+			const glm = routeModel("lunaroute/glm-5.3");
+			const deepseek = routeModel("lunaroute/deepseek-4.1-flash");
 			const mention: AgentDefinition = {
 				...testAgent("opus-mention"),
 				model: [`${OPUS}:high`],
 				thinkingLevel: Effort.High,
 				source: "user",
 			};
-			const { h, store } = await boundHarness([sonnet, opus, sol], [mention]);
+			const { h, store } = await boundHarness([sonnet, opus, sol, glm, deepseek], [mention]);
 
 			const mixed = await h.runTask([
 				{ name: "Row", rows: [1] },
@@ -1735,16 +1744,20 @@ describe.skipIf(!borgCheckoutPresent)(
 				{ name: "Pinned", agent: "opus-mention" },
 			]);
 			expect(mixed.text).toContain("separate batch");
-			expect(sends(sonnet, opus, sol)).toBe(0);
+			expect(sends(sonnet, opus, sol, glm, deepseek)).toBe(0);
 			const result = await h.runTask([
 				{ name: "Write", rows: [1] },
 				{ name: "Exact", agent: "opus-mention" },
 			]);
 			expect(result.isError, result.text).toBe(false);
-			const review = await h.runTask([{ name: "ReadBack", agent: "second-opinion-reviewer" }]);
+			const review = await h.runTask([
+				{ name: "ReadBackA", agent: "second-opinion-reviewer" },
+				{ name: "ReadBackB", agent: "second-opinion-reviewer" },
+			]);
 			expect(review.isError, review.text).toBe(false);
-			expect(sol.calls).toHaveLength(1);
-			expect(sends(sonnet, opus, sol)).toBe(3);
+			expect(sends(glm, deepseek)).toBe(2);
+			expect(sends(sonnet, sol)).toBe(0);
+			expect(sends(sonnet, opus, sol, glm, deepseek)).toBe(4);
 			expect(reasoningOf(opus)).toContain(Effort.High);
 
 			// op: "settle": every hold the batch reserved ends spent in Borg's store.
@@ -1753,28 +1766,33 @@ describe.skipIf(!borgCheckoutPresent)(
 			const states = () => db.query<{ state: string }, []>("SELECT state FROM holds").all();
 			for (const deadline = Date.now() + 15_000; ;) {
 				const rows = states();
-				if ((rows.length === 3 && rows.every(row => row.state === "spent")) || Date.now() > deadline) break;
+				if ((rows.length === 4 && rows.every(row => row.state === "spent")) || Date.now() > deadline) break;
 				await Bun.sleep(100);
 			}
-			expect(states().map(row => row.state)).toEqual(["spent", "spent", "spent"]);
+			expect(states().map(row => row.state)).toEqual(["spent", "spent", "spent", "spent"]);
 		}, 60_000);
 
 		it("decides a reviewer-only batch while the bound phase's row is still unclaimed", async () => {
 			const sonnet = routeModel(SONNET);
 			const opus = routeModel(OPUS);
 			const sol = routeModel(SOL_62);
-			const { h } = await boundHarness([sonnet, opus, sol]);
+			const glm = routeModel("lunaroute/glm-5.3");
+			const deepseek = routeModel("lunaroute/deepseek-4.1-flash");
+			const { h } = await boundHarness([sonnet, opus, sol, glm, deepseek]);
 
-			const result = await h.runTask([{ name: "Review", agent: "second-opinion-reviewer" }]);
+			const result = await h.runTask([
+				{ name: "ReviewA", agent: "second-opinion-reviewer" },
+				{ name: "ReviewB", agent: "second-opinion-reviewer" },
+			]);
 			expect(result.text).not.toContain("missing row inventory");
 			expect(result.isError, result.text).toBe(false);
 			expect(sol.calls).toHaveLength(0);
-			expect(sends(sonnet, opus, sol)).toBe(1);
+			expect(sends(sonnet, opus, sol, glm, deepseek)).toBe(2);
 
 			// The reviewer claimed nothing: the phase's row is still the next one to claim.
 			const row = await h.runTask([{ name: "Row", rows: [1] }]);
 			expect(row.isError).toBe(false);
-			expect(sends(sonnet, opus, sol)).toBe(2);
+			expect(sends(sonnet, opus, sol, glm, deepseek)).toBe(3);
 		}, 60_000);
 	},
 );

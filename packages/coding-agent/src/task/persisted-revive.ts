@@ -64,7 +64,7 @@ import {
 import { adoptManagedRoot, managedRootById, type ManagedRootSnapshot } from "./managed/roots";
 import { SPECIALIST_AGENTS } from "./managed/types";
 import { supportsManagedRole } from "./managed/offers";
-import { cfgTaskAgentAccountPools, taskEffortCeiling } from "./settings";
+import { cfgTaskAgentAccountPools, cfgTaskCapEffortAtParent, taskEffortCeiling } from "./settings";
 import type { AgentDefinition } from "./types";
 
 /**
@@ -502,11 +502,12 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 	const mcpProxyTools = mcpFollower?.proxyTools() ?? [];
 	// A spawn whose `effort` hint was held to task.maxEffort / task.maxEffortByModel, and a per-call worker, keep the
 	// live ceiling, so a later level change or retry fallback stops there as before the revive; the parent's effort
-	// caps it again on top. Older files carry neither mark.
+	// caps it again on top unless task.capEffortAtParent is now off. Older files carry neither mark.
 	const taskCeiling = init.taskEffortCeiling || assertApprovedModel ? taskEffortCeiling(spec.settings) : undefined;
-	const thinkingLevelCeiling = init.parentEffortCeiling
-		? capEffortCeilingAtParent(taskCeiling, init.parentEffortCeiling)
-		: taskCeiling;
+	const thinkingLevelCeiling =
+		init.parentEffortCeiling && cfgTaskCapEffortAtParent.get(spec.settings)
+			? capEffortCeilingAtParent(taskCeiling, init.parentEffortCeiling)
+			: taskCeiling;
 
 	let session: AgentSession;
 	try {
