@@ -40,6 +40,7 @@ import type { LivePhase } from "../view-model/apps/live-visualizer";
 import type { RpcMessagesPage } from "./rpc-messages";
 import type { GoalModeState } from "../../goals/state";
 import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
+import type { RpcLoopState } from "./rpc-loop";
 import type { BtwHistoryRecord } from "../../session/btw-history";
 
 // ============================================================================
@@ -66,18 +67,20 @@ export interface RpcManagedTaskKey {
 
 /** Only the host may send these on the dedicated worker's authenticated channel. */
 export type RpcManagedTaskCommand = RpcManagedTaskKey & { id: string } & (
-	| { type: "start_managed_task"; params: RpcManagedTaskParams }
-	| { type: "cancel_managed_task" }
-);
+		| { type: "start_managed_task"; params: RpcManagedTaskParams }
+		| { type: "cancel_managed_task" }
+	);
 
 /** Private, bounded projection of settled native items. Large reports remain in the child transcript. */
 export interface RpcManagedTaskResult extends RpcManagedTaskKey {
 	type: "managed_task_result";
 	status: "completed" | "failed" | "cancelled" | "interrupted";
-	results: Array<Pick<SingleResult, "index" | "id" | "agent" | "output" | "exitCode" | "truncated"> & {
-		sessionId: string;
-		managed: NonNullable<SingleResult["managed"]>;
-	}>;
+	results: Array<
+		Pick<SingleResult, "index" | "id" | "agent" | "output" | "exitCode" | "truncated"> & {
+			sessionId: string;
+			managed: NonNullable<SingleResult["managed"]>;
+		}
+	>;
 	error?: string;
 }
 
@@ -332,6 +335,8 @@ export interface RpcSessionState {
 	managedRouting?: number;
 	/** Only present on the host's execution-only worker. */
 	managedTasks?: 1;
+	/** Current loop-mode state; `null` when loop mode is off. */
+	loop: RpcLoopState | null;
 }
 
 export interface RpcAvailableSlashCommand {
@@ -451,7 +456,18 @@ export interface RpcDictationEndFrame {
 	error?: string;
 }
 
-export type RpcDictationFrame = RpcDictationStateFrame | RpcDictationTranscriptFrame | RpcDictationEndFrame;
+/** Microphone loudness (RMS, 0–1) while recording, at most every 100 ms; never sent after recording ends. */
+export interface RpcDictationLevelsFrame {
+	type: "dictation_levels";
+	captureId: string;
+	level: number;
+}
+
+export type RpcDictationFrame =
+	| RpcDictationStateFrame
+	| RpcDictationTranscriptFrame
+	| RpcDictationLevelsFrame
+	| RpcDictationEndFrame;
 
 /** `open_session` result: `resumed` is false when a fresh session was started in the directory. */
 export interface RpcOpenSessionResult {
@@ -853,6 +869,12 @@ export interface RpcBtwDeltaFrame {
 	type: "btw_delta";
 	recordId: string;
 	delta: string;
+}
+
+/** Loop mode changed; `null` once it ended. */
+export interface RpcLoopUpdatedFrame {
+	type: "loop_updated";
+	loop: RpcLoopState | null;
 }
 
 /** Full record snapshot on every lifecycle change: started, complete, cancelled, error. */

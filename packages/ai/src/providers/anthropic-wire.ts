@@ -21,6 +21,8 @@ import { internInputTransformation } from "../utils/intern-input-transformations
 export const THINKING_BINDING_CONTROLS_BETA = "thinking-binding-controls-2026-08-01";
 /** Gates `thinking.display: "updates"`. */
 export const THINKING_DISPLAY_UPDATES_BETA = "thinking-display-updates-2026-08-18";
+/** Gates `thinking.display: "titles"`. */
+export const THINKING_DISPLAY_TITLES_BETA = "thinking-display-titles-2026-12-01";
 
 /** Ephemeral prefix-cache breakpoint marker. */
 export type CacheControlEphemeral = {
@@ -263,7 +265,7 @@ export type ThinkingBlockBinding = {
  * (beta {@link THINKING_DISPLAY_UPDATES_BETA}): reasoning empty, progress
  * updates between tool calls as text.
  */
-export type ThinkingDisplay = "summarized" | "omitted" | "updates";
+export type ThinkingDisplay = "summarized" | "omitted" | "updates" | "titles";
 
 export type ThinkingConfigEnabled = {
 	type: "enabled";
@@ -394,6 +396,7 @@ export type StopReason =
 	| "refusal"
 	| "sensitive"
 	| "model_context_window_exceeded"
+	| "schema_enforcement_failed"
 	| "compaction";
 
 export type CacheCreation = {

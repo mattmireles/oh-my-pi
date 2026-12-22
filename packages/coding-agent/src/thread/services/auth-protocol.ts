@@ -70,6 +70,7 @@ import type {
 	StoredAuthCredential,
 	StoredCredentialBlock,
 	UsageCredentialPool,
+	UsageHeaderIngestOptions,
 	UsageHistoryEntry,
 	UsageHistoryQuery,
 	UsageLimitMarkResult,
@@ -256,11 +257,7 @@ export type AuthStorageProtocol = {
 
 	"usage.reports": RpcMethod<[options?: WireUsageReportsOptions], UsageReport[] | null>;
 	"usage.ingestHeaders": RpcMethod<
-		[
-			provider: Provider,
-			headers: Record<string, string>,
-			options?: { sessionId?: string; baseUrl?: string; responseStatus?: number },
-		],
+		[provider: Provider, headers: Record<string, string>, options?: UsageHeaderIngestOptions],
 		boolean
 	>;
 	"usage.invalidate": RpcMethod<[provider?: string, signal?: AbortSignal], void>;

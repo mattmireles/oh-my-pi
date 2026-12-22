@@ -78,6 +78,26 @@ export const stateDefs = {
 		"'runtime' | 'config' | 'oauth' | 'api_key' | 'env'",
 		"Where the active model's next request takes its credential, in the cascade's order: `--api-key`, a `models.yml` key, a stored OAuth login, a stored API key, the environment.",
 	),
+	LoopIterationsLimit: doc(
+		{ kind: "'iterations'", initial: "number.integer", remaining: "number.integer" },
+		"A loop bounded by a count of automatic iterations.",
+	),
+	LoopDurationLimit: doc(
+		{ kind: "'duration'", durationMs: "number.integer", deadlineMs: "number.integer" },
+		"A loop bounded by time; `deadlineMs` is epoch milliseconds.",
+	),
+	LoopLimit: doc(
+		"LoopIterationsLimit | LoopDurationLimit",
+		"A loop's budget, discriminated by `kind`: iterations left, or a deadline.",
+	),
+	LoopCondition: doc(
+		{ command: "string", until: "boolean" },
+		"`--while`/`--until` gate: `until` continues while the command fails, otherwise while it succeeds.",
+	),
+	LoopState: doc(
+		{ state: "'waiting' | 'running' | 'paused'", "limit?": "LoopLimit", "condition?": "LoopCondition" },
+		"Loop mode: `waiting` for its first prompt, `running` its prompt, or `paused` until the next host prompt.",
+	),
 	SlowModeScope: doc(
 		"'session' | 'global'",
 		"Where `/slow` lives: persisted config shared by every session, or this session's flex tier.",
@@ -215,6 +235,7 @@ export const stateDefs = {
 			"Managed subagent routing protocol version; present only when launched with `--subagent-policy`.",
 		),
 		"managedTasks?": doc("number.integer", "Host-only execution protocol; absent on chat workers."),
+		loop: absentAs(doc("LoopState | null", "Loop mode; null when off. `/loop` switches it."), null),
 	},
 
 	PublishedShellJob: {

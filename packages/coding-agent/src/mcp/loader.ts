@@ -27,6 +27,8 @@ export interface MCPToolsLoadOptions extends MCPDiscoverOptions {
 	idleStopMs?: number;
 	/** Auth storage used to resolve OAuth credentials before initial MCP connect */
 	authStorage?: AuthStorage;
+	/** Never write discovered keys into the process environment; see {@link MCPManager.keepProcessEnvironment}. */
+	keepProcessEnvironment?: boolean;
 }
 
 /**
@@ -41,6 +43,7 @@ export async function discoverAndLoadMCPTools(cwd: string, options?: MCPToolsLoa
 	if (options?.authStorage) {
 		manager.setAuthStorage(options.authStorage);
 	}
+	if (options?.keepProcessEnvironment) manager.keepProcessEnvironment();
 
 	let result: MCPLoadResult;
 	try {
@@ -53,6 +56,7 @@ export async function discoverAndLoadMCPTools(cwd: string, options?: MCPToolsLoa
 			extensionRoots: options?.extensionRoots,
 			builtinTransforms: options?.builtinTransforms,
 			allowedServers: options?.allowedServers,
+			settings: options?.settings,
 		});
 	} catch (error) {
 		// If discovery fails entirely, return empty result
