@@ -4,7 +4,7 @@
  * `done` / `error` events that close the stream.
  */
 import { ProviderResponseError, type ProviderResponseErrorKind } from "../error/provider";
-import type { FinalizeResult } from "../error/finalize";
+import { type FinalizeResult, markProviderRejection } from "../error/finalize";
 import type { Api, AssistantMessage, StopReason } from "../types";
 import type { AssistantMessageEventStream } from "../utils/event-stream";
 
@@ -46,6 +46,7 @@ export function applyFinalizeResult(output: AssistantMessage, result: FinalizeRe
 	output.errorId = result.id;
 	output.errorMessage = result.message;
 	if (result.modelScoped) output.errorModelScoped = true;
+	if (result.providerRejection) markProviderRejection(output, result.providerRejection);
 }
 
 /**

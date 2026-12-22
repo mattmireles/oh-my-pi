@@ -14,14 +14,14 @@ export type RateLimitReason =
 	| "SERVER_ERROR"
 	| "UNKNOWN";
 
+/** Classified refusal reason carried by a trusted provider rejection proof. */
+export type ProviderRejectionKind = "rate-limited" | "quota-exhausted" | "model-unavailable";
+
 const QUOTA_EXHAUSTED_BACKOFF_MS = 30 * 60 * 1000; // 30 min
 const RATE_LIMIT_EXCEEDED_BACKOFF_MS = 30 * 1000; // 30s
 
 /** Only typed non-acceptance envelopes qualify. Usage, output, billing or unknown response shapes stop. */
-export function rejectionKind(
-	status: number,
-	body: unknown,
-): "rate-limited" | "quota-exhausted" | "model-unavailable" | undefined {
+export function rejectionKind(status: number, body: unknown): ProviderRejectionKind | undefined {
 	const envelope = asRecord(body);
 	const error = asRecord(envelope?.error);
 	if (

@@ -2,11 +2,21 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
+import * as http2 from "node:http2";
 import * as path from "node:path";
-import type { Model, OAuthCredential } from "@oh-my-pi/pi-ai";
-import { providerRejection } from "@oh-my-pi/pi-ai/error";
+import type { AssistantMessage, Model, OAuthCredential } from "@oh-my-pi/pi-ai";
+import { markProviderRejection, providerRejection } from "@oh-my-pi/pi-ai/error";
 import * as oauth from "@oh-my-pi/pi-ai/registry/oauth";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import {
+	AgentServerMessageSchema,
+	CursorError,
+	CustomErrorDetailsSchema,
+	ErrorDetailsSchema,
+	InteractionUpdateSchema,
+	TextDeltaUpdateSchema,
+} from "@oh-my-pi/pi-catalog/discovery/cursor-proto";
+import { create, toBinary } from "@oh-my-pi/pi-catalog/discovery/protobuf";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -49,6 +59,7 @@ import { authorization, memoryStore } from "./managed-phase-fixture";
 const checkout = process.env.BORG_POLICY_CHECKOUT;
 const haiku = "claude-haiku-5-5";
 const sol = "gpt-6.2-sol";
+const cursorModel = "grok-4.7-fast";
 const delay = 84_777_000;
 const denied = { type: "error", error: { type: "rate_limit_error", message: "Rate limit for this model" } };
 const refusal = () => Response.json(denied, { status: 429, headers: { "retry-after-ms": String(delay) } });
@@ -68,6 +79,42 @@ const events = (frames: { type: string; [key: string]: unknown }[]) =>
 	new Response(frames.map(f => `event: ${f.type}\ndata: ${JSON.stringify(f)}\n\n`).join(""), {
 		headers: { "content-type": "text/event-stream" },
 	});
+
+function cursorConnectFrame(payload: Uint8Array, flags = 0): Buffer {
+	const frame = Buffer.alloc(5 + payload.length);
+	frame[0] = flags;
+	frame.writeUInt32BE(payload.length, 1);
+	frame.set(payload, 5);
+	return frame;
+}
+
+function cursorTextFrame(text: string): Buffer {
+	const message = create(AgentServerMessageSchema, {
+		message: {
+			case: "interactionUpdate",
+			value: create(InteractionUpdateSchema, {
+				message: { case: "textDelta", value: create(TextDeltaUpdateSchema, { text }) },
+			}),
+		},
+	});
+	return cursorConnectFrame(toBinary(AgentServerMessageSchema, message));
+}
+
+/** Cursor's HTTP 200 Connect end-stream refusal carrying structured ErrorDetails. */
+function cursorRefusalFrame(code: CursorError, title: string, detail: string, isRetryable: boolean): Buffer {
+	const errorDetails = create(ErrorDetailsSchema, {
+		error: code,
+		details: create(CustomErrorDetailsSchema, { title, detail, isRetryable }),
+	});
+	const encoded = {
+		type: "type.googleapis.com/aiserver.v1.ErrorDetails",
+		value: Buffer.from(toBinary(ErrorDetailsSchema, errorDetails)).toString("base64"),
+	};
+	const payload = Buffer.from(
+		JSON.stringify({ error: { code: "invalid_argument", message: "Error", details: [encoded] } }),
+	);
+	return cursorConnectFrame(payload, 0b00000010);
+}
 
 function codex(action: boolean) {
 	const item = action
@@ -129,9 +176,14 @@ async function harness(
 		| "normal"
 		| "sibling"
 		| "parallel"
-		| "lost" = "denied",
+		| "lost"
+		| "cursor"
+		| "cursor-retryable"
+		| "cursor-partial"
+		| "cursor-review" = "denied",
 ) {
 	const dir = await TempDir.create("omp-managed-denial-");
+	const cursorMode = mode.startsWith("cursor");
 	cleanups.push(() => dir.remove());
 	const rootId = crypto.randomUUID();
 	const calls: string[] = [];
@@ -140,6 +192,8 @@ async function harness(
 	const hooks: string[][] = [];
 	const reads = vi.spyOn(ReadTool.prototype, "execute");
 	const simultaneous = Promise.withResolvers<void>();
+	let cursorBaseUrl: string | undefined;
+	let cursorRequests = 0;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -253,6 +307,54 @@ async function harness(
 	});
 	cleanups.push(() => server.stop(true));
 	const baseUrl = server.url.origin;
+	if (cursorMode) {
+		const cursorServer = http2.createServer();
+		const sessions = new Set<http2.ServerHttp2Session>();
+		cursorServer.on("session", session => {
+			sessions.add(session);
+			session.on("close", () => sessions.delete(session));
+		});
+		cursorServer.on("stream", (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => {
+			stream.on("data", () => {});
+			if (headers[":path"] !== "/agent.v1.AgentService/Run") {
+				stream.respond({ ":status": 404 });
+				stream.end();
+				return;
+			}
+			cursorRequests++;
+			stream.respond({ ":status": 200, "content-type": "application/connect+proto" });
+			if (mode === "cursor-partial") stream.write(cursorTextFrame("partial reply"));
+			stream.write(
+				mode === "cursor-retryable"
+					? cursorRefusalFrame(
+							CursorError.ERROR_RATE_LIMITED,
+							"Capacity reached",
+							"Retry this request shortly",
+							true,
+						)
+					: cursorRefusalFrame(
+							CursorError.ERROR_RATE_LIMITED_CHANGEABLE,
+							"Usage limit reached",
+							"You've hit your usage limit for Sonnet. Your usage limits will reset when your monthly cycle ends on 1/18/2027.",
+							false,
+						),
+			);
+			stream.end();
+		});
+		const listening = Promise.withResolvers<void>();
+		cursorServer.once("error", listening.reject);
+		cursorServer.listen(0, "127.0.0.1", listening.resolve);
+		await listening.promise;
+		const address = cursorServer.address();
+		if (!address || typeof address === "string") throw new Error("expected cursor fixture port");
+		cursorBaseUrl = `http://127.0.0.1:${address.port}`;
+		cleanups.push(async () => {
+			for (const session of sessions) session.destroy();
+			const closed = Promise.withResolvers<void>();
+			cursorServer.close(() => closed.resolve());
+			await closed.promise;
+		});
+	}
 	const doFetch = globalThis.fetch;
 	vi.spyOn(globalThis, "fetch").mockImplementation(
 		Object.assign(
@@ -272,6 +374,7 @@ async function harness(
 	});
 	vi.spyOn(auth.keys, "prefetchUsage").mockResolvedValue(undefined);
 	await auth.credentials.set("anthropic", [account("a")]);
+	if (cursorMode) await auth.credentials.set("cursor", [account("cursor")]);
 	const destination = mode === "dialect" ? "second-loopback" : "openai-codex";
 	auth.keys.setRuntime(destination, "test-key");
 	const models: Model[] = [
@@ -303,6 +406,21 @@ async function harness(
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		}),
 	];
+	if (cursorMode) {
+		models[0] = buildModel({
+			id: cursorModel,
+			name: "Grok 4.7 Fast",
+			provider: "cursor",
+			api: "cursor-agent",
+			baseUrl: cursorBaseUrl!,
+			input: ["text", "image"],
+			reasoning: true,
+			thinking: { mode: "effort", efforts: [Effort.Medium] },
+			contextWindow: 128000,
+			maxTokens: 8192,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		});
+	}
 	if (mode === "terminal") {
 		auth.keys.setRuntime("lunaroute", "test-key");
 		models[1] = buildModel({
@@ -347,16 +465,30 @@ async function harness(
 			tasks:
 				mode === "reviewer"
 					? [{ id: "reviews", tiers: { B: [`anthropic/${haiku}`, `openai-codex/${sol}`] } }]
-					: [{ id: "software-engineering", tiers: { C: ["Claude Haiku 5.5"], B: ["GPT-6.2 Sol"] } }],
+					: mode === "cursor-review"
+						? [{ id: "reviews", tiers: { B: [`cursor/${cursorModel}`] } }]
+						: cursorMode
+							? [{ id: "software-engineering", tiers: { B: ["Grok 4.7 Fast", "GPT-6.2 Sol"] } }]
+							: [{ id: "software-engineering", tiers: { C: ["Claude Haiku 5.5"], B: ["GPT-6.2 Sol"] } }],
 		}),
 	);
 	const store = dir.join("routing.sqlite");
 	let catalog = path.join(checkout!, "apps/cli/tests/fixtures/model-preferences.json");
-	if (mode === "dialect") {
+	if (mode === "dialect" || cursorMode) {
 		const data = await Bun.file(catalog).json();
-		data.providers[destination] = { billing: "local", vendor: null, label: "Second loopback", envKeys: [] };
-		data.harnesses.omp.providers.push(destination);
-		data.routes.push({ provider: destination, slug: sol, name: "GPT-6.2 Sol" });
+		if (mode === "dialect") {
+			data.providers[destination] = { billing: "local", vendor: null, label: "Second loopback", envKeys: [] };
+			data.harnesses.omp.providers.push(destination);
+			data.routes.push({ provider: destination, slug: sol, name: "GPT-6.2 Sol" });
+		} else {
+			if (!data.harnesses.omp.providers.includes("cursor")) data.harnesses.omp.providers.push("cursor");
+			if (
+				!data.routes.some(
+					(r: { provider: string; slug: string }) => r.provider === "cursor" && r.slug === cursorModel,
+				)
+			)
+				data.routes.push({ provider: "cursor", slug: cursorModel, name: "Grok 4.7 Fast" });
+		}
 		catalog = dir.join("catalog.json");
 		await Bun.write(catalog, JSON.stringify(data));
 	}
@@ -392,7 +524,7 @@ async function harness(
 		);
 		argv.unshift(process.execPath, shim);
 	}
-	if (mode === "reviewer") {
+	if (mode === "reviewer" || mode === "cursor-review") {
 		await Bun.write(
 			dir.join(".borg/omp/sessions.json"),
 			JSON.stringify([{ ompSessionFile: `/fixture/date_${rootId}.jsonl`, modelId: "gemini-4-carbon" }]),
@@ -488,6 +620,9 @@ async function harness(
 		calls,
 		chatRequests,
 		hooks,
+		get cursorRequests() {
+			return cursorRequests;
+		},
 		bind,
 		tool,
 		journal,
@@ -577,7 +712,12 @@ describe.skipIf(!checkout || !existsSync(path.join(checkout, "apps/cli/bin/borg"
 				const roles = mode === "async" ? ["scout", "computer-use"] : ["reviewer"];
 				const args = {
 					context: "Review the fixture.",
-					tasks: roles.map((agent, index) => ({ name: `Worker${index}`, agent, task: "Inspect", solutionSpace: "Read only" })),
+					tasks: roles.map((agent, index) => ({
+						name: `Worker${index}`,
+						agent,
+						task: "Inspect",
+						solutionSpace: "Read only",
+					})),
 				};
 				let latest: TaskToolDetails | undefined;
 				const initial = await h.tool.execute(call.toolCallId, args, undefined, partialResult => {
@@ -692,6 +832,100 @@ describe.skipIf(!checkout || !existsSync(path.join(checkout, "apps/cli/bin/borg"
 		expect((await h.offers()).filter(o => o.route.endsWith(haiku))).toHaveLength(1);
 		vi.spyOn(Date, "now").mockReturnValue(before + delay + 30_000);
 		expect((await h.offers()).filter(o => o.route.endsWith(haiku))).toHaveLength(2);
+	}, 20_000);
+	it("replaces a Cursor Connect end-stream usage limit without replaying the rejected first request", async () => {
+		const h = await harness("cursor");
+		const result = await h.run("CursorLimit", "task");
+		expect(h.cursorRequests, result.error ?? result.output).toBe(1);
+		expect(h.calls, result.error ?? result.output).toEqual([sol, sol]);
+		expect(result.exitCode).toBe(0);
+		expect(result.managed).toMatchObject({
+			tier: "B",
+			state: "verified",
+			served: { route: `openai-codex/${sol}`, level: "medium" },
+		});
+		expect(result.managed?.reason).toContain("quota-exhausted");
+		expect(h.reads).toHaveBeenCalledTimes(1);
+		expect(h.root.children.get(result.id)).toMatchObject({ route: `openai-codex/${sol}`, attempt: 2 });
+		expect(h.auth.usage.credentialPools("cursor", cursorModel)[0]?.blocked).toBe(true);
+		expect((await h.offers("task")).map(o => o.route)).toEqual([`openai-codex/${sol}`]);
+		const db = new Database(h.store, { readonly: true });
+		try {
+			expect(db.query("SELECT attempt,state FROM holds ORDER BY attempt").all()).toEqual([
+				{ attempt: 1, state: "spent" },
+				{ attempt: 2, state: "spent" },
+			]);
+		} finally {
+			db.close();
+		}
+	}, 20_000);
+	it("replaces a retryable Cursor Connect refusal on the managed first request", async () => {
+		const h = await harness("cursor-retryable");
+		const result = await h.run("CursorRetry", "task");
+		expect(h.cursorRequests, result.error ?? result.output).toBe(1);
+		expect(h.calls, result.error ?? result.output).toEqual([sol, sol]);
+		expect(result.exitCode).toBe(0);
+		expect(result.managed).toMatchObject({
+			tier: "B",
+			state: "verified",
+			served: { route: `openai-codex/${sol}`, level: "medium" },
+		});
+		expect(result.managed?.reason).toContain("rate-limited");
+		expect(h.reads).toHaveBeenCalledTimes(1);
+		expect(h.auth.usage.credentialPools("cursor", cursorModel)[0]?.blocked).toBe(true);
+	}, 20_000);
+	it("does not block a Cursor credential after accepted partial output", async () => {
+		const h = await harness("cursor-partial");
+		const result = await h.run("CursorPartial", "task");
+		expect(h.cursorRequests, result.error ?? result.output).toBe(1);
+		expect(result.managed?.state).toBe("failed");
+		expect(h.calls).toEqual([]);
+		expect(h.auth.usage.credentialPools("cursor", cursorModel)[0]?.blocked).toBeUndefined();
+	}, 20_000);
+	it("records a Cursor refusal block even when the attempt cannot be replaced", async () => {
+		const h = await harness("cursor-review");
+		const result = await h.run("Review", "reviewer");
+		expect(h.cursorRequests, result.error ?? result.output).toBe(1);
+		expect(result.managed).toMatchObject({ state: "failed", served: null });
+		expect(h.calls).toEqual([]);
+		expect(h.auth.usage.credentialPools("cursor", cursorModel)[0]?.blocked).toBe(true);
+	}, 20_000);
+	it("does not replace a Cursor message refusal when provider hooks observed the request", async () => {
+		const h = await harness("cursor");
+		const gate = new ManagedSessionGate(
+			authorization({ protocol: 2, route: `cursor/${cursorModel}` }),
+			h.session.settings,
+			undefined,
+			undefined,
+			h.session.modelRegistry,
+		);
+		gate.transport(h.models[0]!, { reasoning: Effort.Medium }, true);
+		const message: AssistantMessage = {
+			role: "assistant",
+			content: [],
+			api: "cursor-agent",
+			provider: "cursor",
+			model: cursorModel,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "error",
+			timestamp: Date.now(),
+			errorStatus: 429,
+			errorMessage: "Cursor RATE_LIMITED_CHANGEABLE: usage limit",
+		};
+		markProviderRejection(message, {
+			kind: "quota-exhausted",
+			modelScoped: false,
+			retryAfterMs: 30 * 60 * 1000,
+			providerTimed: false,
+		});
+		expect(await gate.takeRejection(message)).toBeUndefined();
 	}, 20_000);
 	for (const mode of ["sse", "partial", "action", "bare", "billed", "stall"] as const) {
 		it(`does not replace ${mode}`, async () => {

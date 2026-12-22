@@ -21,14 +21,58 @@ import {
 	isModelScopedLimitText,
 	isUsageLimitOutcome,
 	rejectionKind,
+	type ProviderRejectionKind,
 } from "./rate-limit";
 
-/** Redacted facts from one physical response. Never derived from a stream event, synthetic status or transcript. */
+/**
+ * Redacted facts from one physical refusal before request acceptance. The HTTP transport attaches it
+ * from a non-2xx response; a provider that encodes refusals inside its own transport (Cursor's Connect
+ * end-stream) attaches it from that provider-typed error. Never derived from task text or a transcript.
+ */
 export interface ProviderRejection {
-	kind: NonNullable<ReturnType<typeof rejectionKind>>;
+	kind: ProviderRejectionKind;
 	modelScoped: boolean;
 	retryAfterMs: number;
 	providerTimed: boolean;
+}
+
+const PROVIDER_REJECTION_FIELD = Symbol("providerRejection");
+
+/**
+ * Attach trusted refusal proof without adding it to JSON or transcripts. An enumerable symbol
+ * survives message snapshot spreads while JSON.stringify ignores symbol properties.
+ */
+export function markProviderRejection<E extends object>(target: E, proof: ProviderRejection): E {
+	Object.defineProperty(target, PROVIDER_REJECTION_FIELD, {
+		value: proof,
+		enumerable: true,
+		configurable: true,
+	});
+	return target;
+}
+
+/** Read the trusted refusal proof attached by a provider or by {@link applyFinalizeResult}. */
+export function providerRejectionOf(target: unknown): ProviderRejection | undefined {
+	if (typeof target !== "object" || target === null || !(PROVIDER_REJECTION_FIELD in target)) return;
+	const proof = (target as Record<PropertyKey, unknown>)[PROVIDER_REJECTION_FIELD];
+	if (typeof proof !== "object" || proof === null) return;
+	const record = proof as Record<string, unknown>;
+	const kind = record.kind;
+	if (kind !== "rate-limited" && kind !== "quota-exhausted" && kind !== "model-unavailable") return;
+	if (
+		typeof record.modelScoped !== "boolean" ||
+		typeof record.providerTimed !== "boolean" ||
+		typeof record.retryAfterMs !== "number" ||
+		!Number.isFinite(record.retryAfterMs) ||
+		record.retryAfterMs < 0
+	)
+		return;
+	return {
+		kind,
+		modelScoped: record.modelScoped,
+		retryAfterMs: record.retryAfterMs,
+		providerTimed: record.providerTimed,
+	};
 }
 
 // A refusal envelope should be small and complete at receipt. A long body or missing EOF is not proof.
@@ -126,6 +170,8 @@ export interface FinalizeResult {
 	message: string;
 	/** The error is a usage limit for the requested model alone ({@link isModelScopedLimit}). */
 	modelScoped: boolean;
+	/** Trusted pre-acceptance refusal proof carried from the provider error, when available. */
+	providerRejection?: ProviderRejection;
 }
 
 /**
@@ -192,13 +238,15 @@ export async function finalize(error: unknown, opts: FinalizeOptions = {}): Prom
 		finalId = addFlag(finalId, Flag.RetriesExhausted);
 	}
 
-	return {
+	const result: FinalizeResult = {
 		id: finalId,
 		status: currentStatus,
 		stopReason: aborted ? "aborted" : "error",
 		message,
 		modelScoped: isModelScopedLimit(error),
 	};
+	const rejection = aborted ? undefined : providerRejectionOf(error);
+	return rejection === undefined ? result : { ...result, providerRejection: rejection };
 }
 
 /**

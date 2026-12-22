@@ -2216,7 +2216,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			? new ManagedRoot(options.subagentPolicy, options.managedTasks === 1)
 			: undefined;
 	if (options.managedTasks) {
-		if (!managedRoot || !options.sessionManager || !options.settings || options.model || options.modelPattern || options.systemJob)
+		if (
+			!managedRoot ||
+			!options.sessionManager ||
+			!options.settings ||
+			options.model ||
+			options.modelPattern ||
+			options.systemJob
+		)
 			throw new Error("Managed task execution requires a persistent root without a parent model.");
 		// Keep authorization and its live revocation in the same worker as the send gate.
 		options = {
@@ -2224,7 +2231,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			settings: options.shardSession ? options.settings : options.settings.overlay({ "task.workerThreads": 0 }),
 			deferHintCompression: true,
 			autoTitle: false,
-			assertDispatchModel: () => { throw new Error("An execution root cannot send a model request."); },
+			assertDispatchModel: () => {
+				throw new Error("An execution root cannot send a model request.");
+			},
 		};
 	} else if (managedRoot) {
 		options = {
@@ -6008,7 +6017,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// A stray sloppy payload in plain text becomes a real edit tool call so
 			// the normal pipeline (validation, approval, rendering) executes it.
 			transformAssistantMessage: async (message, signal, request) => {
-				managedGate?.reportDenial(message, signal);
+				await managedGate?.reportDenial(message, signal);
 				if (cfgEditRecoverInlineEdits.get(settings)) {
 					// The live tool is an ExtensionToolWrapper whose proxy forwards the
 					// EditTool `mode` getter; a bridge/custom edit tool without a sloppy
@@ -6408,7 +6417,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			modelRegistry,
 			allowSessionModelFallback: options.hasUI === true && options.allowSessionModelFallback !== false,
 			interactivePrompts: options.interactivePrompts,
-			rebindModelAfterDiscovery: !options.managedTasks && (options.model === undefined || options.rebindModelAfterDiscovery === true),
+			rebindModelAfterDiscovery:
+				!options.managedTasks && (options.model === undefined || options.rebindModelAfterDiscovery === true),
 			toolRegistry,
 			reconcileBrowserMcpFilter: mcpManager
 				? async enabled => {

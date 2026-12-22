@@ -6647,7 +6647,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			const gate = managedGateOf(session);
 			if (gate?.grant?.kind === "route" && gate.grant.retry && options.replaceRejected) {
 				session.agent.replaceRejectedRequest = async (message, signal) => {
-					const denied = gate.takeRejection(message);
+					const denied = await gate.takeRejection(message);
 					const current = gate.grant;
 					if (
 						!denied ||

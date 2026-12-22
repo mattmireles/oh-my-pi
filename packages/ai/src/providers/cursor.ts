@@ -37,6 +37,7 @@ import {
 import { classifyJsonPrefix } from "@oh-my-pi/pi-utils/json-parse";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import * as AIError from "../error";
+import type { ProviderRejectionKind } from "../error/rate-limit";
 import { jsonSchemaToTypeScript } from "../utils/schema/typescript";
 import { parseToolCallArguments } from "../utils/tool-call-arguments";
 import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils/blob-ref";
@@ -483,6 +484,48 @@ const CURSOR_ERROR_STATUS = new Map<number, number>(
 
 const CURSOR_RETRYABLE_ERROR_CODES = new Set([13, 25, 55, 56, 57, 59, 63]);
 
+/**
+ * Structured Cursor errors that prove the first request was refused before acceptance, so a managed
+ * attempt may ask the routing policy to replace it. A bare Connect error or unlisted code stays terminal.
+ */
+const CURSOR_REJECTION_CATEGORY = new Map<number, ProviderRejectionKind>([
+	[proto.CursorError.ERROR_FREE_USER_RATE_LIMIT_EXCEEDED, "rate-limited"],
+	[proto.CursorError.ERROR_PRO_USER_RATE_LIMIT_EXCEEDED, "rate-limited"],
+	[proto.CursorError.ERROR_FREE_USER_USAGE_LIMIT, "quota-exhausted"],
+	[proto.CursorError.ERROR_PRO_USER_USAGE_LIMIT, "quota-exhausted"],
+	[proto.CursorError.ERROR_OPENAI_RATE_LIMIT_EXCEEDED, "rate-limited"],
+	[proto.CursorError.ERROR_GENERIC_RATE_LIMIT_EXCEEDED, "rate-limited"],
+	[proto.CursorError.ERROR_GPT_4_VISION_PREVIEW_RATE_LIMIT, "rate-limited"],
+	[proto.CursorError.ERROR_API_KEY_RATE_LIMIT, "rate-limited"],
+	[proto.CursorError.ERROR_DEBOUNCED, "rate-limited"],
+	[proto.CursorError.ERROR_RESOURCE_EXHAUSTED, "rate-limited"],
+	[proto.CursorError.ERROR_USAGE_PRICING_REQUIRED, "quota-exhausted"],
+	[proto.CursorError.ERROR_USAGE_PRICING_REQUIRED_CHANGEABLE, "quota-exhausted"],
+	[proto.CursorError.ERROR_RATE_LIMITED, "rate-limited"],
+	[proto.CursorError.ERROR_RATE_LIMITED_CHANGEABLE, "rate-limited"],
+	[proto.CursorError.ERROR_MODEL_BLOCKED, "model-unavailable"],
+	[proto.CursorError.ERROR_MODEL_NO_LONGER_SUPPORTED, "model-unavailable"],
+]);
+
+function cursorRejectionProof(code: number, status: number, detail: string): AIError.ProviderRejection | undefined {
+	const category = CURSOR_REJECTION_CATEGORY.get(code);
+	if (category === undefined) return;
+	const kind: ProviderRejectionKind =
+		category === "model-unavailable"
+			? "model-unavailable"
+			: category === "quota-exhausted" || (detail !== "" && AIError.isUsageLimitOutcome(status, detail))
+				? "quota-exhausted"
+				: "rate-limited";
+	return {
+		kind,
+		modelScoped: kind === "model-unavailable" || AIError.isModelScopedLimitText(detail),
+		providerTimed: false,
+		retryAfterMs: AIError.calculateRateLimitBackoffMs(
+			kind === "quota-exhausted" ? "QUOTA_EXHAUSTED" : "RATE_LIMIT_EXCEEDED",
+		),
+	};
+}
+
 /** Classify the first decodable `aiserver.v1.ErrorDetails` entry of a Connect error. */
 function classifyCursorStructuredError(error: Record<string, unknown>): Error | undefined {
 	if (!Array.isArray(error.details)) return undefined;
@@ -502,11 +545,14 @@ function classifyCursorStructuredError(error: Record<string, unknown>): Error | 
 		const code = detail.error;
 		const name = proto.CursorError[code]?.slice("ERROR_".length) ?? `ERROR_${code}`;
 		const parts = [detail.details?.title.trim(), detail.details?.detail.trim()].filter(Boolean);
-		const fullMessage = `Cursor ${name}: ${parts.join(": ") || name}`;
+		const detailText = parts.join(": ");
+		const fullMessage = `Cursor ${name}: ${detailText || name}`;
 		if (code === 21) return new AIError.AbortError(fullMessage);
 		const retryable = detail.details?.isRetryable ?? CURSOR_RETRYABLE_ERROR_CODES.has(code);
 		const status = CURSOR_ERROR_STATUS.get(code) ?? (retryable ? 503 : 400);
-		return new AIError.ProviderHttpError(fullMessage, status, { code: name });
+		const refusal = new AIError.ProviderHttpError(fullMessage, status, { code: name });
+		const proof = cursorRejectionProof(code, status, detailText);
+		return proof === undefined ? refusal : AIError.markProviderRejection(refusal, proof);
 	}
 	return undefined;
 }
@@ -1694,6 +1740,7 @@ function streamCursorWithWireMode(
 			const checkpointRetry =
 				(hasFreshCheckpoint || !sawProgressOrSideEffect) &&
 				!options?.signal?.aborted &&
+				options?.maxHttpAttempts === undefined &&
 				retryAttempt < CURSOR_MAX_STREAM_RETRIES &&
 				noProgressResumes <= 2 &&
 				(AIError.isProviderRetryableError(error) ||

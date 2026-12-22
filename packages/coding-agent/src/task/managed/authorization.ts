@@ -6,7 +6,7 @@
  * account never sends a byte.
  */
 import type { Api, AssistantMessage, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
-import { type ProviderRejection, providerRejection } from "@oh-my-pi/pi-ai/error";
+import { type ProviderRejection, providerRejection, providerRejectionOf } from "@oh-my-pi/pi-ai/error";
 import { transportFetch } from "@oh-my-pi/pi-ai/utils/transport-fetch";
 import type { SessionAccountPoolScope } from "../../config/account-pools";
 import { type ApiKey, isApiKeyResolver } from "@oh-my-pi/pi-ai/auth-retry";
@@ -287,6 +287,8 @@ export class ManagedSessionGate {
 	readonly #pools = new Set<string | null>();
 	#credentialId?: number;
 	#requests = 0;
+	#requestModel?: Model<Api>;
+	#hooks = false;
 	#rejection?: ProviderRejection;
 	#denied?: number | "native-retry";
 	#onSend?: () => void;
@@ -372,6 +374,8 @@ export class ManagedSessionGate {
 		this.#onSend?.();
 		this.#onSend = undefined;
 		const first = ++this.#requests === 1;
+		this.#requestModel = model;
+		this.#hooks = hooks;
 		this.#rejection = undefined;
 		const stop = new AbortController();
 		const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
@@ -426,16 +430,7 @@ export class ManagedSessionGate {
 							requestSignal && requestSignal !== signal ? AbortSignal.any([signal, requestSignal]) : signal;
 						const proof = await providerRejection(response, active);
 						// A later denial cools its own credential too; it can never restart the turn.
-						if (proof && this.#credentialId !== undefined) {
-							const block = await this.#registry!.authStorage.limits.markReached(model.provider, undefined, {
-								...proof,
-								modelId: model.id,
-								credentialId: this.#credentialId,
-								recordOnly: true,
-							});
-							if (!block.blockedUntilMs)
-								throw new ManagedRoutingError("Could not confirm the rejected credential block.");
-						}
+						if (proof) await this.#recordRejectionBlock(proof, model.provider, model.id);
 						if (first && !hooks && !active.aborted) this.#rejection = proof;
 					}
 					// Stop SDK/auth retry before it can rotate a key or wait on a reset. The caller's signal is untouched.
@@ -447,15 +442,40 @@ export class ManagedSessionGate {
 		};
 	}
 
+	/** True when the refusal produced no accepted output, usage, retry or response identity. */
+	#isUnacceptedRefusal(message: AssistantMessage): boolean {
+		if (message.content.length || message.responseId || message.providerRetries?.length) return false;
+		if (message.stopReason !== "error" && message.stopReason !== "aborted") return false;
+		const { cost, ...usage } = message.usage;
+		return !Object.values(usage).some(Boolean) && !Object.values(cost).some(Boolean);
+	}
+
+	/** Record the refused login's block, which also covers refusals that cannot be replaced. */
+	async #recordRejectionBlock(proof: ProviderRejection, provider: string, modelId: string): Promise<void> {
+		if (this.#credentialId === undefined) return;
+		if (!this.#registry) throw new ManagedRoutingError("Could not confirm the rejected credential block.");
+		const block = await this.#registry.authStorage.limits.markReached(provider, undefined, {
+			...proof,
+			modelId,
+			credentialId: this.#credentialId,
+			recordOnly: true,
+		});
+		if (!block.blockedUntilMs) throw new ManagedRoutingError("Could not confirm the rejected credential block.");
+	}
+
 	/** The provider's private retry stop is not a caller cancellation. Restore its failure before publication. */
-	reportDenial(message: AssistantMessage, signal?: AbortSignal): void {
+	async reportDenial(message: AssistantMessage, signal?: AbortSignal): Promise<void> {
+		if (signal?.aborted) return;
+		const failed = message.stopReason === "error" || message.stopReason === "aborted";
+		if (failed) {
+			const proof = providerRejectionOf(message);
+			if (proof && this.#isUnacceptedRefusal(message)) {
+				const model = this.#requestModel;
+				await this.#recordRejectionBlock(proof, model?.provider ?? message.provider, model?.id ?? message.model);
+			}
+		}
 		const denial = this.#denied;
-		if (
-			denial === undefined ||
-			signal?.aborted ||
-			(message.stopReason !== "aborted" && message.stopReason !== "error")
-		)
-			return;
+		if (denial === undefined || !failed) return;
 		const status = typeof denial === "number" ? denial : undefined;
 		message.stopReason = "error";
 		message.errorStatus = status;
@@ -466,20 +486,15 @@ export class ManagedSessionGate {
 	}
 
 	/** Consume the direct denial once. A usage or billing frame outweighs a provider error code. */
-	takeRejection(message: AssistantMessage): ProviderRejection | undefined {
-		const proof = this.#rejection;
+	async takeRejection(message: AssistantMessage): Promise<ProviderRejection | undefined> {
+		const direct = this.#rejection;
 		this.#rejection = undefined;
-		if (
-			!proof ||
-			this.#requests !== 1 ||
-			message.content.length ||
-			message.responseId ||
-			message.providerRetries?.length ||
-			(message.stopReason !== "error" && message.stopReason !== "aborted")
-		)
-			return;
-		const { cost, ...usage } = message.usage;
-		if (Object.values(usage).some(Boolean) || Object.values(cost).some(Boolean)) return;
+		const proof = direct ?? (!this.#hooks ? providerRejectionOf(message) : undefined);
+		if (!proof || this.#requests !== 1 || !this.#isUnacceptedRefusal(message)) return;
+		if (direct === undefined) {
+			const model = this.#requestModel;
+			await this.#recordRejectionBlock(proof, model?.provider ?? message.provider, model?.id ?? message.model);
+		}
 		return proof;
 	}
 
@@ -503,6 +518,8 @@ export class ManagedSessionGate {
 		this.#scope.replace(credentials ? { [credentials.provider]: credentials.identityKeys } : {});
 		this.#grant = next;
 		this.#credentialId = undefined;
+		this.#requestModel = undefined;
+		this.#hooks = false;
 		this.#pools.clear();
 		this.#requests = 0;
 		this.#denied = undefined;
@@ -545,8 +562,15 @@ export class ManagedSessionGate {
 			const root = managedRootById(grant.root);
 			const admission = root?.tasks.get(grant.call);
 			const attempt = grant.journalAttempt && root?.journal.attempt(grant.journalAttempt);
-			if (!admission || !attempt || !attempt.child || attempt.state !== "active" ||
-				attempt.call !== grant.call || attempt.item !== grant.item || attempt.digest !== admission.digest)
+			if (
+				!admission ||
+				!attempt ||
+				!attempt.child ||
+				attempt.state !== "active" ||
+				attempt.call !== grant.call ||
+				attempt.item !== grant.item ||
+				attempt.digest !== admission.digest
+			)
 				throw new ManagedRoutingError("The host task is no longer active.");
 			admission.check();
 		}

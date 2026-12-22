@@ -331,6 +331,59 @@ describe("Cursor terminal lifecycle after turnEnded", () => {
 		expect(result.errorMessage).toContain("Cursor RATE_LIMITED: Capacity reached: Retry this request shortly");
 	});
 
+	it("carries a trusted refusal proof for a Cursor structured usage limit", async () => {
+		const detail = errorDetails(
+			"type.googleapis.com/aiserver.v1.ErrorDetails",
+			CursorError.ERROR_RATE_LIMITED_CHANGEABLE,
+			{
+				title: "Usage limit reached",
+				detail:
+					"You've hit your usage limit for Sonnet. Your usage limits will reset when your monthly cycle ends on 1/18/2027.",
+				isRetryable: false,
+			},
+		);
+		const { result } = await run(serve([connectEnd("invalid_argument", "Error", [detail])]));
+		expect(result.stopReason).toBe("error");
+		expect(result.errorStatus).toBe(429);
+		expect(AIError.providerRejectionOf(result)).toEqual({
+			kind: "quota-exhausted",
+			modelScoped: false,
+			providerTimed: false,
+			retryAfterMs: 30 * 60 * 1000,
+		});
+	});
+
+	it("classifies Cursor resource exhaustion from its detail, not the error name", async () => {
+		const detail = errorDetails(
+			"type.googleapis.com/aiserver.v1.ErrorDetails",
+			CursorError.ERROR_RESOURCE_EXHAUSTED,
+			{
+				title: "Capacity reached",
+				detail: "Retry this request shortly",
+				isRetryable: true,
+			},
+		);
+		const { result } = await run(serve([connectEnd("invalid_argument", "Error", [detail])]));
+		expect(result.errorStatus).toBe(429);
+		expect(AIError.providerRejectionOf(result)).toEqual({
+			kind: "rate-limited",
+			modelScoped: false,
+			providerTimed: false,
+			retryAfterMs: 30 * 1000,
+		});
+	});
+
+	it("does not attach a refusal proof to an unlisted Cursor error code", async () => {
+		const detail = errorDetails("type.googleapis.com/aiserver.v1.ErrorDetails", CursorError.ERROR_INTERNAL, {
+			title: "Internal error",
+			detail: "Try again later",
+			isRetryable: false,
+		});
+		const { result } = await run(serve([connectEnd("invalid_argument", "Error", [detail])]));
+		expect(result.stopReason).toBe("error");
+		expect(AIError.providerRejectionOf(result)).toBeUndefined();
+	});
+
 	it.each([
 		// Live shape: answer + stepCompleted, then the stream closes mid trailing checkpoint.
 		["a truncated checkpoint", [truncated()]],
