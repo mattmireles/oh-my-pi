@@ -4,8 +4,9 @@ import * as path from "node:path";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import { CompactionCancelledError, ManualCompactionNoOpError } from "@oh-my-pi/pi-agent-core/compaction";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { errorMessage, logger, setProjectDir } from "@oh-my-pi/pi-utils";
-import { type CwdRescopeOptions, rescopeSessionToCwd } from "../session/cwd-rescope";
+import { errorMessage, logger } from "@oh-my-pi/pi-utils";
+import { relocateSession } from "../session/relocate-session";
+import { managedRootById } from "../task/managed/roots";
 import { memoryStatsUnavailableMessage, resolveMemoryBackend } from "../memory-backend";
 import type { InteractiveModeContext } from "../modes/types";
 import { continuesConversation } from "../modes/utils/conversation-position";
@@ -306,88 +307,44 @@ function workspaceDirectoryHandler(verb: "add" | "remove"): SlashCommandSpec["ha
 	};
 }
 
-/** Re-scope the process to `cwd`; returns the memory warning for the caller to report once the move settled. */
-async function rescopeHeadlessToCwd(
-	runtime: SlashCommandRuntime,
-	cwd: string,
-	options?: CwdRescopeOptions,
-): Promise<string | undefined> {
-	setProjectDir(cwd);
-	const memoryWarning = await rescopeSessionToCwd(runtime.session, runtime.settings, cwd, options);
-	await runtime.refreshCommands?.();
-	return memoryWarning;
-}
-
-/** A move rollback failed: re-align the workspace to wherever the session ended up and report it. */
-async function reportFailedRollback(runtime: SlashCommandRuntime, rollbackError: unknown): Promise<SlashCommandResult> {
-	const actual = runtime.sessionManager.getCwd();
-	let memoryWarning: string | undefined;
-	try {
-		memoryWarning = await rescopeHeadlessToCwd(runtime, actual, { restore: true });
-	} catch {
-		await runtime.output(
-			`Move failed and rollback failed: ${errorMessage(rollbackError)} (failed to re-align workspace to ${actual}; process remains at source while session is at ${actual})`,
-		);
-		await runtime.session.dispose();
-		return commandConsumed();
-	}
-	const result = await usage(
-		`Move failed and rollback failed: ${errorMessage(rollbackError)} (workspace remains at ${actual})`,
-		runtime,
-	);
-	if (memoryWarning) await runtime.output(memoryWarning);
-	return result;
-}
-
 /**
  * Relocate the headless session to the existing directory `resolvedPath`, rolling back on failure;
- * returns a result only when the move did not complete. The memory warning is reported once the
- * move or its rollback settled, so a failed delivery cannot roll back a committed move.
+ * returns a result only when the move did not complete. Shared with the managed `switch_worktree`
+ * post-tool boundary (`session/relocate-session.ts`) so both paths use the same rollback and
+ * shard-local `setProjectDir` scope.
  */
+/** Refuse a relocation while this managed root has a bound phase or an active phase commit. */
+function relocationGuard(runtime: SlashCommandRuntime, verb: string): SlashCommandResult | undefined {
+	const root = managedRootById(runtime.sessionManager.getSessionId());
+	if (!root) return undefined;
+	const bound = root.bindings.get(runtime.sessionManager.getCwd());
+	if (bound) {
+		return usage(
+			`Cannot ${verb} while phase ${bound.phase} of ${bound.path} is bound here. Finish that phase in place.`,
+			runtime,
+		);
+	}
+	if (root.hasActivePhaseCommit()) {
+		return usage(`Cannot ${verb} while a phase commit is in flight. Wait for it to finish.`, runtime);
+	}
+	return undefined;
+}
+
 async function relocateHeadlessSession(
 	runtime: SlashCommandRuntime,
 	resolvedPath: string,
 ): Promise<SlashCommandResult | undefined> {
-	try {
-		await runtime.settings.flush();
-	} catch (err) {
-		return usage(`Failed to save pending settings: ${errorMessage(err)}`, runtime);
+	const result = await relocateSession(runtime, resolvedPath);
+	if (result.ok) {
+		if (result.memoryWarning) await runtime.output(result.memoryWarning);
+		return undefined;
 	}
-	const previousState = runtime.sessionManager.captureState();
-	try {
-		await runtime.session.moveSession(resolvedPath);
-	} catch (err) {
-		return usage(`Move failed: ${errorMessage(err)}`, runtime);
+	if (result.rollbackFailed) {
+		await runtime.output(result.message);
+		await runtime.session.dispose();
+		return commandConsumed();
 	}
-	try {
-		setProjectDir(resolvedPath);
-	} catch (err) {
-		try {
-			await runtime.sessionManager.rollbackMove(previousState);
-		} catch (rollbackError) {
-			return reportFailedRollback(runtime, rollbackError);
-		}
-		return usage(`Move failed: ${errorMessage(err)}`, runtime);
-	}
-	let memoryWarning: string | undefined;
-	let failure: SlashCommandResult | undefined;
-	try {
-		memoryWarning = await rescopeHeadlessToCwd(runtime, resolvedPath);
-	} catch (err) {
-		try {
-			await runtime.sessionManager.rollbackMove(previousState);
-			memoryWarning = await rescopeHeadlessToCwd(runtime, previousState.cwd, { restore: true });
-		} catch (rollbackError) {
-			return reportFailedRollback(runtime, rollbackError);
-		}
-		failure = await usage(`Move failed: ${errorMessage(err)}`, runtime);
-	}
-	if (!failure) {
-		await runtime.notifyConfigChanged?.();
-		await runtime.notifyTitleChanged?.();
-	}
-	if (memoryWarning) await runtime.output(memoryWarning);
-	return failure;
+	return usage(result.message, runtime);
 }
 
 /** Session id `/pin` and `/unpin` act on (the argument's match, else the active session), or the usage result. */
@@ -869,6 +826,8 @@ export const BUILTIN_LIFECYCLE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> =
 		allowArgs: true,
 		handle: async (command, runtime) => {
 			if (!command.args) return usage("Usage: /move <path>", runtime);
+			const guarded = relocationGuard(runtime, "/move");
+			if (guarded) return guarded;
 			const fromCwd = runtime.sessionManager.getCwd();
 			const quiet = isEmptySession(runtime.session);
 			const resolvedPath = resolveToCwd(command.args, runtime.cwd);
@@ -900,6 +859,8 @@ export const BUILTIN_LIFECYCLE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> =
 		allowArgs: true,
 		handle: async (command, runtime) => {
 			const branch = command.args.trim() || defaultSessionWorktreeBranch();
+			const guarded = relocationGuard(runtime, "/wt");
+			if (guarded) return guarded;
 			const sourceCwd = runtime.sessionManager.getCwd();
 			// Creating the worktree and cleaning the source checkout rewrite the directory a
 			// running turn works in, so stop it first; the paused drain keeps its withdrawn

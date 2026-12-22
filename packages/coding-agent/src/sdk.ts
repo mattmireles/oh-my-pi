@@ -349,6 +349,7 @@ import { modelGrantAdvertisementNeedsCatalog } from "./task/model-approval";
 import { bindManagedGate, ManagedSessionGate } from "./task/managed/authorization";
 import { createBeginPlanPhaseTool } from "./task/managed/begin-plan-phase";
 import { createEndPlanPhaseTool } from "./task/managed/end-plan-phase";
+import { createSwitchWorktreeTool } from "./task/managed/worktree-switch";
 import type { SubagentPolicy } from "./task/managed/policy-argv";
 import { ManagedRoot, managedRootById } from "./task/managed/roots";
 import { managedChildSessionOptions } from "./task/managed/session";
@@ -2230,12 +2231,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			},
 		};
 	} else if (managedRoot) {
+		const interactive = options.hasUI === true || options.interactivePrompts === true;
 		options = {
 			...options,
 			customTools: [
 				...(options.customTools ?? []),
 				createBeginPlanPhaseTool(managedRoot),
 				createEndPlanPhaseTool(managedRoot),
+				...(interactive && !managedRoot.executionOnly ? [createSwitchWorktreeTool(managedRoot)] : []),
 			],
 		};
 	}

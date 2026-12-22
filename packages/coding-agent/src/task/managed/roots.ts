@@ -131,6 +131,15 @@ export class ManagedRoot {
 		return this.journal.bindings;
 	}
 
+	/** Whether a phase commit lock or pending consumption intent is active for this root. */
+	hasActivePhaseCommit(): boolean {
+		if (this.#leases.size > 0) return true;
+		for (const binding of this.journal.bindings.values()) {
+			if (this.journal.pendingIntent(binding)) return true;
+		}
+		return false;
+	}
+
 	/** An admitted user invocation of a plan-executing skill armed this root, and nothing has disarmed it. */
 	get armed(): boolean {
 		return this.journal.armed;
