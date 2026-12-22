@@ -17,7 +17,7 @@ import { Settings } from "../../src/config/settings";
 import { judgeServing } from "../../src/task/managed/evidence";
 import { runHostExecAntigravitySubprocess, validateNativeAgyStructuredOutput } from "../../src/task/managed/host-exec-runner";
 import { discardPreparedSpawn, finishManagedSpawn, prepareManagedSpawns } from "../../src/task/managed/dispatch";
-import { filterHostOffersForAgent, isNativeAgyReadOnlyCandidate } from "../../src/task/managed/offers";
+import { filterHostOffersForAgent, isNativeAgyReadOnlyCandidate, nativeAgyModeForCandidate } from "../../src/task/managed/offers";
 import { ManagedRoot, adoptManagedRoot, managedRootById } from "../../src/task/managed/roots";
 import type { ManagedRouteAuthorization } from "../../src/task/managed/types";
 import { createShardHome, ShardClient } from "../helpers/shard-harness";
@@ -604,4 +604,120 @@ const fs = require("node:fs");
 		const block = await finishManagedSpawn(prepared!, { spendPossible: true, result });
 		expect(block?.state).toBe("verified");
 	}, 20_000);
+
+	it("classifies writer eligibility, forwards isolated worktree cwd, assigns plan-row child, and returns diffs", async () => {
+		const mkPolicy = (name: string, tools: string[] | undefined, source: "bundled" | "user" = "bundled") => ({
+			agentName: name,
+			agent: { ...testAgent(name), ...(tools ? { tools } : {}), source },
+			effectiveAgent: { ...testAgent(name), ...(tools ? { tools } : {}), source },
+			schema: { source: "none", mode: "strict", outputSchemaOverridesAgent: false },
+			isIsolated: false,
+			mergeMode: "patch",
+			applyChanges: true,
+			enableLsp: false,
+			enableIrc: false,
+		}) as any;
+		const taskPolicy = mkPolicy("task", undefined, "bundled");
+		expect(nativeAgyModeForCandidate(taskPolicy)).toBe("read-write");
+		expect(nativeAgyModeForCandidate(mkPolicy("custom-empty-tools", [], "user"))).toBeNull();
+		expect(nativeAgyModeForCandidate(mkPolicy("reviewer", ["read", "grep"]))).toBe("read-only");
+		expect(nativeAgyModeForCandidate(mkPolicy("custom-restricted", ["read", "edit"], "user"))).toBeNull();
+		expect(nativeAgyModeForCandidate(mkPolicy("computer-use", ["read"]))).toBeNull();
+
+		const dir = fs.mkdtempSync("/tmp/omp-host-writer-");
+		const isoDir = fs.mkdtempSync("/tmp/omp-host-writer-iso-");
+		cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+		cleanups.push(() => fs.rmSync(isoDir, { recursive: true, force: true }));
+		const settleScript = path.join(dir, "settle.js");
+		fs.writeFileSync(
+			settleScript,
+			`
+(async () => {
+  const input = JSON.parse(await Bun.stdin.text());
+  process.stdout.write(JSON.stringify({ protocol: 2, hold: input.hold, state: input.outcome === "refused-pre-spend" ? "released" : input.outcome, changed: true }));
+})();`,
+			{ mode: 0o755 },
+		);
+		const binScript = path.join(dir, "policy");
+		fs.writeFileSync(binScript, `#!/bin/sh\nexec ${process.execPath} ${settleScript}\n`, { mode: 0o755 });
+		const rootId = "root-writer-" + crypto.randomUUID();
+		const root = new ManagedRoot([binScript, "--protocol", "2"]);
+		let observedCwd = "";
+		let observedReadOnly: boolean | undefined;
+		root.hostExec = {
+			isEnabled: true,
+			capToken: "cap-writer",
+			async inventory() {
+				return { type: "host_exec_reply", id: "inv", state: "offered", capToken: "cap-writer", offers: [] };
+			},
+			async prepare() {
+				return { type: "host_exec_reply", id: "prep", state: "prepared", ok: true };
+			},
+			async run(params, callbacks) {
+				observedCwd = params.cwd;
+				observedReadOnly = params.readOnly;
+				callbacks?.onStarted?.({
+					type: "host_exec_reply",
+					id: "run-w",
+					state: "started",
+					nativeSessionId: "agy-writer-sess-1",
+					spendPossible: true,
+				});
+				return {
+					type: "host_exec_reply",
+					id: "run-w",
+					state: "terminal",
+					status: "completed",
+					spendPossible: true,
+					nativeSessionId: "agy-writer-sess-1",
+					rawStopReason: "end_turn",
+					output: "Edited a.txt.",
+					diffs: [{ path: path.join(isoDir, "a.txt"), oldText: "old\n", newText: "new\n" }],
+					served: {
+						route: HELIUM,
+						level: "medium",
+						pool: AGY_POOL,
+						attestation: "runtime-readback",
+						rawStopReason: "end_turn",
+					},
+				};
+			},
+			cancel() {},
+		};
+		root.attach(() => rootId);
+		cleanups.push(() => root.detach());
+		const binding = { cwd: dir, path: "README/Plans/p.md", phase: 1, digest: "a".repeat(64), generation: 1, ordinals: [1] };
+		const auth = agyAuth({
+			root: rootId,
+			agent: "task",
+			hostExec: { capToken: "cap-writer", requestKey: "rk-w1", readOnly: false },
+		});
+		const attempt = root.journal.beginAttempt({ binding, rows: [1], call: "call-1", item: "0", authorization: auth });
+		const result = await runHostExecAntigravitySubprocess({
+			cwd: dir,
+			worktree: isoDir,
+			agent: taskPolicy.agent,
+			task: "Edit a.txt",
+			index: 0,
+			id: "child-writer-1",
+			rootSessionId: rootId,
+			managedAuthorization: { ...auth, journalAttempt: attempt.id },
+			onFirstChatDispatch: () => root.journal.markSpent(attempt.id),
+		} as any);
+		expect(observedCwd).toBe(isoDir);
+		expect(observedReadOnly).toBe(false);
+		expect(result.hostExecDiffs).toEqual([{ path: path.join(isoDir, "a.txt"), oldText: "old\n", newText: "new\n" }]);
+		expect(root.journal.attempt(attempt.id)?.child).toBe("agy-writer-sess-1");
+		const block = await finishManagedSpawn(
+			{
+				authorization: { ...auth, journalAttempt: attempt.id },
+				policy: taskPolicy,
+				root,
+				releaseRows: () => {},
+				attempt,
+			},
+			{ spendPossible: true, result },
+		);
+		expect(block?.state).toBe("verified");
+	});
 });

@@ -1409,6 +1409,25 @@ async function runPreparedSubagent(
 			(result.exitCode !== 0 || result.error !== undefined || result.aborted === true) &&
 			(result.patchPath !== undefined || result.branchName !== undefined || (result.nestedPatches?.length ?? 0) > 0);
 
+		if (!policy.isIsolated && result.hostExecDiffs?.length && request.session.recordFileChange) {
+			const rootResolved = path.resolve(request.session.cwd);
+			const prefix = rootResolved.endsWith(path.sep) ? rootResolved : `${rootResolved}${path.sep}`;
+			for (const diff of result.hostExecDiffs) {
+				if (!diff.path || diff.path.includes("\0")) continue;
+				const absPath = path.resolve(rootResolved, diff.path);
+				if (absPath !== rootResolved && !absPath.startsWith(prefix)) continue;
+				const before = diff.oldText ?? "";
+				if (before === diff.newText) continue;
+				request.session.recordFileChange({
+					path: absPath,
+					tool: "edit",
+					before,
+					after: diff.newText,
+					agent: { agent: id, parent: baseOptions.parentAgentId },
+				});
+			}
+		}
+
 		if (
 			policy.isIsolated &&
 			isolationContext &&
@@ -1427,7 +1446,7 @@ async function runPreparedSubagent(
 			mergeSummary = outcome.summary;
 			changesApplied = outcome.changesApplied;
 			if (outcome.changesApplied !== false) {
-				const nestedPatchSummary = await applyEligibleNestedPatches({
+				const nestedOutcome = await applyEligibleNestedPatches({
 					result,
 					repoRoot: isolationContext.repoRoot,
 					mergeMode: policy.mergeMode,
@@ -1435,14 +1454,17 @@ async function runPreparedSubagent(
 					mergedBranchForNestedPatches: outcome.mergedBranchForNestedPatches,
 					commitMessage: makeIsolationCommitMessage(request.session)(),
 				});
-				mergeSummary += nestedPatchSummary;
-				requiresRecoveryArtifacts ||=
-					nestedPatchSummary.includes("<system-notification>") && (result.nestedPatches?.length ?? 0) > 0;
+				mergeSummary += nestedOutcome.summary;
+				if (!nestedOutcome.applied) {
+					changesApplied = false;
+					requiresRecoveryArtifacts = (result.nestedPatches?.length ?? 0) > 0;
+				}
 			}
 		} else if (policy.isIsolated && isolationContext && result.exitCode === 0 && result.error && !result.aborted) {
 			// The agent finished but the runner could not capture, persist, or
 			// commit its changes. `result.error` names the recovery route (retained
 			// workspace, rescued branch); it is the parent's only way to find it.
+			changesApplied = false;
 			mergeSummary = renderIsolationSummary({
 				kind: "capture-error",
 				error: result.error,
@@ -1453,8 +1475,12 @@ async function runPreparedSubagent(
 		} else if (policy.isIsolated && isolationContext && !policy.applyChanges) {
 			mergeSummary = describeCapturedChanges(result);
 		}
+		if (policy.isIsolated) {
+			result.changesApplied = changesApplied;
+		}
 
-		completedSuccessfully = result.exitCode === 0 && !result.error && !result.aborted;
+		completedSuccessfully =
+			result.exitCode === 0 && !result.error && !result.aborted && changesApplied !== false;
 		return {
 			result,
 			policy,

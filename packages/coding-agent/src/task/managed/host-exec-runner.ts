@@ -31,7 +31,7 @@ function tryParseJsonCandidate(text: string): unknown | undefined {
 	}
 }
 
-function composeHostExecPrompt(options: ExecutorOptions): string {
+function composeHostExecPrompt(options: ExecutorOptions, readOnly: boolean, effectiveCwd: string): string {
 	const parts: string[] = [];
 	const systemPrompt = options.agent.systemPrompt?.trim();
 	if (systemPrompt) {
@@ -46,13 +46,22 @@ function composeHostExecPrompt(options: ExecutorOptions): string {
 		);
 	}
 	parts.push(
-		[
-			"<execution_boundary>",
-			"You are running as a read-only native Antigravity subagent.",
-			"Do not edit files, do not run shell commands, and do not delegate to subagents.",
-			"Inspect the repository using read/search tools only, then return your final answer directly.",
-			"</execution_boundary>",
-		].join("\n"),
+		readOnly
+			? [
+					"<execution_boundary>",
+					"You are running as a read-only native Antigravity subagent.",
+					"Do not edit files, do not run shell commands, and do not delegate to subagents.",
+					"Inspect the repository using read/search tools only, then return your final answer directly.",
+					"</execution_boundary>",
+				].join("\n")
+			: [
+					"<execution_boundary>",
+					`You are running as a native Antigravity coding subagent in workspace ${effectiveCwd}.`,
+					"You may inspect files, edit files, and run commands inside your workspace.",
+					"Do not modify files outside your workspace and do not delegate to subagents.",
+					"Finish with a concise summary of changes and verification results.",
+					"</execution_boundary>",
+				].join("\n"),
 	);
 	if (options.outputSchema !== undefined) {
 		const { schema } = normalizeSchema(options.outputSchema);
@@ -153,6 +162,15 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 	};
 
 	const hostMeta = auth.hostExec;
+	const effectiveCwd = options.worktree ?? options.cwd;
+	let childAssigned = false;
+	let assignChildTask: Promise<void> | undefined;
+	const ensureChildAssigned = (nativeSessionId: string | undefined): Promise<void> | undefined => {
+		if (!auth.journalAttempt || !nativeSessionId || childAssigned) return assignChildTask;
+		childAssigned = true;
+		assignChildTask = root.journal.assignChild(auth.journalAttempt, options.id, nativeSessionId);
+		return assignChildTask;
+	};
 	try {
 		const reply = await hostExec.run(
 			{
@@ -169,13 +187,16 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 				...(auth.level ? { level: auth.level } : {}),
 				pool: auth.pool,
 				readOnly: hostMeta.readOnly,
-				cwd: options.cwd,
+				cwd: effectiveCwd,
 				...(hostMeta.reviewPaths?.length ? { reviewPaths: hostMeta.reviewPaths } : {}),
-				prompt: composeHostExecPrompt(options),
+				prompt: composeHostExecPrompt(options, hostMeta.readOnly, effectiveCwd),
 				...(options.maxRuntimeMs && options.maxRuntimeMs > 0 ? { maxRuntimeMs: options.maxRuntimeMs } : {}),
 			},
 			{
 				onStarted: frame => {
+					if (frame.nativeSessionId) {
+						void ensureChildAssigned(frame.nativeSessionId)?.catch(() => undefined);
+					}
 					if (frame.spendPossible !== false) {
 						markDispatch();
 					}
@@ -184,6 +205,11 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 			options.signal,
 		);
 		if (reply.spendPossible) markDispatch();
+		if (reply.nativeSessionId) {
+			await ensureChildAssigned(reply.nativeSessionId);
+		} else if (assignChildTask) {
+			await assignChildTask;
+		}
 
 		const output = reply.output ?? "";
 		let exitCode = reply.status === "completed" && !reply.error ? 0 : 1;
@@ -266,6 +292,7 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 			...(aborted ? { aborted: true, abortReason: error ?? "Cancelled" } : {}),
 			...(managedEvidence ? { managedEvidence } : {}),
 			...(structuredOutput ? { structuredOutput } : {}),
+			...(reply.diffs?.length ? { hostExecDiffs: reply.diffs } : {}),
 		};
 	} catch (error) {
 		// Once `hostExec.run` was dispatched, any transport/disconnect rejection is spend-unknown.

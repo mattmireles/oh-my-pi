@@ -1656,9 +1656,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			const spawn = syncSpawns[position];
 			const result = merged.results.find(r => r.id === spawn.agentId);
 			if (result) {
+				spawn.progress.changesApplied = result.changesApplied;
 				spawn.progress.status = result.aborted
 					? "aborted"
-					: result.exitCode === 0 && !result.error
+					: result.exitCode === 0 && !result.error && result.changesApplied !== false
 						? "completed"
 						: "failed";
 				spawn.progress.durationMs = result.durationMs;
@@ -1877,7 +1878,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						!singleResult ||
 						(singleResult.aborted ?? false) ||
 						singleResult.exitCode !== 0 ||
-						singleResult.error !== undefined;
+						singleResult.error !== undefined ||
+						singleResult.changesApplied === false;
+					progress.changesApplied = singleResult?.changesApplied;
 					progress.status = singleResult?.aborted ? "aborted" : resultFailed ? "failed" : "completed";
 					// Async jobs intentionally keep results empty. Only the settled native verdict
 					// belongs on this spawn's job_result, never raw evidence, usage or the authorization.
@@ -2185,6 +2188,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				execution.policy.discovery.projectAgentsDir,
 				Date.now() - startTime,
 				execution.mergeSummary,
+				execution.changesApplied,
 			);
 		} catch (error) {
 			// A detached job owns its slot even if an eval-tool description failed before handoff.
@@ -2222,10 +2226,12 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		projectAgentsDir: string | null,
 		totalDurationMs: number,
 		mergeSummary: string,
+		changesApplied: boolean | null = null,
 	): AgentToolResult<TaskToolDetails> {
 		const summary = formatTaskResultSummary(result, { totalDurationMs, mergeSummary });
 		return {
 			content: [{ type: "text", text: summary }],
+			...(changesApplied === false ? { isError: true } : {}),
 			details: {
 				projectAgentsDir,
 				results: [result],

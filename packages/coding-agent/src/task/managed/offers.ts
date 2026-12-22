@@ -78,14 +78,34 @@ function offeredHostLevels(rawLevels: readonly string[], route: string, session:
 	});
 }
 
-/** Converts host-pulled Antigravity offers into policy-ready `ManagedOffer`s for eligible read-only roles. */
+/**
+ * Execution mode allowed for native Antigravity offers on `policy`:
+ * - `"read-only"`: built-in/shared review & research roles or read-only custom agents.
+ * - `"read-write"`: unrestricted coding roles (`task`, `sonic`, plan rows, custom agents without a tool allowlist).
+ * - `null`: vision specialists, restricted tool-allowlist workers, `restrictToolNames`, or `customTools`.
+ */
+export function nativeAgyModeForCandidate(
+	policy: EffectiveSubagentPolicy,
+	request?: { restrictToolNames?: boolean; customTools?: readonly unknown[] },
+): "read-only" | "read-write" | null {
+	if (Object.hasOwn(SPECIALIST_AGENTS, policy.agentName)) return null;
+	if (request?.restrictToolNames === true) return null;
+	if ((request?.customTools?.length ?? 0) > 0) return null;
+	if (isNativeAgyReadOnlyCandidate(policy, request)) return "read-only";
+	if (policy.effectiveAgent.tools === undefined) {
+		return "read-write";
+	}
+	return null;
+}
+
+/** Converts host-pulled Antigravity offers into policy-ready `ManagedOffer`s for eligible roles. */
 export function filterHostOffersForAgent(
 	hostOffers: readonly RpcHostExecOffer[],
 	session: ToolSession,
 	policy: EffectiveSubagentPolicy,
 	request?: { restrictToolNames?: boolean; customTools?: readonly unknown[] },
 ): ManagedOffer[] {
-	if (!hostOffers.length || !isNativeAgyReadOnlyCandidate(policy, request)) return [];
+	if (!hostOffers.length || nativeAgyModeForCandidate(policy, request) === null) return [];
 	const out: ManagedOffer[] = [];
 	const seen = new Set<string>();
 	for (const offer of hostOffers) {

@@ -23,7 +23,12 @@ import {
 } from "./authorization";
 import { judgeServing, managedResultBlock, type SettledResult } from "./evidence";
 import type { ManagedAttempt } from "./journal";
-import { buildAgentOffers, filterHostOffersForAgent, isNativeAgyReadOnlyCandidate } from "./offers";
+import {
+	buildAgentOffers,
+	filterHostOffersForAgent,
+	isNativeAgyReadOnlyCandidate,
+	nativeAgyModeForCandidate,
+} from "./offers";
 import {
 	isManagedRoutingError,
 	ManagedRoutingError,
@@ -634,7 +639,7 @@ async function prepare(
 						hostInventory.offers.length > 0 &&
 						routeIndexes
 							.filter(i => policies[i]!.agentName === policy.agentName)
-							.every(i => isNativeAgyReadOnlyCandidate(policies[i]!, specs[i]!.request));
+							.every(i => nativeAgyModeForCandidate(policies[i]!, specs[i]!.request) !== null);
 					if (allEligibleForHost && hostInventory) {
 						offers = [
 							...offers,
@@ -675,7 +680,13 @@ async function prepare(
 						assignment: "",
 						agent: ROW_AGENT,
 					});
-					offersByAgent.set(ROW_AGENT, await buildAgentOffers(session, rowPolicy, root.protocol === 2));
+					const rowOffers = await buildAgentOffers(session, rowPolicy, root.protocol === 2);
+					offersByAgent.set(
+						ROW_AGENT,
+						hostInventory?.offers.length
+							? [...rowOffers, ...filterHostOffersForAgent(hostInventory.offers, session, rowPolicy)]
+							: rowOffers,
+					);
 				}
 			}
 			const rootId = session.getRootSessionId?.() ?? session.getSessionId?.() ?? "";
@@ -870,7 +881,7 @@ async function releaseSpawns(args: {
 				hostExec: {
 					capToken: hostInventory.capToken,
 					requestKey: crypto.randomUUID(),
-					readOnly: true,
+					readOnly: isNativeAgyReadOnlyCandidate(policies[index]!, spec.request),
 				},
 			};
 		}

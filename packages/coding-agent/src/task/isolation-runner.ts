@@ -40,7 +40,12 @@ import { trackLateCleanup } from "../utils/late-cleanup";
 import { withRepoLock } from "../utils/repo-lock";
 import type { ExecutorOptions } from "./executor";
 import { runSubprocess } from "./executor";
-import { needsNativeTeardown, writeRetainedBackend } from "./isolation-ownership";
+import {
+	clearPendingNativeWriter,
+	needsNativeTeardown,
+	writePendingNativeWriter,
+	writeRetainedBackend,
+} from "./isolation-ownership";
 import type { NestedRepoPatch, SingleResult } from "./task-details";
 import {
 	applyNestedPatches,
@@ -59,7 +64,29 @@ import {
 
 import { cfgTaskIsolationCommits } from "./settings";
 
-type IsoBackendKind = natives.IsoBackendKind;
+/** Maximum wait for deferred executor cleanup before retaining the workspace instead of hanging. */
+export const DEFERRED_CLEANUP_DEADLINE_MS = 30_000;
+
+type DeadlineOutcome = { status: "settled" } | { status: "rejected"; error: unknown } | { status: "timeout" };
+
+async function awaitWithinDeadline(promise: Promise<void>, deadlineMs: number): Promise<DeadlineOutcome> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const outcome = await Promise.race([
+			promise.then(
+				() => ({ status: "settled" as const }),
+				(error: unknown) => ({ status: "rejected" as const, error }),
+			),
+			new Promise<DeadlineOutcome>(resolve => {
+				timer = setTimeout(() => resolve({ status: "timeout" }), deadlineMs);
+				timer.unref?.();
+			}),
+		]);
+		return outcome;
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
 
 /** Which isolation outcome `isolation-summary.md` should describe. */
 export type IsolationSummaryKind =
@@ -225,6 +252,10 @@ export interface IsolatedRunOptions {
 	buildFailureResult: (err: unknown) => SingleResult;
 	/** Observe the real child result before post-run isolation work. */
 	onSubprocessResult?: (result: SingleResult) => void;
+	/** Override {@link DEFERRED_CLEANUP_DEADLINE_MS} (used by deterministic timeout tests). */
+	deferredCleanupDeadlineMs?: number;
+	/** Optional subprocess runner injection (used by deterministic isolation tests). */
+	runChild?: typeof runSubprocess;
 }
 
 /**
@@ -431,6 +462,8 @@ export interface WorkspaceStart {
 export interface IsolationWorkspace {
 	/** The checkout the subagent runs in. */
 	readonly dir: string;
+	/** Directory containing ownership and pending-native-writer markers. */
+	readonly baseDir?: string;
 	/** Set when the workspace keeps the state it opened in; then no baseline is taken at start. */
 	readonly start?: WorkspaceStart;
 	/** Keep the workspace past the run (its changes could not be captured) and say where it stays. */
@@ -443,11 +476,12 @@ export interface IsolationWorkspace {
 export type OpenWorkspace = (repoRoot: string, agentId: string) => Promise<IsolationWorkspace>;
 
 /** Workspaces materialised by the natives PAL, `backend` a hint (`undefined` ⇒ the resolver picks). */
-export function nativeWorkspace(backend: IsoBackendKind | undefined): OpenWorkspace {
+export function nativeWorkspace(backend: natives.IsoBackendKind | undefined): OpenWorkspace {
 	return async (repoRoot, agentId) => {
 		const handle = await ensureIsolation(repoRoot, agentId, backend);
 		return {
 			dir: handle.mergedDir,
+			baseDir: path.dirname(handle.mergedDir),
 			retain: () => retainIsolationWorkspace(handle.mergedDir, handle.backend),
 			cleanup: () => cleanupIsolation(handle),
 		};
@@ -506,9 +540,16 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 	let workspace: IsolationWorkspace | undefined;
 	let deferredCleanup: Promise<void> | undefined;
 	let retainWorkspace = false;
+	let cleanupExpired = false;
+	let clearWriterMarkerBeforeCleanup = false;
 	let baseReleasePromise: Promise<void> | undefined;
 	let cleanupPromise: Promise<void> | undefined;
 	let releasePromise: Promise<void> | undefined;
+	const deadlineMs = opts.deferredCleanupDeadlineMs ?? DEFERRED_CLEANUP_DEADLINE_MS;
+	const isNativeWriter =
+		opts.baseOptions.managedAuthorization?.kind === "route" &&
+		opts.baseOptions.managedAuthorization.harness === "antigravity" &&
+		opts.baseOptions.managedAuthorization.hostExec?.readOnly === false;
 	/** The run's IRC wake hold, released only once the run-end capture is done. */
 	let releaseIrcWakes: (() => void) | undefined;
 	/** The launch reservation of the id this launch holds, from the registry on main. */
@@ -522,9 +563,14 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 		return baseReleasePromise;
 	};
 	const cleanupHandle = (): Promise<void> => {
+		if (retainWorkspace || cleanupExpired) return Promise.resolve();
 		cleanupPromise ??= (async () => {
 			await releaseBase();
-			if (workspace && !retainWorkspace) await workspace.cleanup();
+			if (!workspace || retainWorkspace || cleanupExpired) return;
+			if (isNativeWriter && clearWriterMarkerBeforeCleanup && workspace.baseDir) {
+				await clearPendingNativeWriter(workspace.baseDir);
+			}
+			await workspace.cleanup();
 		})();
 		return cleanupPromise;
 	};
@@ -601,7 +647,15 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 		const isolationDir = workspace.dir;
 		const runChanges = await trackChanges(workspace, opts.context.repoRoot);
 		changes = runChanges;
-		const result = await runSubprocess({
+		if (isNativeWriter && workspace.baseDir) {
+			const requestKey =
+				opts.baseOptions.managedAuthorization?.kind === "route"
+					? opts.baseOptions.managedAuthorization.hostExec?.requestKey
+					: undefined;
+			await writePendingNativeWriter(workspace.baseDir, opts.agentId, requestKey, opts.context.repoRoot);
+		}
+		const executeChild = opts.runChild ?? runSubprocess;
+		const result = await executeChild({
 			...opts.baseOptions,
 			worktree: isolationDir,
 			launchReservation: reservation,
@@ -627,7 +681,26 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 		// shutdown hooks may still write the worktree. Failed runs skip capture,
 		// so their cleanup remains asynchronous.
 		if (deferredCleanup && result.exitCode === 0) {
-			await deferredCleanup;
+			const waitOutcome = await awaitWithinDeadline(deferredCleanup, deadlineMs);
+			if (waitOutcome.status !== "settled") {
+				cleanupExpired = true;
+				retainWorkspace = true;
+				await releaseBase().catch(() => undefined);
+				const retained = await workspace.retain();
+				const message =
+					waitOutcome.status === "timeout"
+						? `Deferred cleanup did not finish within ${deadlineMs} ms before patch capture; workspace retained.`
+						: `Deferred cleanup failed before patch capture (${waitOutcome.error instanceof Error ? waitOutcome.error.message : String(waitOutcome.error)}); workspace retained.`;
+				return rememberAgentArtifacts({
+					...result,
+					error: renderIsolationError({
+						kind: "patch-capture-failed",
+						message,
+						retainedDir: retained.dir,
+						sidecarMissing: !retained.sidecarOk,
+					}),
+				});
+			}
 		}
 		if (opts.mergeMode === "branch" && result.exitCode === 0) {
 			let commitResult: CommitToBranchResult | null;
@@ -691,6 +764,10 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 					opts.agentId,
 					commitResult?.nestedPatches ?? [],
 				);
+				clearWriterMarkerBeforeCleanup = true;
+				if (isNativeWriter && workspace.baseDir) {
+					await clearPendingNativeWriter(workspace.baseDir);
+				}
 				return rememberAgentArtifacts({
 					...result,
 					branchName: commitResult?.branchName,
@@ -719,6 +796,10 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 			try {
 				const capture = await writeIsolationPatch(runChanges, opts.artifactsDir, opts.agentId);
 				handedOff = capture.fingerprint;
+				clearWriterMarkerBeforeCleanup = true;
+				if (isNativeWriter && workspace.baseDir) {
+					await clearPendingNativeWriter(workspace.baseDir);
+				}
 				return rememberAgentArtifacts({ ...result, ...capture.artifacts });
 			} catch (patchErr) {
 				retainWorkspace = true;
@@ -734,8 +815,11 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 				});
 			}
 		}
+		// Explicit normal disposal on a failed/aborted run (unlike SIGKILL).
+		clearWriterMarkerBeforeCleanup = true;
 		return rememberAgentArtifacts(result);
 	} catch (err) {
+		clearWriterMarkerBeforeCleanup = true;
 		return rememberAgentArtifacts(opts.buildFailureResult(err));
 	} finally {
 		/** The workspace cleanup this `finally` hands on past the run's deferred executor cleanup. */
@@ -744,11 +828,23 @@ export async function runIsolatedSubprocess(opts: IsolatedRunOptions): Promise<S
 			if (
 				workspace &&
 				!retainWorkspace &&
+				!cleanupExpired &&
 				!releasePromise &&
 				!(opts.baseOptions.keepAlive !== false && AgentLifecycleManager.global().has(opts.agentId))
 			) {
 				if (deferredCleanup) {
-					lateCleanup = deferredCleanup.then(cleanupHandle);
+					const capturedWorkspace = workspace;
+					lateCleanup = (async () => {
+						const waitOutcome = await awaitWithinDeadline(deferredCleanup!, deadlineMs);
+						if (waitOutcome.status !== "settled") {
+							cleanupExpired = true;
+							retainWorkspace = true;
+							await releaseBase().catch(() => undefined);
+							await capturedWorkspace.retain().catch(() => undefined);
+							return;
+						}
+						await cleanupHandle();
+					})();
 					trackLateCleanup(lateCleanup, {
 						agentId: opts.agentId,
 						resource: "isolation",
@@ -1008,30 +1104,42 @@ export interface NestedPatchApplyOptions {
  * branch-merged) and the non-fatal failure handling so `TaskTool` and the
  * eval `agent()` bridge use one implementation.
  *
- * Returns a system-notification suffix to append to the parent merge summary,
- * or an empty string when nothing was applied or the nested apply succeeded.
+ * Returns a {@link NestedPatchApplyResult} containing the system-notification suffix
+ * (empty when nothing was applied or the nested apply succeeded) and whether all eligible
+ * nested patches applied cleanly.
  */
-export async function applyEligibleNestedPatches(opts: NestedPatchApplyOptions): Promise<string> {
+export interface NestedPatchApplyResult {
+	summary: string;
+	applied: boolean;
+}
+
+export async function applyEligibleNestedPatches(opts: NestedPatchApplyOptions): Promise<NestedPatchApplyResult> {
 	const { result, repoRoot, mergeMode, changesApplied, mergedBranchForNestedPatches, commitMessage } = opts;
-	if (mergeMode === "patch" && changesApplied === false) return "";
+	if (mergeMode === "patch" && changesApplied === false) return { summary: "", applied: false };
 	const nestedPatches = result.nestedPatches ?? [];
 	const eligible =
 		nestedPatches.length > 0 &&
 		result.exitCode === 0 &&
 		!result.aborted &&
 		(mergeMode !== "branch" || mergedBranchForNestedPatches);
-	if (!eligible) return "";
+	if (!eligible) return { summary: "", applied: true };
 	try {
 		const warnings = await applyNestedPatches(repoRoot, nestedPatches, commitMessage);
-		if (warnings.length === 0) return "";
-		return `\n\n<system-notification>${warnings.join("\n")}</system-notification>`;
+		if (warnings.length === 0) return { summary: "", applied: true };
+		return {
+			summary: `\n\n<system-notification>${warnings.join("\n")}</system-notification>`,
+			applied: false,
+		};
 	} catch (applyErr) {
 		// Nested patch failures are non-fatal to the parent merge, but the patch
 		// files are the only surviving copy of that work — name them.
-		return renderIsolationSummary({
-			kind: "nested-apply-failed",
-			error: applyErr instanceof Error ? applyErr.message : String(applyErr),
-			nestedPatchPaths: result.nestedPatchPaths,
-		});
+		return {
+			summary: renderIsolationSummary({
+				kind: "nested-apply-failed",
+				error: applyErr instanceof Error ? applyErr.message : String(applyErr),
+				nestedPatchPaths: result.nestedPatchPaths,
+			}),
+			applied: false,
+		};
 	}
 }
