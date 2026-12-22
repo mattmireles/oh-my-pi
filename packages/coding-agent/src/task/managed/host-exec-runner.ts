@@ -162,6 +162,13 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 	};
 
 	const hostMeta = auth.hostExec;
+	if (hostMeta.readOnly && options.worktree && options.worktree !== options.cwd) {
+		return baseFailure(
+			options,
+			startedAt,
+			"Isolated worktrees are not supported for read-only native Antigravity roles; omit isolated: true.",
+		);
+	}
 	const effectiveCwd = options.worktree ?? options.cwd;
 	let childAssigned = false;
 	let assignChildTask: Promise<void> | undefined;

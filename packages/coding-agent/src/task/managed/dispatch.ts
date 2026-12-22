@@ -686,12 +686,16 @@ async function prepare(
 						agent: ROW_AGENT,
 					});
 					const rowOffers = await buildAgentOffers(session, rowPolicy, root.protocol === 2);
-					offersByAgent.set(
-						ROW_AGENT,
-						hostInventory?.offers.length
-							? [...rowOffers, ...filterHostOffersForAgent(hostInventory.offers, session, rowPolicy)]
-							: rowOffers,
-					);
+					let frozenRowHostOffers: ManagedOffer[] = [];
+					if (hostInventory?.offers.length && nativeAgyModeForCandidate(rowPolicy) !== null) {
+						let cached = hostInventory.managedOffersByAgent.get(ROW_AGENT);
+						if (!cached) {
+							cached = filterHostOffersForAgent(hostInventory.offers, session, rowPolicy);
+							hostInventory.managedOffersByAgent.set(ROW_AGENT, cached);
+						}
+						frozenRowHostOffers = cached;
+					}
+					offersByAgent.set(ROW_AGENT, [...rowOffers, ...frozenRowHostOffers]);
 				}
 			}
 			const rootId = session.getRootSessionId?.() ?? session.getSessionId?.() ?? "";

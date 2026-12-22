@@ -750,5 +750,35 @@ const fs = require("node:fs");
 			throw new Error("transport broken");
 		}, { initiallyEnabled: true, capToken: "cap-throw" });
 		await expect(throwingBridge.inventory()).rejects.toThrow("transport broken");
+
+		const roIsoRoot = new ManagedRoot(["/usr/bin/false", "--protocol", "2"]);
+		roIsoRoot.hostExec = {
+			isEnabled: true,
+			capToken: "cap",
+			async inventory() {
+				return { type: "host_exec_reply", id: "i", state: "offered", capToken: "cap", offers: [] };
+			},
+			async prepare() {
+				return { type: "host_exec_reply", id: "p", state: "prepared", ok: true };
+			},
+			async run() {
+				throw new Error("must not dispatch read-only isolated run");
+			},
+			cancel() {},
+		};
+		roIsoRoot.attach(() => "root-ro-iso");
+		cleanups.push(() => roIsoRoot.detach());
+		const roIsoRes = await runHostExecAntigravitySubprocess({
+			cwd: "/tmp/ws",
+			worktree: "/tmp/ws-iso",
+			agent: { ...testAgent("reviewer"), tools: ["read"] },
+			task: "Check",
+			index: 0,
+			id: "c-ro-iso",
+			rootSessionId: "root-ro-iso",
+			managedAuthorization: agyAuth({ root: "root-ro-iso", hostExec: { capToken: "cap", requestKey: "rk", readOnly: true } }),
+		} as any);
+		expect(roIsoRes.exitCode).toBe(1);
+		expect(roIsoRes.error).toContain("Isolated worktrees are not supported for read-only");
 	});
 });
