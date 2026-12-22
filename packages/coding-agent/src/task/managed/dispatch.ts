@@ -524,6 +524,7 @@ export function prepareManagedSpawns(args: Preparation): Promise<PreparedManaged
 interface HostInventorySnapshot {
 	capToken: string;
 	offers: RpcHostExecOffer[];
+	managedOffersByAgent: Map<string, ManagedOffer[]>;
 }
 
 interface Replacement {
@@ -617,12 +618,13 @@ async function prepare(
 					hostInventory = {
 						capToken: reply.capToken,
 						offers: Array.isArray(reply.offers) ? reply.offers : [],
+						managedOffersByAgent: new Map(),
 					};
 				} catch (error) {
 					logger.warn("Managed routing: host Antigravity inventory pull failed; continuing with OMP offers", {
 						error: error instanceof Error ? error.message : String(error),
 					});
-					hostInventory = { capToken: "", offers: [] };
+					hostInventory = { capToken: "", offers: [], managedOffersByAgent: new Map() };
 				}
 			}
 			const offersByAgent = new Map<string, ManagedOffer[]>();
@@ -641,10 +643,13 @@ async function prepare(
 							.filter(i => policies[i]!.agentName === policy.agentName)
 							.every(i => nativeAgyModeForCandidate(policies[i]!, specs[i]!.request) !== null);
 					if (allEligibleForHost && hostInventory) {
-						offers = [
-							...offers,
-							...filterHostOffersForAgent(hostInventory.offers, session, policy, spec.request),
-						];
+						// Freeze generated ManagedOffer IDs per agent inside the snapshot so retries preserve offer IDs.
+						let frozenHostOffers = hostInventory.managedOffersByAgent.get(policy.agentName);
+						if (!frozenHostOffers) {
+							frozenHostOffers = filterHostOffersForAgent(hostInventory.offers, session, policy, spec.request);
+							hostInventory.managedOffersByAgent.set(policy.agentName, frozenHostOffers);
+						}
+						offers = [...offers, ...frozenHostOffers];
 					}
 					if (task) offers = offers.filter(offer => offer.pool && offer.credentials);
 					offersByAgent.set(policy.agentName, offers);

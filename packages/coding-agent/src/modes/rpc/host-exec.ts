@@ -190,6 +190,7 @@ export class RpcHostExecBridge implements HostExecClient {
 	#enabled: boolean;
 	#capToken: string | undefined;
 	#closedError: Error | undefined;
+	#preparedKeys = new Set<string>();
 
 	constructor(
 		output: (frame: RpcHostExecRequest) => void,
@@ -237,6 +238,10 @@ export class RpcHostExecBridge implements HostExecClient {
 		if (frame.state === "offered" && typeof frame.capToken === "string" && frame.capToken.length > 0) {
 			this.#capToken = frame.capToken;
 		}
+		if (frame.state === "prepared" && pending.requestKey) {
+			if (frame.ok) this.#preparedKeys.add(pending.requestKey);
+			else this.#preparedKeys.delete(pending.requestKey);
+		}
 		pending.clearTimer();
 		pending.resolve(frame);
 		return true;
@@ -280,6 +285,7 @@ export class RpcHostExecBridge implements HostExecClient {
 			return Promise.reject(this.#closedError ?? new Error("Host execution capability token is unavailable."));
 		}
 		const capToken = this.#capToken;
+		this.#preparedKeys.delete(params.requestKey);
 		return this.#dispatch(
 			"run",
 			undefined,
@@ -291,6 +297,8 @@ export class RpcHostExecBridge implements HostExecClient {
 	}
 
 	cancel(targetId: string, requestKey?: string): void {
+		if (requestKey) this.#preparedKeys.delete(requestKey);
+		this.#preparedKeys.delete(targetId);
 		if (this.#closedError) return;
 		this.#output({
 			type: "host_exec_request",
@@ -307,8 +315,12 @@ export class RpcHostExecBridge implements HostExecClient {
 		if (!this.#closedError) this.#closedError = error;
 		const entries = Array.from(this.#pending.entries());
 		this.#pending.clear();
+		const preparedKeys = Array.from(this.#preparedKeys);
+		this.#preparedKeys.clear();
+		const cancelledKeys = new Set<string>();
 		for (const [id, entry] of entries) {
 			if (entry.op === "prepare" || entry.op === "run") {
+				if (entry.requestKey) cancelledKeys.add(entry.requestKey);
 				try {
 					this.#output({
 						type: "host_exec_request",
@@ -321,6 +333,18 @@ export class RpcHostExecBridge implements HostExecClient {
 			}
 			entry.clearTimer();
 			entry.reject(this.#closedError);
+		}
+		for (const key of preparedKeys) {
+			if (cancelledKeys.has(key)) continue;
+			try {
+				this.#output({
+					type: "host_exec_request",
+					id: Snowflake.next() as string,
+					op: "cancel",
+					targetId: key,
+					requestKey: key,
+				});
+			} catch {}
 		}
 	}
 
@@ -378,7 +402,12 @@ export class RpcHostExecBridge implements HostExecClient {
 			}, timeoutMs);
 			timer.unref?.();
 		}
-		this.#output(buildFrame(id));
+		try {
+			this.#output(buildFrame(id));
+		} catch (error) {
+			clearTimer();
+			entryHandlers?.reject(error);
+		}
 		return promise;
 	}
 }

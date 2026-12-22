@@ -77,17 +77,35 @@ function workerHostExecProxy(rootSessionId: string): HostExecClient | undefined 
 		get capToken(): string | undefined {
 			return undefined;
 		},
-		async inventory(): Promise<RpcHostExecOfferedReply> {
+		async inventory(signal?: AbortSignal): Promise<RpcHostExecOfferedReply> {
+			if (signal?.aborted) throw new Error("Host exec inventory was aborted before dispatch.");
 			const res = (await link.call("hostExec", { kind: "inventory", rootSessionId })) as MainHostExecResponse;
 			if (res.kind !== "inventory") throw new Error("Invalid hostExec inventory response from main.");
 			return res.reply;
 		},
-		async prepare(params: RpcHostExecPrepareParams): Promise<RpcHostExecPreparedReply> {
-			const res = (await link.call("hostExec", { kind: "prepare", rootSessionId, params })) as MainHostExecResponse;
-			if (res.kind !== "prepare") throw new Error("Invalid hostExec prepare response from main.");
-			return res.reply;
+		async prepare(params: RpcHostExecPrepareParams, signal?: AbortSignal): Promise<RpcHostExecPreparedReply> {
+			if (signal?.aborted) throw new Error("Host exec prepare was aborted before dispatch.");
+			const onAbort = () => {
+				void link
+					.call("hostExec", { kind: "cancel", rootSessionId, targetId: params.requestKey, requestKey: params.requestKey })
+					.catch(() => {});
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
+			try {
+				const res = (await link.call("hostExec", { kind: "prepare", rootSessionId, params })) as MainHostExecResponse;
+				if (res.kind !== "prepare") throw new Error("Invalid hostExec prepare response from main.");
+				return res.reply;
+			} finally {
+				signal?.removeEventListener("abort", onAbort);
+			}
 		},
 		async run(params, callbacks, signal): Promise<RpcHostExecTerminalReply> {
+			if (signal?.aborted) {
+				void link
+					.call("hostExec", { kind: "cancel", rootSessionId, targetId: params.requestKey, requestKey: params.requestKey })
+					.catch(() => {});
+				throw new Error("Host exec run was aborted before dispatch.");
+			}
 			if (callbacks?.onStarted) {
 				pendingHostExecStarted.set(params.requestKey, callbacks.onStarted);
 			}

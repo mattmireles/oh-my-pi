@@ -720,4 +720,35 @@ const fs = require("node:fs");
 		);
 		expect(block?.state).toBe("verified");
 	});
+
+	it("rejects synchronous output write errors and cancels already-prepared targets on bridge close", async () => {
+		const emitted: any[] = [];
+		const bridge = new RpcHostExecBridge(frame => {
+			emitted.push(frame);
+		}, { initiallyEnabled: true, capToken: "cap-close" });
+		const prepPromise = bridge.prepare({
+			requestKey: "rk-prep-close",
+			root: "root-1",
+			call: "call-1",
+			item: "0",
+			attempt: 1,
+			agent: "reviewer",
+			route: HELIUM,
+			level: "medium",
+			pool: AGY_POOL,
+			readOnly: true,
+			cwd: "/tmp/ws",
+		});
+		const prepId = emitted[0].id;
+		expect(bridge.handleReply({ type: "host_exec_reply", id: prepId, state: "prepared", ok: true })).toBe(true);
+		await prepPromise;
+
+		bridge.close("shutting down");
+		expect(emitted.some(f => f.op === "cancel" && f.requestKey === "rk-prep-close")).toBe(true);
+
+		const throwingBridge = new RpcHostExecBridge(() => {
+			throw new Error("transport broken");
+		}, { initiallyEnabled: true, capToken: "cap-throw" });
+		await expect(throwingBridge.inventory()).rejects.toThrow("transport broken");
+	});
 });
