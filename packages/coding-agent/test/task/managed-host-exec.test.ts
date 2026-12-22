@@ -224,7 +224,7 @@ describe("offer filtering & runtime-readback verification", () => {
 		const hostOffers = [
 			{ harness: "antigravity" as const, route: HELIUM, displayName: "Gemini Helium", levels: ["low", "medium", "high"], pool: AGY_POOL },
 		];
-		const basePolicy = (agentName: string, tools: string[], source: "bundled" | "project" | "user" = "bundled") =>
+		const basePolicy = (agentName: string, tools: string[] | undefined, source: "bundled" | "project" | "user" = "bundled") =>
 			({
 				agentName,
 				agent: { ...testAgent(agentName), tools, source },
@@ -244,11 +244,15 @@ describe("offer filtering & runtime-readback verification", () => {
 			),
 		).toEqual([]);
 
-		// Excluded: task writer, specialist, restricted custom tools, project or user override adding edit.
+		// Excluded: task writer, specialist, restricted custom tools, project or user override adding edit/bash/undefined tools.
 		expect(isNativeAgyReadOnlyCandidate(basePolicy("task", ["read", "edit", "bash"]))).toBe(false);
 		expect(isNativeAgyReadOnlyCandidate(basePolicy("computer-use", ["read", "bash"]))).toBe(false);
 		expect(isNativeAgyReadOnlyCandidate(basePolicy("reviewer", ["read", "edit"], "project"))).toBe(false);
 		expect(isNativeAgyReadOnlyCandidate(basePolicy("reviewer", ["read", "edit"], "user"))).toBe(false);
+		expect(isNativeAgyReadOnlyCandidate(basePolicy("reviewer", ["read", "bash"], "project"))).toBe(false);
+		expect(nativeAgyModeForCandidate(basePolicy("reviewer", ["read", "bash"], "project"))).toBeNull();
+		expect(isNativeAgyReadOnlyCandidate(basePolicy("reviewer", undefined, "user"))).toBe(false);
+		expect(nativeAgyModeForCandidate(basePolicy("reviewer", undefined, "user"))).toBeNull();
 		expect(isNativeAgyReadOnlyCandidate(basePolicy("scout", ["read"]), { restrictToolNames: true })).toBe(false);
 		expect(isNativeAgyReadOnlyCandidate(basePolicy("scout", ["read"]), { customTools: [{}] })).toBe(false);
 	});
@@ -751,6 +755,7 @@ const fs = require("node:fs");
 		}, { initiallyEnabled: true, capToken: "cap-throw" });
 		await expect(throwingBridge.inventory()).rejects.toThrow("transport broken");
 
+		const cancelledRoIso: Array<{ targetId: string; requestKey?: string }> = [];
 		const roIsoRoot = new ManagedRoot(["/usr/bin/false", "--protocol", "2"]);
 		roIsoRoot.hostExec = {
 			isEnabled: true,
@@ -764,10 +769,27 @@ const fs = require("node:fs");
 			async run() {
 				throw new Error("must not dispatch read-only isolated run");
 			},
-			cancel() {},
+			cancel(targetId, requestKey) {
+				cancelledRoIso.push({ targetId, requestKey });
+			},
 		};
 		roIsoRoot.attach(() => "root-ro-iso");
 		cleanups.push(() => roIsoRoot.detach());
+		const preAborted = new AbortController();
+		preAborted.abort();
+		const preAbortRes = await runHostExecAntigravitySubprocess({
+			cwd: "/tmp/ws",
+			agent: { ...testAgent("reviewer"), tools: ["read"] },
+			task: "Check",
+			index: 0,
+			id: "c-pre-abort",
+			rootSessionId: "root-ro-iso",
+			signal: preAborted.signal,
+			managedAuthorization: agyAuth({ root: "root-ro-iso", hostExec: { capToken: "cap", requestKey: "rk-abort", readOnly: true } }),
+		} as any);
+		expect(preAbortRes.aborted).toBe(true);
+		expect(cancelledRoIso).toEqual([{ targetId: "rk-abort", requestKey: "rk-abort" }]);
+
 		const roIsoRes = await runHostExecAntigravitySubprocess({
 			cwd: "/tmp/ws",
 			worktree: "/tmp/ws-iso",
@@ -780,5 +802,85 @@ const fs = require("node:fs");
 		} as any);
 		expect(roIsoRes.exitCode).toBe(1);
 		expect(roIsoRes.error).toContain("Isolated worktrees are not supported for read-only");
+		expect(cancelledRoIso.at(-1)).toEqual({ targetId: "rk", requestKey: "rk" });
+
+		// Pre-aborted bridge.run cancels the prepared target and clears it before close().
+		const abortEmitted: RpcHostExecRequest[] = [];
+		const abortBridge = new RpcHostExecBridge(frame => abortEmitted.push(frame), {
+			initiallyEnabled: true,
+			capToken: "cap-abort",
+		});
+		const prepAbortPromise = abortBridge.prepare({
+			requestKey: "rk-prep-abort",
+			root: "root-1",
+			call: "call-1",
+			item: "0",
+			attempt: 1,
+			agent: "reviewer",
+			route: HELIUM,
+			level: "medium",
+			pool: AGY_POOL,
+			readOnly: true,
+			cwd: "/tmp/ws",
+		});
+		abortBridge.handleReply({ type: "host_exec_reply", id: abortEmitted[0]!.id, state: "prepared", ok: true });
+		await prepAbortPromise;
+		const runAbort = new AbortController();
+		runAbort.abort();
+		await expect(
+			abortBridge.run(
+				{
+					requestKey: "rk-prep-abort",
+					childId: "c-abort",
+					root: "root-1",
+					call: "call-1",
+					item: "0",
+					attempt: 1,
+					agent: "reviewer",
+					route: HELIUM,
+					level: "medium",
+					pool: AGY_POOL,
+					readOnly: true,
+					cwd: "/tmp/ws",
+					prompt: "check",
+				},
+				undefined,
+				runAbort.signal,
+			),
+		).rejects.toThrow(/aborted before dispatch/);
+		expect(abortEmitted.filter(f => f.op === "cancel")).toMatchObject([
+			{ op: "cancel", targetId: "rk-prep-abort", requestKey: "rk-prep-abort" },
+		]);
+		abortBridge.close("done");
+		expect(abortEmitted.filter(f => f.op === "cancel")).toHaveLength(1);
+
+		// Synchronous cancel transport throw does not escape or prevent abort rejection.
+		let throwOnCancel = false;
+		const cancelThrowBridge = new RpcHostExecBridge(frame => {
+			if (throwOnCancel && frame.op === "cancel") throw new Error("cancel transport broke");
+		}, { initiallyEnabled: true, capToken: "cap-cthrow" });
+		const ctAbort = new AbortController();
+		const ctPromise = cancelThrowBridge.run(
+			{
+				requestKey: "rk-ct",
+				childId: "c-ct",
+				root: "root-1",
+				call: "call-1",
+				item: "0",
+				attempt: 1,
+				agent: "reviewer",
+				route: HELIUM,
+				level: "medium",
+				pool: AGY_POOL,
+				readOnly: true,
+				cwd: "/tmp/ws",
+				prompt: "check",
+			},
+			undefined,
+			ctAbort.signal,
+		);
+		throwOnCancel = true;
+		expect(() => ctAbort.abort()).not.toThrow();
+		await expect(ctPromise).rejects.toThrow(/aborted/);
 	});
 });

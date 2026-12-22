@@ -150,7 +150,9 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 	if (!hostExec?.isEnabled) {
 		return baseFailure(options, startedAt, "Host execution is unavailable for this session.");
 	}
+	const hostMeta = auth.hostExec;
 	if (options.signal?.aborted) {
+		hostExec.cancel(hostMeta.requestKey, hostMeta.requestKey);
 		return baseFailure(options, startedAt, "Cancelled before start", true);
 	}
 
@@ -161,8 +163,8 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 		options.onFirstChatDispatch?.();
 	};
 
-	const hostMeta = auth.hostExec;
 	if (hostMeta.readOnly && options.worktree && options.worktree !== options.cwd) {
+		hostExec.cancel(hostMeta.requestKey, hostMeta.requestKey);
 		return baseFailure(
 			options,
 			startedAt,

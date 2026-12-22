@@ -285,7 +285,6 @@ export class RpcHostExecBridge implements HostExecClient {
 			return Promise.reject(this.#closedError ?? new Error("Host execution capability token is unavailable."));
 		}
 		const capToken = this.#capToken;
-		this.#preparedKeys.delete(params.requestKey);
 		return this.#dispatch(
 			"run",
 			undefined,
@@ -300,13 +299,15 @@ export class RpcHostExecBridge implements HostExecClient {
 		if (requestKey) this.#preparedKeys.delete(requestKey);
 		this.#preparedKeys.delete(targetId);
 		if (this.#closedError) return;
-		this.#output({
-			type: "host_exec_request",
-			id: Snowflake.next() as string,
-			op: "cancel",
-			targetId,
-			...(requestKey ? { requestKey } : {}),
-		});
+		try {
+			this.#output({
+				type: "host_exec_request",
+				id: Snowflake.next() as string,
+				op: "cancel",
+				targetId,
+				...(requestKey ? { requestKey } : {}),
+			});
+		} catch {}
 	}
 
 	close(message = "Host exec bridge closed"): void {
@@ -357,6 +358,7 @@ export class RpcHostExecBridge implements HostExecClient {
 		signal: AbortSignal | undefined,
 	): Promise<RpcHostExecReply> {
 		if (signal?.aborted) {
+			if (op === "run" && requestKey) this.cancel(requestKey, requestKey);
 			return Promise.reject(new Error(`Host exec ${op} was aborted before dispatch.`));
 		}
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -397,13 +399,17 @@ export class RpcHostExecBridge implements HostExecClient {
 		);
 		if (timeoutMs !== undefined) {
 			timer = setTimeout(() => {
-				this.cancel(id, requestKey);
-				entryHandlers?.reject(new Error(`Host exec ${op} timed out after ${timeoutMs} ms.`));
+				try {
+					this.cancel(id, requestKey);
+				} finally {
+					entryHandlers?.reject(new Error(`Host exec ${op} timed out after ${timeoutMs} ms.`));
+				}
 			}, timeoutMs);
 			timer.unref?.();
 		}
 		try {
 			this.#output(buildFrame(id));
+			if (op === "run" && requestKey) this.#preparedKeys.delete(requestKey);
 		} catch (error) {
 			clearTimer();
 			entryHandlers?.reject(error);

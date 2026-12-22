@@ -36,12 +36,10 @@ export const NATIVE_AGY_READ_ONLY_ROLES: ReadonlySet<string> = new Set([
 	"scout",
 ]);
 
-const MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set(["edit", "write", "notebook", "ast_edit", "patch"]);
-
 /**
  * True when `policy` represents a read-only role eligible for native Antigravity execution in Phase 2.
  * Excludes vision specialists (`SPECIALIST_AGENTS`), restricted custom tool allowlists, custom tools,
- * and project overrides that add mutating file-edit tools.
+ * and non-bundled overrides whose effective tool list is not strictly read-only.
  */
 export function isNativeAgyReadOnlyCandidate(
 	policy: EffectiveSubagentPolicy,
@@ -50,13 +48,7 @@ export function isNativeAgyReadOnlyCandidate(
 	if (Object.hasOwn(SPECIALIST_AGENTS, policy.agentName)) return false;
 	if (request?.restrictToolNames === true) return false;
 	if ((request?.customTools?.length ?? 0) > 0) return false;
-	if (NATIVE_AGY_READ_ONLY_ROLES.has(policy.agentName)) {
-		if (
-			policy.agent.source !== "bundled" &&
-			policy.effectiveAgent.tools?.some(tool => MUTATING_TOOL_NAMES.has(tool))
-		) {
-			return false;
-		}
+	if (NATIVE_AGY_READ_ONLY_ROLES.has(policy.agentName) && policy.agent.source === "bundled") {
 		return true;
 	}
 	return isReadOnlyAgent(policy.effectiveAgent);
@@ -92,6 +84,7 @@ export function nativeAgyModeForCandidate(
 	if (request?.restrictToolNames === true) return null;
 	if ((request?.customTools?.length ?? 0) > 0) return null;
 	if (isNativeAgyReadOnlyCandidate(policy, request)) return "read-only";
+	if (NATIVE_AGY_READ_ONLY_ROLES.has(policy.agentName)) return null;
 	if (policy.effectiveAgent.tools === undefined) {
 		return "read-write";
 	}
