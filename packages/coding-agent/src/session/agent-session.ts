@@ -117,6 +117,7 @@ import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@oh-m
 import { modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
 import { EditStore, type PowerAssertionOptions } from "@oh-my-pi/pi-natives";
+import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import {
 	$env,
 	escapeXmlText,
@@ -371,6 +372,9 @@ import { endsRunOnYield, yieldItem } from "../task/yield-sections";
 import type { AgentDefinition } from "../task/types";
 import type { AgentOutputManager } from "../task/output-manager";
 import { spawnRootSessionId } from "../task/root-session";
+import { announceSessionMove } from "./session-move-notice";
+import { relocateSession } from "./relocate-session";
+import { takePendingWorktreeSwitch, type PendingWorktreeSwitch } from "./worktree-switch-state";
 import type { ModelMention } from "./model-mention-syntax";
 import { ModelMentionRegistry, type ResolvedModelMention, referencedModelAgents } from "./model-mentions";
 import { parseCommandArgs } from "../utils/command-args";
@@ -3287,7 +3291,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.agent.setOnTurnEnd(async (messages, signal, context) => {
 			// Detached: a memory release must never hold up the loop.
 			void this.#pythonMemory.onTurnEnd();
-			if (signal?.aborted) return;
+			// An agent-driven `switch_worktree` lands at the exclusive post-tool boundary: the tool
+			// batch is finished and no extension is torn down inside a running tool. Check it before
+			// the next request so the continuation runs in the destination checkout.
+			const pendingSwitch = takePendingWorktreeSwitch(this.sessionManager);
+			if (signal?.aborted) {
+				if (pendingSwitch) await this.#reportWorktreeSwitchFailure("The turn was cancelled before the worktree switch landed.");
+				return;
+			}
+			if (pendingSwitch) await this.#performWorktreeSwitch(pendingSwitch);
 			const rewindReport = this.#extractRewindReport(messages);
 			if (rewindReport) {
 				this.#pendingRewindReport = undefined;
@@ -16124,6 +16136,76 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	async moveSession(newCwd: string, targetSessionDir?: string): Promise<void> {
 		this.#assertVibeSessionTransitionAllowed("move the session");
 		await this.sessionManager.moveTo(newCwd, targetSessionDir);
+	}
+
+	/**
+	 * Applies a switch_worktree request at the exclusive post-tool boundary. Refuses live
+	 * writers with a specific remedy instead of interrupting them; rolls back a failed move;
+	 * reports the actual cwd, branch, HEAD and creation outcome before continuation.
+	 */
+	async #performWorktreeSwitch(request: PendingWorktreeSwitch): Promise<void> {
+		const runningJobs =
+			this.#asyncJobManager?.getRunningJobs(this.#agentId ? { ownerId: this.#agentId } : undefined).length ?? 0;
+		if (
+			this.isBashRunning ||
+			this.isEvalRunning ||
+			this.isCompacting ||
+			this.isBackgroundCompacting ||
+			this.isRetrying ||
+			this.hasPostPromptWork ||
+			runningJobs > 0 ||
+			this.#commandAbortControllers.size > 0 ||
+			this.#branchSummaryAbortController ||
+			this.#titleRefreshInFlight ||
+			this.#abortInProgress
+		) {
+			await this.#reportWorktreeSwitchFailure(
+				`Worktree switch not applied: other work is still running in ${request.sourceCwd}. Wait for outstanding jobs and subagents to finish, then call switch_worktree again.`,
+			);
+			return;
+		}
+		const previousCwd = this.sessionManager.getCwd();
+		const result = await relocateSession(
+			{
+				session: this,
+				sessionManager: this.sessionManager,
+				settings: this.settings,
+				refreshCommands: () => this.refreshSkillsAndCommands(),
+			},
+			request.target,
+		);
+		if (!result.ok) {
+			if (result.rollbackFailed) {
+				this.agent.abort("Worktree switch rollback failed");
+				await this.#reportWorktreeSwitchFailure(`Worktree switch failed and rollback did not complete. ${result.message}`);
+			} else {
+				await this.#reportWorktreeSwitchFailure(`Worktree switch failed: ${result.message}`);
+			}
+			return;
+		}
+		await announceSessionMove(this, { fromCwd: previousCwd, cwd: result.cwd });
+		const repo = vcs.git(result.cwd);
+		const branch = repo ? await repo.currentBranch().catch(() => undefined) : undefined;
+		const head = repo ? await repo.headSha().catch(() => undefined) : undefined;
+		const outcome = request.created ? "A fresh clean worktree was created from HEAD." : "Existing registered worktree.";
+		await this.sendCustomMessage({
+			customType: "worktree-switch",
+			content: `Switched to ${result.cwd}${branch ? ` on branch ${branch}` : " (detached HEAD)"} at ${head ? head.slice(0, 12) : "unknown commit"}. ${outcome} Continue the user's request in this checkout.`,
+			display: true,
+			details: { cwd: result.cwd, branch, head, created: request.created },
+		});
+	}
+
+	async #reportWorktreeSwitchFailure(message: string): Promise<void> {
+		try {
+			await this.sendCustomMessage({
+				customType: "worktree-switch",
+				content: message,
+				display: true,
+			});
+		} catch {
+			logger.warn("could not report worktree switch failure", { message });
+		}
 	}
 
 	// =========================================================================
