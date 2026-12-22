@@ -11,6 +11,7 @@
  * batch and its journaled attempts the batch's rows sit in an in-memory in-flight set.
  */
 import type { FileLockHandle } from "@oh-my-pi/pi-utils/file-lock";
+import type { HostExecClient } from "../../modes/rpc/host-exec";
 import type { ToolSession } from "../../tools";
 import { spawnRootSessionId } from "../root-session";
 import type { SingleResult } from "../task-details";
@@ -23,6 +24,8 @@ import type { HeldRow, ManagedPhaseBinding, ManagedRouteAuthorization } from "./
 export class ManagedRoot {
 	/** Only a dedicated paired RPC launch may admit host calls. */
 	readonly executionOnly: boolean;
+	/** Session-scoped host-execution bridge for native Antigravity subagents (absent on execution-only roots). */
+	hostExec?: HostExecClient;
 	nativeTask?: object;
 	/** Active only between exclusive admission and terminal settlement in rpc-managed-tasks. */
 	readonly tasks = new Map<string, {
@@ -301,19 +304,43 @@ export interface ManagedRootSnapshot {
 	rootSessionId: string;
 	policy: SubagentPolicy;
 	executionOnly?: boolean;
+	hasHostExec?: true;
+}
+
+type WorkerHostExecFactory = (rootSessionId: string) => HostExecClient | undefined;
+let workerHostExecFactory: WorkerHostExecFactory | undefined;
+
+/** Installed by `thread/executor-routing.ts` so adopted worker roots can proxy `hostExec` to main. */
+export function setWorkerHostExecFactory(factory: WorkerHostExecFactory | undefined): void {
+	workerHostExecFactory = factory;
 }
 
 export function managedRootSnapshot(rootSessionId: string | undefined): ManagedRootSnapshot | undefined {
 	const root = managedRootById(rootSessionId);
 	return root && rootSessionId !== undefined
-		? { rootSessionId, policy: root.policy, ...(root.executionOnly ? { executionOnly: true } : {}) }
+		? {
+				rootSessionId,
+				policy: root.policy,
+				...(root.executionOnly ? { executionOnly: true } : {}),
+				...(root.hostExec?.isEnabled && !root.executionOnly ? { hasHostExec: true as const } : {}),
+			}
 		: undefined;
 }
 
 /** Register a main-thread root in this worker, once per root id. */
 export function adoptManagedRoot(snapshot: ManagedRootSnapshot): void {
-	if (managedRootById(snapshot.rootSessionId)) return;
-	new ManagedRoot(snapshot.policy, snapshot.executionOnly).adoptId(snapshot.rootSessionId);
+	const existing = managedRootById(snapshot.rootSessionId);
+	if (existing) {
+		if (snapshot.hasHostExec && !existing.executionOnly && !existing.hostExec) {
+			existing.hostExec = workerHostExecFactory?.(snapshot.rootSessionId);
+		}
+		return;
+	}
+	const adopted = new ManagedRoot(snapshot.policy, snapshot.executionOnly);
+	if (snapshot.hasHostExec && !snapshot.executionOnly) {
+		adopted.hostExec = workerHostExecFactory?.(snapshot.rootSessionId);
+	}
+	adopted.adoptId(snapshot.rootSessionId);
 }
 
 /** Skills whose admitted user invocation arms plan execution on a managed root. */

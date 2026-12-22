@@ -40,7 +40,7 @@ import { type CheckoutRecord, OVNFS_CHECKOUT_FILE, releaseOvnfsCheckout } from "
 import type { IsolationWorkspace, OpenWorkspace, RetainedWorkspace, WorkspaceStart } from "./isolation-runner";
 import { vacateIsolationSlot } from "./isolation-runner";
 import { writeIsolationOwner } from "./isolation-ownership";
-import { captureIsolationBaseline, taskIsolationBaseDir, type WorktreeBaseline } from "./worktree";
+import { captureIsolationBaseline, claimExclusiveIsolationSlot, type WorktreeBaseline } from "./worktree";
 
 /** The part of ovnfs's `diff` reply used here. */
 interface DiffReply {
@@ -55,9 +55,7 @@ const START_FEATURES = ["new.base", "diff.binary"];
 /** A checkout name ovnfs accepts (`[a-z0-9][a-z0-9._-]{0,63}`), recognisable as this agent's, unique per run. */
 function checkoutName(agentId: string): string {
 	const stem = checkoutStem(agentId, 40);
-	const suffix = Math.floor(Math.random() * 2 ** 24)
-		.toString(16)
-		.padStart(6, "0");
+	const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
 	return `omp-${stem || "task"}-${suffix}`;
 }
 
@@ -89,10 +87,15 @@ function sameFolder(a: string, b: string): boolean {
 /** An open ovnfs checkout and the isolation dir recording it. */
 class OvnfsWorkspace implements IsolationWorkspace {
 	readonly start?: WorkspaceStart;
+	private _baseDir: string;
+
+	get baseDir(): string {
+		return this._baseDir;
+	}
 
 	constructor(
 		readonly dir: string,
-		private baseDir: string,
+		baseDir: string,
 		private readonly command: string,
 		private readonly checkout: string,
 		/** The session that spawned the run, which its checkouts record. */
@@ -100,6 +103,7 @@ class OvnfsWorkspace implements IsolationWorkspace {
 		/** The checkout's capture when it is the run's starting state; then no baseline is taken at start. */
 		capture: { base: string; repoRoot: string } | undefined,
 	) {
+		this._baseDir = baseDir;
 		if (capture) {
 			this.start = {
 				rootPatch: () => this.#rootPatch(),
@@ -130,7 +134,7 @@ class OvnfsWorkspace implements IsolationWorkspace {
 	 */
 	async #baseline(base: string, repoRoot: string): Promise<WorktreeBaseline> {
 		const start = `${this.checkout}-start`;
-		const recordPath = path.join(this.baseDir, OVNFS_CHECKOUT_FILE);
+		const recordPath = path.join(this._baseDir, OVNFS_CHECKOUT_FILE);
 		const record: CheckoutRecord = { command: this.command, checkout: this.checkout };
 		await Bun.write(recordPath, JSON.stringify({ ...record, start }));
 		// A start checkout an earlier, interrupted call left behind.
@@ -153,13 +157,13 @@ class OvnfsWorkspace implements IsolationWorkspace {
 
 	/** The checkout stays where it is; its record leaves the deterministic slot so a later run with this id keeps it. */
 	async retain(): Promise<RetainedWorkspace> {
-		this.baseDir = (await vacateIsolationSlot(this.baseDir)) ?? this.baseDir;
+		this._baseDir = (await vacateIsolationSlot(this._baseDir)) ?? this._baseDir;
 		return { dir: this.dir, sidecarOk: true };
 	}
 
 	/** Remove the checkouts, then their record; a checkout that cannot be removed keeps the record for `omp worktree clear`. */
 	async cleanup(): Promise<void> {
-		await releaseCheckoutRecord(this.baseDir, this.command, this.checkout);
+		await releaseCheckoutRecord(this._baseDir, this.command, this.checkout);
 	}
 }
 
@@ -183,59 +187,13 @@ async function startingCapture(
 }
 
 /**
- * Create task-isolation dir `baseDir` and report true, or report false when it
- * already exists (a previous run's slot, to release and empty first). One
- * `mkdir` in the usual case, where no run used the slot before.
- */
-async function claimFreeSlot(baseDir: string): Promise<boolean> {
-	try {
-		await fs.mkdir(baseDir);
-		return true;
-	} catch (err) {
-		const code = (err as NodeJS.ErrnoException).code;
-		if (code === "EEXIST") return false;
-		if (code !== "ENOENT") throw err;
-	}
-	// The isolation root itself is missing.
-	await fs.mkdir(path.dirname(baseDir), { recursive: true });
-	return claimFreeSlot(baseDir);
-}
-
-/**
  * Workspaces that are ovnfs checkouts of the repository, opened through the ovnfs
  * executable `command` for runs that session `session` spawns. Failures say
  * what is wrong with ovnfs; there is no silent fallback to native isolation.
  */
 export function ovnfsWorkspace(command: string, session?: string): OpenWorkspace {
 	return async (repoRoot, agentId) => {
-		const baseDir = taskIsolationBaseDir(repoRoot, agentId);
-		if (!(await claimFreeSlot(baseDir))) {
-			// A dead run with this id may still record a checkout. Reusing the slot
-			// deletes that record, so a removal that fails has to move the record
-			// and its owner marker aside first — or leave them and refuse the slot.
-			try {
-				await releaseOvnfsCheckout(baseDir);
-			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				const preserved = await vacateIsolationSlot(baseDir);
-				if (!preserved) {
-					logger.warn("releasing a stale ovnfs checkout failed", {
-						dir: baseDir,
-						error: message,
-					});
-					throw new Error(
-						`ovnfs isolation failed: could not release the previous checkout (${message}); its record was kept for \`omp worktree clear\` (set isolation.backend to a native backend to bypass ovnfs)`,
-					);
-				}
-				logger.warn("moved a stale ovnfs checkout record aside after removal failed", {
-					dir: baseDir,
-					preserved,
-					error: message,
-				});
-			}
-			await fs.rm(baseDir, { recursive: true, force: true });
-			await fs.mkdir(baseDir, { recursive: true });
-		}
+		const baseDir = await claimExclusiveIsolationSlot(repoRoot, agentId);
 		await writeIsolationOwner(baseDir, agentId);
 		const checkout = checkoutName(agentId);
 		// The record is written once the daemon is reachable and before `new`

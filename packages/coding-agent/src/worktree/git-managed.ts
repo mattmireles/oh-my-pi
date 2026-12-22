@@ -4,7 +4,12 @@ import * as path from "node:path";
 import * as natives from "@oh-my-pi/pi-natives";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { getWorktreesDir, isEnoent } from "@oh-my-pi/pi-utils";
-import { hasLiveIsolationOwner, ISOLATION_OWNER_FILE, readRetainedMountBackend } from "../task/isolation-ownership";
+import {
+	hasLiveIsolationOwner,
+	ISOLATION_OWNER_FILE,
+	PENDING_NATIVE_WRITER_FILE,
+	readRetainedMountBackend,
+} from "../task/isolation-ownership";
 import { releaseOvnfsCheckout } from "../ovnfs/task-record";
 import type { ManagedWorktree } from "./backend";
 import { OVNFS_RECORD_DIR } from "./ovnfs-records";
@@ -64,7 +69,8 @@ async function removeEntry(entry: DiskEntry): Promise<void> {
 	if (entry.kind === "pr-checkout" && !entry.orphanReason && (await parent?.worktreeRemove(entry.path, true))) return;
 	if (entry.kind === "task-isolation") {
 		await stopRetainedMount(entry.path);
-		await releaseOvnfsCheckout(entry.path);
+		// Reached only for unowned orphans or explicit `omp worktree clear --all`.
+		await releaseOvnfsCheckout(entry.path, { force: true });
 	}
 	await fs.rm(entry.path, { recursive: true, force: true });
 	await parent?.worktreePrune().catch(() => {});
@@ -133,7 +139,9 @@ async function classifyDir(dir: string): Promise<DiskEntry | null> {
 	// dir itself (legacy dirs and crashed pre-marker runs). Recognizing the
 	// marker alone keeps an in-progress sandbox from being mistaken for a stray
 	// during the window between marker creation and mount materialisation.
-	let isIsolation = await Bun.file(path.join(dir, ISOLATION_OWNER_FILE)).exists();
+	let isIsolation =
+		(await Bun.file(path.join(dir, ISOLATION_OWNER_FILE)).exists()) ||
+		(await Bun.file(path.join(dir, PENDING_NATIVE_WRITER_FILE)).exists());
 	if (!isIsolation) {
 		for (const mountDir of TASK_ISOLATION_MOUNT_DIRS) {
 			const mountStat = await fs.stat(path.join(dir, mountDir)).catch(() => null);

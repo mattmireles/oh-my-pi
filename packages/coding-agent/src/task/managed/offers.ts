@@ -6,6 +6,7 @@
  * effective `task.maxEffort` ceiling (an unsupported level is not offered, never
  * clamped), once per subscription pool of the credentials it would use.
  */
+import type { RpcHostExecOffer } from "../../modes/rpc/host-exec";
 import { STANDARD_EFFORTS, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { modelKind } from "@oh-my-pi/pi-catalog/types";
@@ -15,10 +16,110 @@ import { formatModelStringWithRouting, getModelMatchPreferences } from "../../co
 import { effortCeilingFor } from "../../thinking/levels";
 import type { ToolSession } from "../../tools";
 import { assertPerCallModelApproved, parentModelGrantPattern, type PerCallModelGrants } from "../model-approval";
+import { isReadOnlyAgent } from "../read-only-policy";
 import { taskEffortCeiling } from "../settings";
-import type { EffectiveSubagentPolicy } from "../structured-subagent";
+import type { EffectiveSubagentPolicy, StructuredSubagentRequest } from "../structured-subagent";
 import { ACP_CHILD_APIS, type ManagedCredentials, type ManagedOffer, SPECIALIST_AGENTS } from "./types";
 import { managedRootFor } from "./roots";
+
+/** Built-in/shared read-only review & research roles eligible for native Antigravity offers in Phase 2. */
+export const NATIVE_AGY_READ_ONLY_ROLES: ReadonlySet<string> = new Set([
+	"reviewer",
+	"security-reviewer",
+	"frontier-reviewer",
+	"second-opinion-reviewer",
+	"second-opinion-lite-reviewer",
+	"second-opinion-hardcore-reviewer",
+	"phase-review-first",
+	"phase-review-second",
+	"intent-reviewer",
+	"scout",
+]);
+
+/**
+ * True when `policy` represents a read-only role eligible for native Antigravity execution in Phase 2.
+ * Excludes vision specialists (`SPECIALIST_AGENTS`), restricted custom tool allowlists, custom tools,
+ * and non-bundled overrides whose effective tool list is not strictly read-only.
+ */
+export function isNativeAgyReadOnlyCandidate(
+	policy: EffectiveSubagentPolicy,
+	request?: { restrictToolNames?: boolean; customTools?: readonly unknown[] },
+): boolean {
+	if (Object.hasOwn(SPECIALIST_AGENTS, policy.agentName)) return false;
+	if (request?.restrictToolNames === true) return false;
+	if ((request?.customTools?.length ?? 0) > 0) return false;
+	if (NATIVE_AGY_READ_ONLY_ROLES.has(policy.agentName) && policy.agent.source === "bundled") {
+		return true;
+	}
+	return isReadOnlyAgent(policy.effectiveAgent);
+}
+
+/** Filters host-supplied Antigravity offer levels against `task.maxEffort` (never clamping). */
+function offeredHostLevels(rawLevels: readonly string[], route: string, session: Pick<ToolSession, "settings">): string[] {
+	const rawCeiling = taskEffortCeiling(session.settings);
+	const modelId = route.slice("acp:antigravity/".length);
+	const ceiling =
+		typeof rawCeiling === "function"
+			? rawCeiling({ provider: "acp:antigravity", id: modelId } as Model<Api>)
+			: rawCeiling;
+	const maxIndex = ceiling === undefined ? STANDARD_EFFORTS.length - 1 : STANDARD_EFFORTS.indexOf(ceiling);
+	return rawLevels.filter(level => {
+		const idx = STANDARD_EFFORTS.indexOf(level as (typeof STANDARD_EFFORTS)[number]);
+		if (idx === -1) return false;
+		return maxIndex < 0 ? true : idx <= maxIndex;
+	});
+}
+
+/**
+ * Execution mode allowed for native Antigravity offers on `policy`:
+ * - `"read-only"`: built-in/shared review & research roles or read-only custom agents.
+ * - `"read-write"`: unrestricted coding roles (`task`, `sonic`, plan rows, custom agents without a tool allowlist).
+ * - `null`: vision specialists, restricted tool-allowlist workers, `restrictToolNames`, or `customTools`.
+ */
+export function nativeAgyModeForCandidate(
+	policy: EffectiveSubagentPolicy,
+	request?: { restrictToolNames?: boolean; customTools?: readonly unknown[] },
+): "read-only" | "read-write" | null {
+	if (Object.hasOwn(SPECIALIST_AGENTS, policy.agentName)) return null;
+	if (request?.restrictToolNames === true) return null;
+	if ((request?.customTools?.length ?? 0) > 0) return null;
+	if (isNativeAgyReadOnlyCandidate(policy, request)) return "read-only";
+	if (NATIVE_AGY_READ_ONLY_ROLES.has(policy.agentName)) return null;
+	if (policy.effectiveAgent.tools === undefined) {
+		return "read-write";
+	}
+	return null;
+}
+
+/** Converts host-pulled Antigravity offers into policy-ready `ManagedOffer`s for eligible roles. */
+export function filterHostOffersForAgent(
+	hostOffers: readonly RpcHostExecOffer[],
+	session: ToolSession,
+	policy: EffectiveSubagentPolicy,
+	request?: { restrictToolNames?: boolean; customTools?: readonly unknown[] },
+): ManagedOffer[] {
+	if (!hostOffers.length || nativeAgyModeForCandidate(policy, request) === null) return [];
+	const out: ManagedOffer[] = [];
+	const seen = new Set<string>();
+	for (const offer of hostOffers) {
+		if (offer.harness !== "antigravity" || !offer.route.startsWith("acp:antigravity/")) continue;
+		const levels = offeredHostLevels(offer.levels, offer.route, session);
+		if (levels.length === 0) continue;
+		const pool = offer.pool ?? null;
+		const dedupe = `${offer.route}\0${pool ?? ""}`;
+		if (seen.has(dedupe)) continue;
+		seen.add(dedupe);
+		out.push({
+			offer: crypto.randomUUID(),
+			harness: "antigravity",
+			route: offer.route,
+			displayName: offer.displayName,
+			levels,
+			pool,
+		});
+	}
+	return out;
+}
 
 /** Specialist offers and send-time checks require a transport that actually forwards screenshots. */
 export function supportsManagedRole(agent: string, model: Model<Api>): boolean {

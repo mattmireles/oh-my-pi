@@ -15,6 +15,16 @@
  *
  * Kept apart from the thread service so importing it never evaluates the service list.
  */
+import type {
+	HostExecClient,
+	RpcHostExecOfferedReply,
+	RpcHostExecPrepareParams,
+	RpcHostExecPreparedReply,
+	RpcHostExecRunParams,
+	RpcHostExecStartedReply,
+	RpcHostExecTerminalReply,
+} from "../modes/rpc/host-exec";
+import { setWorkerHostExecFactory } from "../task/managed/roots";
 import type { SingleResult } from "../task/task-details";
 import { type AgentRef, AgentRegistry } from "../registry/agent-registry";
 import type { AgentSessionHandle } from "../session/agent-session-handle";
@@ -36,10 +46,103 @@ import { existingSubagentWorkerPool, type SubagentWorker, type SubagentWorkerPoo
 
 /** This worker's link to main, once the executor thread service installed it. */
 let mainLink: WorkerThreadLink | undefined;
+const pendingHostExecStarted = new Map<string, (frame: RpcHostExecStartedReply) => void>();
+
+/** Delivers a live `host_exec_reply { state: "started" }` pushed by main to the waiting worker run. */
+export function handleHostExecStarted(requestKey: string, frame: RpcHostExecStartedReply): void {
+	pendingHostExecStarted.get(requestKey)?.(frame);
+}
+
+/** Serialized `hostExec` RPC payload forwarded from a worker thread to main. */
+export type MainHostExecRequest =
+	| { kind: "inventory"; rootSessionId: string }
+	| { kind: "prepare"; rootSessionId: string; params: RpcHostExecPrepareParams }
+	| { kind: "run"; rootSessionId: string; params: RpcHostExecRunParams }
+	| { kind: "cancel"; rootSessionId: string; targetId: string; requestKey?: string };
+
+/** Serialized `hostExec` RPC response returned by main to a worker thread. */
+export type MainHostExecResponse =
+	| { kind: "inventory"; reply: RpcHostExecOfferedReply }
+	| { kind: "prepare"; reply: RpcHostExecPreparedReply }
+	| { kind: "run"; reply: RpcHostExecTerminalReply; started?: RpcHostExecStartedReply }
+	| { kind: "cancel" };
+
+function workerHostExecProxy(rootSessionId: string): HostExecClient | undefined {
+	if (!mainLink) return undefined;
+	const link = mainLink;
+	return {
+		get isEnabled(): boolean {
+			return true;
+		},
+		get capToken(): string | undefined {
+			return undefined;
+		},
+		async inventory(signal?: AbortSignal): Promise<RpcHostExecOfferedReply> {
+			if (signal?.aborted) throw new Error("Host exec inventory was aborted before dispatch.");
+			const res = (await link.call("hostExec", { kind: "inventory", rootSessionId })) as MainHostExecResponse;
+			if (res.kind !== "inventory") throw new Error("Invalid hostExec inventory response from main.");
+			return res.reply;
+		},
+		async prepare(params: RpcHostExecPrepareParams, signal?: AbortSignal): Promise<RpcHostExecPreparedReply> {
+			if (signal?.aborted) throw new Error("Host exec prepare was aborted before dispatch.");
+			const onAbort = () => {
+				void link
+					.call("hostExec", { kind: "cancel", rootSessionId, targetId: params.requestKey, requestKey: params.requestKey })
+					.catch(() => {});
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
+			try {
+				const res = (await link.call("hostExec", { kind: "prepare", rootSessionId, params })) as MainHostExecResponse;
+				if (res.kind !== "prepare") throw new Error("Invalid hostExec prepare response from main.");
+				return res.reply;
+			} finally {
+				signal?.removeEventListener("abort", onAbort);
+			}
+		},
+		async run(params, callbacks, signal): Promise<RpcHostExecTerminalReply> {
+			if (signal?.aborted) {
+				void link
+					.call("hostExec", { kind: "cancel", rootSessionId, targetId: params.requestKey, requestKey: params.requestKey })
+					.catch(() => {});
+				throw new Error("Host exec run was aborted before dispatch.");
+			}
+			if (callbacks?.onStarted) {
+				pendingHostExecStarted.set(params.requestKey, callbacks.onStarted);
+			}
+			const onAbort = () => {
+				void link
+					.call("hostExec", { kind: "cancel", rootSessionId, targetId: params.requestKey, requestKey: params.requestKey })
+					.catch(() => {});
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
+			try {
+				const res = (await link.call("hostExec", { kind: "run", rootSessionId, params })) as MainHostExecResponse;
+				if (res.kind !== "run") throw new Error("Invalid hostExec run response from main.");
+				return res.reply;
+			} catch (error) {
+				// Any rejection after dispatching run (even if racing an abort) is spend-unknown.
+				callbacks?.onStarted?.({
+					type: "host_exec_reply",
+					id: params.requestKey,
+					state: "started",
+					spendPossible: true,
+				});
+				throw error;
+			} finally {
+				pendingHostExecStarted.delete(params.requestKey);
+				signal?.removeEventListener("abort", onAbort);
+			}
+		},
+		cancel(targetId: string, requestKey?: string): void {
+			void link.call("hostExec", { kind: "cancel", rootSessionId, targetId, requestKey }).catch(() => {});
+		},
+	};
+}
 
 /** Worker thread: the link follow-up turns of sessions homed elsewhere are forwarded over. */
 export function setWorkerMainLink(link: WorkerThreadLink): void {
 	mainLink = link;
+	setWorkerHostExecFactory(workerHostExecProxy);
 }
 
 /** What a failed result for a run lost with its worker reports. */

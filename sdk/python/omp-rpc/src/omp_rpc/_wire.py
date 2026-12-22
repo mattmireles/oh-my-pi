@@ -808,6 +808,8 @@ class SessionState:
     """Host-only execution protocol; absent on chat workers."""
     loop: LoopState | None = None
     """Loop mode; null when off. `/loop` switches it."""
+    host_exec: int | None = None
+    """Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1639,6 +1641,8 @@ class ReadyEvent:
     """Managed subagent routing protocol version; present only when launched with `--subagent-policy`."""
     managed_tasks: int | None = None
     """Host-only execution protocol; absent on chat workers."""
+    host_exec: int | None = None
+    """Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers."""
     session_id: str | None = None
     """The execution root's native id, not the shard envelope id."""
     session_file: str | None = None
@@ -2588,6 +2592,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         managed_routing=optional(payload, "managedRouting", decode_int, path),
         managed_tasks=optional(payload, "managedTasks", decode_int, path),
         loop=defaulted(payload, "loop", nullable(parse_loop_state), path, None),
+        host_exec=optional(payload, "hostExec", decode_int, path),
     )
 
 
@@ -3477,6 +3482,7 @@ def parse_ready_event(value: object, path: str = "ReadyEvent") -> ReadyEvent:
         supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
         managed_routing=optional(payload, "managedRouting", decode_int, path),
         managed_tasks=optional(payload, "managedTasks", decode_int, path),
+        host_exec=optional(payload, "hostExec", decode_int, path),
         session_id=optional(payload, "sessionId", decode_str, path),
         session_file=optional(payload, "sessionFile", decode_str, path),
     )

@@ -12,6 +12,7 @@
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { ManagedRoutingError } from "./policy";
 import type {
+	ManagedHarness,
 	ManagedLegacyCoverage,
 	ManagedPhaseBinding,
 	ManagedRouteAuthorization,
@@ -58,7 +59,8 @@ export interface ManagedAttempt {
 	child?: string;
 	/** The native registry identity reserved before execution, distinct from the served session id. */
 	agentId?: string;
-	/** Full provider route and exact level the policy authorized. */
+	/** Full provider route, harness and exact level the policy authorized. */
+	harness?: ManagedHarness;
 	route: string;
 	level?: string;
 	pool: string | null;
@@ -391,6 +393,7 @@ export class ManagedJournal {
 			generation: binding ? this.generationFor(binding, rows) : authorization.attempt,
 			call,
 			item,
+			...(authorization.harness ? { harness: authorization.harness } : {}),
 			route: authorization.route,
 			...(authorization.level === undefined ? {} : { level: authorization.level }),
 			pool: authorization.pool,

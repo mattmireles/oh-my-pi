@@ -115,6 +115,9 @@ export function authorizationsFromAnswer(
 				: undefined;
 		if (!offer) invalid(`item ${item.item} names no offer made for agent ${item.agent}`);
 		const chosen = offer;
+		if (chosen.harness === "antigravity" && !chosen.route.startsWith("acp:antigravity/")) {
+			invalid(`item ${item.item} native Antigravity offer has invalid route ${JSON.stringify(chosen.route)}`);
+		}
 		if (decision.route !== undefined && decision.route !== chosen.route) {
 			invalid(`item ${item.item} route ${JSON.stringify(decision.route)} is not its offer's`);
 		}
@@ -177,6 +180,7 @@ export function authorizationsFromAnswer(
 		return {
 			kind: "route",
 			...(answer.protocol === 2 ? { protocol: 2 as const, retry } : {}),
+			harness: chosen.harness,
 			offer: chosen.offer,
 			root: context.root,
 			cwd: context.cwd,

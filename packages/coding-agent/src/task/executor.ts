@@ -196,6 +196,7 @@ import {
 	resolveOfflineSubagentAllowedProvider,
 } from "./model-approval";
 import { authorizedSelector, managedGateOf } from "./managed/authorization";
+import { runHostExecAntigravitySubprocess } from "./managed/host-exec-runner";
 import { ManagedRoutingError } from "./managed/policy";
 import { adoptManagedRoot, managedRootById, type ManagedRootSnapshot, managedRootSnapshot } from "./managed/roots";
 import type { ManagedAuthorization, ManagedRouteAuthorization, ManagedServedEvidence } from "./managed/types";
@@ -5523,6 +5524,9 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
  * read from `options.settings`; a call without settings runs here.
  */
 export async function runSubprocess(options: ExecutorOptions): Promise<SingleResult> {
+	if (options.managedAuthorization?.kind === "route" && options.managedAuthorization.harness === "antigravity") {
+		return runHostExecAntigravitySubprocess(options);
+	}
 	// A server-scoped manager view never leaves its thread: the run carries the process manager plus the scope as data.
 	if (options.mcpManager) {
 		const { manager, servers } = unscopeMCPManager(options.mcpManager);

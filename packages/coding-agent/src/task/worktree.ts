@@ -12,7 +12,13 @@ import type { SettingValueOf } from "../config/registry";
 import { patchSectionPaths, splitPatchSections } from "../utils/git-diff-paths";
 import { parseGitBool } from "../utils/git-config";
 import { withRepoLock } from "../utils/repo-lock";
-import { needsNativeTeardown, writeIsolationOwner, writeRetainedBackend } from "./isolation-ownership";
+import {
+	claimFreeSlot,
+	hasPendingNativeWriter,
+	needsNativeTeardown,
+	writeIsolationOwner,
+	writeRetainedBackend,
+} from "./isolation-ownership";
 import { mapWithConcurrencyLimit } from "./parallel";
 import type { cfgIsolationBackend } from "./settings";
 
@@ -713,6 +719,22 @@ async function detachSubmodules(sourceRoot: string, isolationRoot: string): Prom
 	}
 }
 
+const MAX_EXCLUSIVE_SLOT_ATTEMPTS = 8;
+
+/**
+ * Claim a fresh generation-specific launch-UUID isolation directory via `claimFreeSlot`
+ * (`mkdir` refusing `EEXIST`). Never calls `fs.rm` on a pre-existing occupied slot, so
+ * concurrent launches or retained workspaces sharing `(repoRoot, id)` never collide.
+ */
+export async function claimExclusiveIsolationSlot(repoRoot: string, id: string): Promise<string> {
+	const base = taskIsolationBaseDir(repoRoot, id);
+	for (let attempt = 0; attempt < MAX_EXCLUSIVE_SLOT_ATTEMPTS; attempt++) {
+		const candidate = `${base}-${crypto.randomUUID().slice(0, 12)}`;
+		if (await claimFreeSlot(candidate)) return candidate;
+	}
+	throw new Error(`Could not claim an exclusive isolation slot for agent ${id}`);
+}
+
 export async function ensureIsolation(
 	baseCwd: string,
 	id: string,
@@ -720,20 +742,18 @@ export async function ensureIsolation(
 ): Promise<IsolationHandle> {
 	const repoRoot = await getRepoRoot(baseCwd);
 	const sourceCommonDir = vcs.requireGit(repoRoot).info().commonDir;
-	const baseDir = taskIsolationBaseDir(repoRoot, id);
-	const mergedDir = path.join(baseDir, TASK_ISOLATION_MOUNT_DIR);
 	const resolution = await natives.isoResolve(preferred ?? null);
 	const candidates = resolution.candidates.length > 0 ? resolution.candidates : [resolution.kind];
 	let fallbackReason = resolution.reason ?? null;
 
 	for (const candidate of candidates) {
-		await fs.rm(baseDir, { recursive: true, force: true });
+		const baseDir = await claimExclusiveIsolationSlot(repoRoot, id);
+		const mergedDir = path.join(baseDir, TASK_ISOLATION_MOUNT_DIR);
 		// Claim ownership before the backend materialises `m`. Backends only
 		// create/replace `mergedDir` (and overlay upper/work), never the base
 		// dir, so the marker survives `isoStart` — and a concurrent
 		// `omp worktree clear` never sees this sandbox without a live owner,
 		// even while a large clone is still in progress.
-		await fs.mkdir(baseDir, { recursive: true });
 		await writeIsolationOwner(baseDir, id);
 		try {
 			await natives.isoStart(candidate, repoRoot, mergedDir);
@@ -766,12 +786,16 @@ export async function ensureIsolation(
 }
 
 /**
- * Tear down a handle returned by {@link ensureIsolation}. When native teardown fails for a mount or
+ * Tear down a handle returned by {@link ensureIsolation}. Refuses when a sticky
+ * pending-native-writer marker is still present. When native teardown fails for a mount or
  * subvolume backend, the workspace is kept with a retained-backend sidecar (recursive `rm` would
  * traverse the live mount); `omp worktree clear` retries the teardown later.
  */
 export async function cleanupIsolation(handle: IsolationHandle): Promise<void> {
 	const baseDir = path.dirname(handle.mergedDir);
+	if (await hasPendingNativeWriter(baseDir)) {
+		throw new Error(`Refusing to clean up isolation workspace ${baseDir} with pending native writer marker`);
+	}
 	try {
 		await natives.isoStop(handle.backend, handle.mergedDir);
 	} catch (err) {

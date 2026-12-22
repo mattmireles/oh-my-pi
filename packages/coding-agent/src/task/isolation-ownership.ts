@@ -6,14 +6,85 @@
  * it. `omp worktree clear` consults the marker so it can distinguish a live
  * subagent's sandbox from a crashed run's leftover instead of deleting both.
  */
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as natives from "@oh-my-pi/pi-natives";
+import { isEnoent } from "@oh-my-pi/pi-utils";
 import { $ } from "bun";
 
 const { IsoBackendKind } = natives;
 
 /** Marker file written into a task-isolation base dir identifying its owner. */
 export const ISOLATION_OWNER_FILE = ".omp-isolation-owner.json";
+
+/**
+ * Sticky OMP-owned marker written before a native Antigravity writer starts in
+ * an isolated workspace. Cleared only by OMP after patch capture or explicit
+ * normal disposal (never by Swift). Checked strictly AFTER owner-death checks
+ * in {@link hasLiveIsolationOwner} so a killed OMP leaves uncaptured writer
+ * changes protected from ordinary reclamation.
+ */
+export const PENDING_NATIVE_WRITER_FILE = ".omp-pending-native-writer.json";
+
+/** Contents of {@link PENDING_NATIVE_WRITER_FILE}. */
+export interface PendingNativeWriterMarker {
+	id: string;
+	requestKey?: string;
+	repoRoot?: string;
+	writtenAt: string;
+}
+
+/**
+ * Atomically create `baseDir` and report true, or report false when it already
+ * exists (`EEXIST`). One `mkdir` in the common case so two concurrent processes
+ * can never claim or delete each other's isolation slot.
+ */
+export async function claimFreeSlot(baseDir: string): Promise<boolean> {
+	try {
+		await fs.mkdir(baseDir);
+		return true;
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code;
+		if (code === "EEXIST") return false;
+		if (code !== "ENOENT") throw err;
+	}
+	await fs.mkdir(path.dirname(baseDir), { recursive: true });
+	return claimFreeSlot(baseDir);
+}
+
+/** Write {@link PENDING_NATIVE_WRITER_FILE} before launching a native writer in `baseDir`. */
+export async function writePendingNativeWriter(
+	baseDir: string,
+	id: string,
+	requestKey?: string,
+	repoRoot?: string,
+): Promise<void> {
+	const marker: PendingNativeWriterMarker = {
+		id,
+		...(requestKey ? { requestKey } : {}),
+		...(repoRoot ? { repoRoot } : {}),
+		writtenAt: new Date().toISOString(),
+	};
+	await Bun.write(path.join(baseDir, PENDING_NATIVE_WRITER_FILE), JSON.stringify(marker));
+}
+
+/**
+ * True when {@link PENDING_NATIVE_WRITER_FILE} exists in `baseDir`, or when its
+ * presence cannot be disproven (non-ENOENT I/O errors fail closed).
+ */
+export async function hasPendingNativeWriter(baseDir: string): Promise<boolean> {
+	try {
+		await fs.lstat(path.join(baseDir, PENDING_NATIVE_WRITER_FILE));
+		return true;
+	} catch (err) {
+		return !isEnoent(err);
+	}
+}
+
+/** Remove {@link PENDING_NATIVE_WRITER_FILE} after OMP captures changes or explicitly disposes. */
+export async function clearPendingNativeWriter(baseDir: string): Promise<void> {
+	await fs.rm(path.join(baseDir, PENDING_NATIVE_WRITER_FILE), { force: true });
+}
 
 /** Recorded owner of a task-isolation sandbox. */
 export interface IsolationOwner {
@@ -88,7 +159,7 @@ export async function writeIsolationOwner(baseDir: string, id: string): Promise<
  * carries a {@link IsolationOwner.startToken}, a live pid whose current token no
  * longer matches is a recycled pid — a different process — and counts as dead.
  */
-export async function hasLiveIsolationOwner(baseDir: string): Promise<boolean> {
+async function ownerProcessIsAlive(baseDir: string): Promise<boolean> {
 	let decoded: unknown;
 	try {
 		decoded = await Bun.file(path.join(baseDir, ISOLATION_OWNER_FILE)).json();
@@ -111,6 +182,13 @@ export async function hasLiveIsolationOwner(baseDir: string): Promise<boolean> {
 		if (current !== null && current !== decoded.startToken) return false;
 	}
 	return true;
+}
+
+export async function hasLiveIsolationOwner(baseDir: string): Promise<boolean> {
+	if (await ownerProcessIsAlive(baseDir)) return true;
+	// Check the sticky pending-native-writer marker strictly AFTER the async owner-death
+	// check so an OMP crash right after launching a native writer still pins the workspace.
+	return hasPendingNativeWriter(baseDir);
 }
 
 /** Sidecar recording the native-teardown backend of a retained workspace. */

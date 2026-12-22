@@ -8,6 +8,7 @@
  * batch never reaches a provider.
  */
 import { logger } from "@oh-my-pi/pi-utils";
+import type { RpcHostExecOffer } from "../../modes/rpc/host-exec";
 import type { ToolSession } from "../../tools";
 import { cfgTaskAgentModelOverrides, perCallModelEnabled } from "../settings";
 import type { EffectiveSubagentPolicy, StructuredSubagentRequest } from "../structured-subagent";
@@ -22,7 +23,12 @@ import {
 } from "./authorization";
 import { judgeServing, managedResultBlock, type SettledResult } from "./evidence";
 import type { ManagedAttempt } from "./journal";
-import { buildAgentOffers } from "./offers";
+import {
+	buildAgentOffers,
+	filterHostOffersForAgent,
+	isNativeAgyReadOnlyCandidate,
+	nativeAgyModeForCandidate,
+} from "./offers";
 import {
 	isManagedRoutingError,
 	ManagedRoutingError,
@@ -212,6 +218,10 @@ export async function settleHolds(
 
 /** A released item that will never run: its holds settle `refused-pre-spend` and its row claims go back. */
 export async function discardPreparedSpawn(prepared: PreparedManagedSpawn): Promise<void> {
+	if (prepared.authorization.kind === "route" && prepared.authorization.hostExec) {
+		const key = prepared.authorization.hostExec.requestKey;
+		prepared.root.hostExec?.cancel(key, key);
+	}
 	// The journal decides whether this attempt is still the live one: a phase that already ended it owns its holds.
 	const attempt = prepared.attempt;
 	if (attempt) {
@@ -242,6 +252,13 @@ export async function finishManagedSpawn(
 	const verdict = result
 		? judgeServing(authorization, result)
 		: { state: "failed" as const, reason: outcome.failure ?? "the attempt ended without a result" };
+	if (authorization.harness === "antigravity" && verdict.state === "verified") {
+		const native = attempt && root.journal.attempt(attempt.id);
+		if (!outcome.spendPossible || (attempt && (!native?.spent || !native.child || native.child !== result?.managedEvidence?.sessionId))) {
+			verdict.state = "unverified";
+			verdict.reason = "Missing native Antigravity spend or session confirmation";
+		}
+	}
 	if (authorization.hostTask && verdict.state === "verified") {
 		const native = attempt && root.journal.attempt(attempt.id);
 		if (!native?.spent || !native.child || native.child !== result?.managedEvidence?.sessionId) {
@@ -504,10 +521,17 @@ export function prepareManagedSpawns(args: Preparation): Promise<PreparedManaged
 	return prepare(args, () => ++attempt);
 }
 
+interface HostInventorySnapshot {
+	capToken: string;
+	offers: RpcHostExecOffer[];
+	managedOffersByAgent: Map<string, ManagedOffer[]>;
+}
+
 interface Replacement {
 	previous: ManagedRouteAuthorization;
 	remaining: Map<string, ManagedOffer>;
 	approved: string;
+	hostInventory?: HostInventorySnapshot;
 }
 
 const identity = (offer: ManagedOffer | ManagedRouteAuthorization) => `${offer.route}\0${offer.pool ?? ""}`;
@@ -585,8 +609,24 @@ async function prepare(
 
 	const attempts: Array<ManagedAttempt | undefined> = [];
 	const originals = new Map<string, ManagedOffer[]>();
+	let hostInventory: HostInventorySnapshot | undefined = retry?.hostInventory;
 	try {
 		if (routeIndexes.length > 0) {
+			if (!hostInventory && root.protocol === 2 && !root.executionOnly && !task && root.hostExec?.isEnabled) {
+				try {
+					const reply = await root.hostExec.inventory(signal);
+					hostInventory = {
+						capToken: reply.capToken,
+						offers: Array.isArray(reply.offers) ? reply.offers : [],
+						managedOffersByAgent: new Map(),
+					};
+				} catch (error) {
+					logger.warn("Managed routing: host Antigravity inventory pull failed; continuing with OMP offers", {
+						error: error instanceof Error ? error.message : String(error),
+					});
+					hostInventory = { capToken: "", offers: [], managedOffersByAgent: new Map() };
+				}
+			}
 			const offersByAgent = new Map<string, ManagedOffer[]>();
 			const items: DispatchItemContext[] = [];
 			const overrides = cfgTaskAgentModelOverrides.get(session.settings);
@@ -596,6 +636,21 @@ async function prepare(
 				let offers = offersByAgent.get(policy.agentName);
 				if (!offers) {
 					offers = await buildAgentOffers(session, policy, root.protocol === 2);
+					const allEligibleForHost =
+						hostInventory !== undefined &&
+						hostInventory.offers.length > 0 &&
+						routeIndexes
+							.filter(i => policies[i]!.agentName === policy.agentName)
+							.every(i => nativeAgyModeForCandidate(policies[i]!, specs[i]!.request) !== null);
+					if (allEligibleForHost && hostInventory) {
+						// Freeze generated ManagedOffer IDs per agent inside the snapshot so retries preserve offer IDs.
+						let frozenHostOffers = hostInventory.managedOffersByAgent.get(policy.agentName);
+						if (!frozenHostOffers) {
+							frozenHostOffers = filterHostOffersForAgent(hostInventory.offers, session, policy, spec.request);
+							hostInventory.managedOffersByAgent.set(policy.agentName, frozenHostOffers);
+						}
+						offers = [...offers, ...frozenHostOffers];
+					}
 					if (task) offers = offers.filter(offer => offer.pool && offer.credentials);
 					offersByAgent.set(policy.agentName, offers);
 				}
@@ -630,7 +685,17 @@ async function prepare(
 						assignment: "",
 						agent: ROW_AGENT,
 					});
-					offersByAgent.set(ROW_AGENT, await buildAgentOffers(session, rowPolicy, root.protocol === 2));
+					const rowOffers = await buildAgentOffers(session, rowPolicy, root.protocol === 2);
+					let frozenRowHostOffers: ManagedOffer[] = [];
+					if (hostInventory?.offers.length && nativeAgyModeForCandidate(rowPolicy) !== null) {
+						let cached = hostInventory.managedOffersByAgent.get(ROW_AGENT);
+						if (!cached) {
+							cached = filterHostOffersForAgent(hostInventory.offers, session, rowPolicy);
+							hostInventory.managedOffersByAgent.set(ROW_AGENT, cached);
+						}
+						frozenRowHostOffers = cached;
+					}
+					offersByAgent.set(ROW_AGENT, [...rowOffers, ...frozenRowHostOffers]);
 				}
 			}
 			const rootId = session.getRootSessionId?.() ?? session.getSessionId?.() ?? "";
@@ -734,6 +799,7 @@ async function prepare(
 		}
 		const prepared = await releaseSpawns({
 			root,
+			session,
 			specs,
 			policies,
 			authorizations: authorizations.map(authorization => authorization!),
@@ -741,6 +807,8 @@ async function prepare(
 			rowRelease,
 			deps,
 			retry,
+			hostInventory,
+			signal,
 		});
 		if (root.protocol === 2 && attempts.length) await root.journal.durable();
 		task?.check();
@@ -761,7 +829,7 @@ async function prepare(
 				const [next] = await prepare(
 					{ root, session, call, specs: [{ request, item, rows }], deps, signal },
 					nextAttempt,
-					{ previous, remaining, approved },
+					{ previous, remaining, approved, hostInventory },
 				);
 				return next!;
 			};
@@ -789,6 +857,7 @@ async function prepare(
  */
 async function releaseSpawns(args: {
 	root: ManagedRoot;
+	session: ToolSession;
 	specs: readonly ManagedSpawnSpec[];
 	policies: EffectiveSubagentPolicy[];
 	authorizations: ManagedAuthorization[];
@@ -796,15 +865,34 @@ async function releaseSpawns(args: {
 	rowRelease: (index: number) => () => void;
 	deps: ManagedPreparationDeps;
 	retry?: Replacement;
+	hostInventory?: HostInventorySnapshot;
+	signal?: AbortSignal;
 }): Promise<PreparedManagedSpawn[]> {
-	const { root, specs, policies, authorizations, attempts, rowRelease, deps } = args;
-	const resolved: Array<{ request: StructuredSubagentRequest; policy: EffectiveSubagentPolicy; selector?: string }> =
-		[];
+	const { root, session, specs, policies, authorizations, attempts, rowRelease, deps, hostInventory, signal } = args;
+	const resolved: Array<{
+		request: StructuredSubagentRequest;
+		policy: EffectiveSubagentPolicy;
+		selector?: string;
+		authorization: ManagedAuthorization;
+	}> = [];
 	for (const [index, spec] of specs.entries()) {
-		const authorization = authorizations[index]!;
+		let authorization = authorizations[index]!;
 		if (authorization.kind === "exempt") {
-			resolved.push({ request: spec.request, policy: policies[index]! });
+			resolved.push({ request: spec.request, policy: policies[index]!, authorization });
 			continue;
+		}
+		if (authorization.harness === "antigravity") {
+			if (!root.hostExec?.isEnabled || !hostInventory?.capToken) {
+				throw new ManagedRoutingError("Host execution is unavailable for native Antigravity dispatch.");
+			}
+			authorization = {
+				...authorization,
+				hostExec: {
+					capToken: hostInventory.capToken,
+					requestKey: crypto.randomUUID(),
+					readOnly: isNativeAgyReadOnlyCandidate(policies[index]!, spec.request),
+				},
+			};
 		}
 		const selector = authorizedSelector(authorization);
 		const callerModel = spec.request.perCallModel?.trim();
@@ -818,12 +906,12 @@ async function releaseSpawns(args: {
 			perCallModel: selector,
 			effort: undefined,
 			managedSelector: true,
+			...(authorization.harness === "antigravity" ? { managedHarness: "antigravity" as const } : {}),
 		};
-		resolved.push({ request, policy: await deps.resolve(request), selector });
+		resolved.push({ request, policy: await deps.resolve(request), selector, authorization });
 	}
 	const prepared: PreparedManagedSpawn[] = [];
-	for (const [index, { request, policy, selector }] of resolved.entries()) {
-		const authorization = authorizations[index]!;
+	for (const [index, { request, policy, selector, authorization }] of resolved.entries()) {
 		if (args.retry && (authorization.kind !== "route" || approval(policy) !== args.retry.approved)) {
 			throw new ManagedRoutingError("The hook-approved agent or its permissions changed before replacement.");
 		}
@@ -835,6 +923,46 @@ async function releaseSpawns(args: {
 			releaseRows: rowRelease(index),
 			...(attempts[index] ? { attempt: attempts[index] } : {}),
 		});
+	}
+	// Prepare-all-before-spend barrier: every native Antigravity target must prepare cleanly before
+	// any item in the batch (OMP or Gemini) is released to spend.
+	const preparedHostKeys: string[] = [];
+	try {
+		for (const item of prepared) {
+			const auth = item.authorization;
+			if (auth.kind !== "route" || auth.harness !== "antigravity" || !auth.hostExec) continue;
+			if (!root.hostExec?.isEnabled) {
+				throw new ManagedRoutingError("Host execution disconnected before native target preparation.");
+			}
+			const reply = await root.hostExec.prepare(
+				{
+					requestKey: auth.hostExec.requestKey,
+					root: auth.root,
+					call: auth.call,
+					item: auth.item,
+					attempt: auth.attempt,
+					agent: auth.agent,
+					route: auth.route,
+					...(auth.level ? { level: auth.level } : {}),
+					pool: auth.pool,
+					readOnly: auth.hostExec.readOnly,
+					cwd: session.cwd,
+					...(auth.hostExec.reviewPaths?.length ? { reviewPaths: auth.hostExec.reviewPaths } : {}),
+				},
+				signal,
+			);
+			if (!reply.ok) {
+				throw new ManagedRoutingError(
+					`Native Antigravity target ${auth.route} failed pre-spend preparation: ${reply.error ?? "rejected by host"}`,
+				);
+			}
+			preparedHostKeys.push(auth.hostExec.requestKey);
+		}
+	} catch (error) {
+		for (const key of preparedHostKeys) {
+			root.hostExec?.cancel(key, key);
+		}
+		throw error;
 	}
 	return prepared;
 }

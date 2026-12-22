@@ -337,6 +337,8 @@ export interface RpcSessionState {
 	managedTasks?: 1;
 	/** Current loop-mode state; `null` when loop mode is off. */
 	loop: RpcLoopState | null;
+	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */
+	hostExec?: 1;
 }
 
 export interface RpcAvailableSlashCommand {
@@ -1168,6 +1170,22 @@ export interface RpcHostUriResult {
 	/** Optional error message; preferred over `content` for error surfacing. */
 	error?: string;
 }
+
+export type {
+	RpcHostExecDiff,
+	RpcHostExecEnabledReply,
+	RpcHostExecOffer,
+	RpcHostExecOfferedReply,
+	RpcHostExecPrepareParams,
+	RpcHostExecPreparedReply,
+	RpcHostExecReply,
+	RpcHostExecRequest,
+	RpcHostExecRunParams,
+	RpcHostExecServed,
+	RpcHostExecStartedReply,
+	RpcHostExecTerminalReply,
+	RpcHostExecUsage,
+} from "./host-exec";
 
 // ============================================================================
 // Extension UI Commands (stdin)

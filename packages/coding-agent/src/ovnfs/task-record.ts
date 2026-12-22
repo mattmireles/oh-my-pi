@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { isEnoent, isRecord } from "@oh-my-pi/pi-utils";
+import { hasPendingNativeWriter } from "../task/isolation-ownership";
 import { removeCheckout } from "./checkouts";
 
 /** Record of the checkout an isolation dir stands for. */
@@ -19,7 +20,10 @@ export interface CheckoutRecord {
  * recorded one. Throws when a checkout cannot be removed (the record then stays
  * for a later retry); `omp worktree clear` calls this before deleting the dir.
  */
-export async function releaseOvnfsCheckout(dir: string): Promise<boolean> {
+export async function releaseOvnfsCheckout(dir: string, options?: { force?: boolean }): Promise<boolean> {
+	if (!options?.force && (await hasPendingNativeWriter(dir))) {
+		throw new Error(`Refusing to release ovnfs checkout ${dir} with pending native writer marker`);
+	}
 	let record: unknown;
 	try {
 		record = await Bun.file(path.join(dir, OVNFS_CHECKOUT_FILE)).json();

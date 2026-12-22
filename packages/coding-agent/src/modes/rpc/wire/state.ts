@@ -236,6 +236,10 @@ export const stateDefs = {
 		),
 		"managedTasks?": doc("number.integer", "Host-only execution protocol; absent on chat workers."),
 		loop: absentAs(doc("LoopState | null", "Loop mode; null when off. `/loop` switches it."), null),
+		"hostExec?": doc(
+			"number.integer",
+			"Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.",
+		),
 	},
 
 	PublishedShellJob: {

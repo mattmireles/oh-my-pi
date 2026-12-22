@@ -227,6 +227,8 @@ export interface AgentProgress extends WireAgentProgress {
 	assignment?: string;
 	/** Original async spawn only. AgentSession persists its terminal task update as job_result, not as a SingleResult. */
 	managed?: Pick<ManagedResultBlock, "state" | "served">;
+	/** Tri-state isolated merge outcome propagated for UI/job status reporting. */
+	changesApplied?: boolean | null;
 	/**
 	 * What the model is producing now, while a response streams. A call it finished writing stays
 	 * until it starts running ({@link currentTool}); reasoning and prose clear when the response ends.
@@ -364,6 +366,10 @@ export interface SingleResult {
 	 * messageable after the run — summaries must not suggest otherwise.
 	 */
 	isolated?: boolean;
+	/** Tri-state merge outcome for isolated runs (`false` means root or nested apply failed). */
+	changesApplied?: boolean | null;
+	/** Structured edit-tool diffs returned by a native host-exec writer run. */
+	hostExecDiffs?: Array<{ path: string; oldText?: string | null; newText: string }>;
 	/** Patch path for isolated worktree output */
 	patchPath?: string;
 	/**
