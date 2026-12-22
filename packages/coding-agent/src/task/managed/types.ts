@@ -27,6 +27,20 @@ export interface ManagedCredentials {
 	identityKeys: string[];
 }
 
+/** Execution engine serving a managed offer or authorization. */
+export type ManagedHarness = "omp" | "antigravity";
+
+/** How a served turn was verified (`native-stream` for OMP, `runtime-readback` for native Antigravity). */
+export type ServingAttestation = "native-stream" | "runtime-readback";
+
+/** Internal host-execution metadata attached after policy selection; never sent to `borg model policy`. */
+export interface ManagedHostExecBinding {
+	capToken: string;
+	requestKey: string;
+	readOnly: boolean;
+	reviewPaths?: string[];
+}
+
 /**
  * The engine's record of one route a policy decision selected. The policy
  * names it only by the opaque `offer` id; every other field is the engine's
@@ -35,6 +49,8 @@ export interface ManagedCredentials {
 export interface ManagedRouteAuthorization {
 	kind: "route";
 	protocol?: 2;
+	/** Execution engine serving this route (`omp` when absent in legacy records). */
+	harness?: ManagedHarness;
 	/** Explicit policy permission, for an automatic nonterminal decision only. */
 	retry?: { digest: string; tiers: string[] };
 	/** Engine-generated opaque offer id the decision referenced. */
@@ -59,6 +75,8 @@ export interface ManagedRouteAuthorization {
 	holds: string[];
 	/** Strict credential binding; absent for a key-only provider. */
 	credentials?: ManagedCredentials;
+	/** Host-execution metadata for `harness: "antigravity"` items; never serialized to policy. */
+	hostExec?: ManagedHostExecBinding;
 	/**
 	 * Journal attempt of an item that claims plan rows. The send gate asks the journal whether that
 	 * attempt is still live, so a phase that ended (or replaced it) stops the child before a byte is sent.
@@ -94,7 +112,7 @@ export type ManagedAuthorization = ManagedRouteAuthorization | ManagedExemptAuth
 /** One route offered to the policy for an agent. `credentials` stays inside the engine. */
 export interface ManagedOffer {
 	offer: string;
-	harness: "omp";
+	harness: ManagedHarness;
 	route: string;
 	displayName: string;
 	levels: string[];
@@ -123,7 +141,12 @@ export interface ServedRoute {
 	route: string;
 	/** Effective thinking level; absent for a model without an effort surface. */
 	level?: string;
-	isFallback: boolean;
+	/** Omitted only when an honest `runtime-readback` host adapter did not report the flag. */
+	isFallback?: boolean;
+	/** Attestation mode; `native-stream` (or absent) for OMP, `runtime-readback` for native Antigravity. */
+	attestation?: ServingAttestation;
+	/** Unmodified ACP stop reason observed by a `runtime-readback` host adapter. */
+	rawStopReason?: string | null;
 	/**
 	 * Opaque subscription pool of the credential the auth layer resolved for the request: a pool key,
 	 * `null` when that login's pool is unprovable, absent when no stored login served it (a key-only

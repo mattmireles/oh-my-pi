@@ -1,0 +1,277 @@
+/**
+ * Executor path for policy-selected native Antigravity subagents (`harness: "antigravity"`).
+ *
+ * Keeps `task/executor.ts` thin: `runSubprocess` dispatches here before worker-pool placement
+ * whenever `managedAuthorization.harness === "antigravity"`. Sends one session-scoped
+ * `host_exec_request { op: "run" }` and converts the terminal `host_exec_reply` back into a
+ * typed `SingleResult` with honest `runtime-readback` evidence.
+ *
+ * Cross-file callers: `task/executor.ts`.
+ */
+import { buildOutputValidator, summarizeValidationFailure } from "../../tools/output-schema-validator";
+import { normalizeSchema } from "../../tools/jtd-to-json-schema";
+import type { ExecutorOptions } from "../executor";
+import type { SingleResult, StructuredSubagentSchemaMode, StructuredSubagentSchemaSource } from "../task-details";
+import { isAntigravityQuotaNotice } from "./evidence";
+import { managedRootById } from "./roots";
+
+function tryParseJsonCandidate(text: string): unknown | undefined {
+	const trimmed = text.trim();
+	if (!trimmed) return undefined;
+	try {
+		return JSON.parse(trimmed);
+	} catch {
+		const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+		if (!fence?.[1]) return undefined;
+		try {
+			return JSON.parse(fence[1].trim());
+		} catch {
+			return undefined;
+		}
+	}
+}
+
+function composeHostExecPrompt(options: ExecutorOptions): string {
+	const parts: string[] = [];
+	const systemPrompt = options.agent.systemPrompt?.trim();
+	if (systemPrompt) {
+		parts.push(`<role_instructions>\n${systemPrompt}\n</role_instructions>`);
+	}
+	if (options.context?.trim()) {
+		parts.push(`<shared_context>\n${options.context.trim()}\n</shared_context>`);
+	}
+	if (options.planReference?.content?.trim()) {
+		parts.push(
+			`<plan_reference path="${options.planReference.path}">\n${options.planReference.content.trim()}\n</plan_reference>`,
+		);
+	}
+	parts.push(
+		[
+			"<execution_boundary>",
+			"You are running as a read-only native Antigravity subagent.",
+			"Do not edit files, do not run shell commands, and do not delegate to subagents.",
+			"Inspect the repository using read/search tools only, then return your final answer directly.",
+			"</execution_boundary>",
+		].join("\n"),
+	);
+	if (options.outputSchema !== undefined) {
+		const { schema } = normalizeSchema(options.outputSchema);
+		parts.push(
+			[
+				"<output_schema>",
+				"Return ONLY valid JSON matching the schema below (no prose outside JSON):",
+				JSON.stringify(schema, null, 2),
+				"</output_schema>",
+			].join("\n"),
+		);
+	}
+	parts.push(options.task);
+	return parts.join("\n\n");
+}
+
+function baseFailure(options: ExecutorOptions, startedAt: number, error: string, aborted = false): SingleResult {
+	return {
+		index: options.index,
+		id: options.id,
+		agent: options.agent.name,
+		agentSource: options.agent.source,
+		task: options.task,
+		assignment: options.assignment,
+		description: options.description,
+		exitCode: 1,
+		output: "",
+		stderr: error,
+		truncated: false,
+		durationMs: Date.now() - startedAt,
+		tokens: 0,
+		requests: 0,
+		modelOverride: options.modelOverride,
+		modelRole: options.modelRole,
+		error,
+		...(aborted ? { aborted: true, abortReason: error } : {}),
+	};
+}
+
+/** Validate raw JSON (or a single fenced JSON block) against `outputSchema` for a native Antigravity reply. */
+export function validateNativeAgyStructuredOutput(
+	rawOutput: string,
+	outputSchema: unknown,
+	mode: StructuredSubagentSchemaMode = "strict",
+	source: StructuredSubagentSchemaSource = "agent",
+): { structuredOutput: NonNullable<SingleResult["structuredOutput"]>; error?: string } {
+	const parsed = tryParseJsonCandidate(rawOutput);
+	if (parsed === undefined) {
+		const message = "Native Antigravity output is not valid JSON matching the required output schema.";
+		return {
+			structuredOutput: { source, mode, status: "invalid", error: message },
+			...(mode === "strict" ? { error: message } : {}),
+		};
+	}
+	const { validator, error: schemaError } = buildOutputValidator(outputSchema);
+	if (schemaError) {
+		return {
+			structuredOutput: { source, mode, status: "invalid", error: schemaError },
+			...(mode === "strict" ? { error: schemaError } : {}),
+		};
+	}
+	if (validator) {
+		const check = validator.validate(parsed);
+		if (!check.success) {
+			const detail = summarizeValidationFailure(check.errors);
+			return {
+				structuredOutput: { source, mode, status: "invalid", data: parsed, error: detail },
+				...(mode === "strict" ? { error: detail } : {}),
+			};
+		}
+	}
+	return {
+		structuredOutput: { source, mode, status: "valid", data: parsed },
+	};
+}
+
+/** Execute one policy-authorized `harness: "antigravity"` child via the session's `hostExec` bridge. */
+export async function runHostExecAntigravitySubprocess(options: ExecutorOptions): Promise<SingleResult> {
+	const startedAt = Date.now();
+	const auth = options.managedAuthorization;
+	if (auth?.kind !== "route" || auth.harness !== "antigravity" || !auth.hostExec) {
+		return baseFailure(options, startedAt, "Native Antigravity execution is missing its host authorization.");
+	}
+	const root = managedRootById(auth.root) ?? managedRootById(options.rootSessionId);
+	const hostExec = root?.hostExec;
+	if (!hostExec?.isEnabled) {
+		return baseFailure(options, startedAt, "Host execution is unavailable for this session.");
+	}
+	if (options.signal?.aborted) {
+		return baseFailure(options, startedAt, "Cancelled before start", true);
+	}
+
+	let dispatchMarked = false;
+	const markDispatch = () => {
+		if (dispatchMarked) return;
+		dispatchMarked = true;
+		options.onFirstChatDispatch?.();
+	};
+
+	const hostMeta = auth.hostExec;
+	try {
+		const reply = await hostExec.run(
+			{
+				requestKey: hostMeta.requestKey,
+				childId: options.id,
+				...(options.parentToolCallId ? { parentToolCallId: options.parentToolCallId } : {}),
+				root: auth.root,
+				call: auth.call,
+				item: auth.item,
+				attempt: auth.attempt,
+				agent: auth.agent,
+				...(options.description ? { description: options.description } : {}),
+				route: auth.route,
+				...(auth.level ? { level: auth.level } : {}),
+				pool: auth.pool,
+				readOnly: hostMeta.readOnly,
+				cwd: options.cwd,
+				...(hostMeta.reviewPaths?.length ? { reviewPaths: hostMeta.reviewPaths } : {}),
+				prompt: composeHostExecPrompt(options),
+				...(options.maxRuntimeMs && options.maxRuntimeMs > 0 ? { maxRuntimeMs: options.maxRuntimeMs } : {}),
+			},
+			{
+				onStarted: frame => {
+					if (frame.spendPossible !== false) {
+						markDispatch();
+					}
+				},
+			},
+			options.signal,
+		);
+		if (reply.spendPossible) markDispatch();
+
+		const output = reply.output ?? "";
+		let exitCode = reply.status === "completed" && !reply.error ? 0 : 1;
+		let aborted = reply.status === "cancelled";
+		let error =
+			reply.status === "completed" && !reply.error
+				? undefined
+				: (reply.error ?? (aborted ? "Cancelled" : `Native Antigravity run ${reply.status}`));
+
+		if (exitCode === 0 && output.trim() && isAntigravityQuotaNotice(output)) {
+			exitCode = 1;
+			error = "Antigravity quota reached.";
+		}
+
+		let structuredOutput: SingleResult["structuredOutput"];
+		if (exitCode === 0 && options.outputSchema !== undefined) {
+			const validated = validateNativeAgyStructuredOutput(
+				output,
+				options.outputSchema,
+				options.outputSchemaMode,
+				options.outputSchemaSource,
+			);
+			structuredOutput = validated.structuredOutput;
+			if (validated.error) {
+				exitCode = 1;
+				error = validated.error;
+			}
+		}
+
+		const usage = reply.usage;
+		const tokens = usage ? usage.input + usage.output : 0;
+		const managedEvidence = reply.nativeSessionId
+			? {
+					sessionId: reply.nativeSessionId,
+					served: reply.served
+						? {
+								route: reply.served.route,
+								...(reply.served.level ? { level: reply.served.level } : {}),
+								...(reply.served.pool !== undefined ? { pool: reply.served.pool } : {}),
+								attestation: reply.served.attestation,
+								...(reply.served.rawStopReason !== undefined
+									? { rawStopReason: reply.served.rawStopReason }
+									: {}),
+								...(reply.served.isFallback !== undefined ? { isFallback: reply.served.isFallback } : {}),
+							}
+						: null,
+				}
+			: undefined;
+
+		return {
+			index: options.index,
+			id: options.id,
+			agent: options.agent.name,
+			agentSource: options.agent.source,
+			task: options.task,
+			assignment: options.assignment,
+			description: options.description,
+			exitCode,
+			output,
+			stderr: error ?? "",
+			truncated: false,
+			durationMs: Date.now() - startedAt,
+			tokens,
+			requests: usage?.requests ?? (reply.spendPossible ? 1 : 0),
+			...(usage
+				? {
+						usage: {
+							input: usage.input,
+							output: usage.output,
+							cacheRead: usage.cacheRead,
+							cacheWrite: usage.cacheWrite,
+							totalTokens: tokens,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+					}
+				: {}),
+			modelOverride: options.modelOverride,
+			modelRole: options.modelRole,
+			...(error !== undefined ? { error } : {}),
+			...(aborted ? { aborted: true, abortReason: error ?? "Cancelled" } : {}),
+			...(managedEvidence ? { managedEvidence } : {}),
+			...(structuredOutput ? { structuredOutput } : {}),
+		};
+	} catch (error) {
+		// Once `hostExec.run` was dispatched, any transport/disconnect rejection is spend-unknown.
+		markDispatch();
+		const message = error instanceof Error ? error.message : String(error);
+		const aborted = options.signal?.aborted === true;
+		return baseFailure(options, startedAt, message, aborted);
+	}
+}

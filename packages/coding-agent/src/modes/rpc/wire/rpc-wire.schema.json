@@ -3113,6 +3113,10 @@
 				"managedTasks": {
 					"type": "integer",
 					"description": "Host-only execution protocol; absent on chat workers."
+				},
+				"hostExec": {
+					"type": "integer",
+					"description": "Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers."
 				}
 			},
 			"required": [
@@ -5515,6 +5519,10 @@
 					"type": "integer",
 					"description": "Host-only execution protocol; absent on chat workers."
 				},
+				"hostExec": {
+					"type": "integer",
+					"description": "Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers."
+				},
 				"sessionId": {
 					"type": "string",
 					"description": "The execution root's native id, not the shard envelope id."
@@ -6981,6 +6989,187 @@
 			],
 			"description": "Completes a pending host URI request."
 		},
+		"HostExecRequest": {
+			"type": "object",
+			"properties": {
+				"type": {
+					"const": "host_exec_request"
+				},
+				"id": {
+					"type": "string"
+				},
+				"op": {
+					"enum": [
+						"inventory",
+						"prepare",
+						"run",
+						"cancel"
+					],
+					"type": "string"
+				},
+				"capToken": {
+					"type": "string"
+				},
+				"harness": {
+					"const": "antigravity"
+				},
+				"targetId": {
+					"type": "string"
+				},
+				"requestKey": {
+					"type": "string"
+				},
+				"childId": {
+					"type": "string"
+				},
+				"parentToolCallId": {
+					"type": "string"
+				},
+				"root": {
+					"type": "string"
+				},
+				"call": {
+					"type": "string"
+				},
+				"item": {
+					"type": "string"
+				},
+				"attempt": {
+					"type": "integer"
+				},
+				"agent": {
+					"type": "string"
+				},
+				"description": {
+					"type": "string"
+				},
+				"route": {
+					"type": "string"
+				},
+				"level": {
+					"type": "string"
+				},
+				"pool": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"readOnly": {
+					"type": "boolean"
+				},
+				"cwd": {
+					"type": "string"
+				},
+				"reviewPaths": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"prompt": {
+					"type": "string"
+				},
+				"maxRuntimeMs": {
+					"type": "integer"
+				}
+			},
+			"required": [
+				"type",
+				"id",
+				"op"
+			],
+			"description": "Host-executed cross-engine subagent request (Plan 094)."
+		},
+		"HostExecReply": {
+			"type": "object",
+			"properties": {
+				"type": {
+					"const": "host_exec_reply"
+				},
+				"id": {
+					"type": "string"
+				},
+				"state": {
+					"enum": [
+						"enabled",
+						"offered",
+						"prepared",
+						"started",
+						"terminal"
+					],
+					"type": "string"
+				},
+				"hostExec": {
+					"type": "integer"
+				},
+				"capToken": {
+					"type": "string"
+				},
+				"offers": {
+					"type": "array",
+					"items": {}
+				},
+				"ok": {
+					"type": "boolean"
+				},
+				"status": {
+					"enum": [
+						"completed",
+						"failed",
+						"cancelled",
+						"interrupted"
+					],
+					"type": "string"
+				},
+				"spendPossible": {
+					"type": "boolean"
+				},
+				"nativeSessionId": {
+					"type": "string"
+				},
+				"rawStopReason": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"output": {
+					"type": "string"
+				},
+				"error": {
+					"type": "string"
+				},
+				"served": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {}
+				},
+				"diffs": {
+					"type": "array",
+					"items": {}
+				},
+				"usage": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {}
+				}
+			},
+			"required": [
+				"type",
+				"id",
+				"state"
+			],
+			"description": "Host reply for a host-executed cross-engine subagent request (Plan 094)."
+		},
 		"RpcHostRequest": {
 			"anyOf": [
 				{
@@ -6994,9 +7183,12 @@
 				},
 				{
 					"$ref": "#/$defs/HostUriCancelRequest"
+				},
+				{
+					"$ref": "#/$defs/HostExecRequest"
 				}
 			],
-			"description": "Server request for host-owned tools and URI schemes, discriminated by `type`."
+			"description": "Server request for host-owned tools, URI schemes, and host-executed subagents, discriminated by `type`."
 		},
 		"RpcInbound": {
 			"anyOf": [
@@ -7011,6 +7203,9 @@
 				},
 				{
 					"$ref": "#/$defs/HostUriResult"
+				},
+				{
+					"$ref": "#/$defs/HostExecReply"
 				}
 			],
 			"description": "Non-command frame the host sends, discriminated by `type`."

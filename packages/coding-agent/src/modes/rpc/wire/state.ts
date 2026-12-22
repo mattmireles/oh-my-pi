@@ -215,6 +215,10 @@ export const stateDefs = {
 			"Managed subagent routing protocol version; present only when launched with `--subagent-policy`.",
 		),
 		"managedTasks?": doc("number.integer", "Host-only execution protocol; absent on chat workers."),
+		"hostExec?": doc(
+			"number.integer",
+			"Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.",
+		),
 	},
 
 	PublishedShellJob: {

@@ -19,18 +19,31 @@ import type {
 
 /** The fields of a settled result that decide an attempt's fate. */
 export type SettledResult = Pick<SingleResult, "exitCode" | "aborted" | "error"> & {
+	output?: string;
 	managedEvidence?: ManagedServedEvidence;
 };
+
+/** Exact port of BorgMac's `AgyQuotaNotice` / CLI `isAgyQuotaNotice`. */
+const AGY_QUOTA_NOTICE_MAX_CHARS = 400;
+const AGY_QUOTA_NOTICE_PATTERN = /quota (?:reached|exceeded)|upgrade your subscription|resets in \d+\s*[dhm]/i;
+
+/** True when `text` is Antigravity's short in-band quota notice rather than a real answer. */
+export function isAntigravityQuotaNotice(text: string): boolean {
+	const trimmed = text.trim();
+	return trimmed.length <= AGY_QUOTA_NOTICE_MAX_CHARS && AGY_QUOTA_NOTICE_PATTERN.test(trimmed);
+}
 
 export interface ServingVerdict {
 	state: Extract<SettlementState, "verified" | "unverified" | "failed" | "cancelled">;
 	reason?: string;
 }
 
-/** Whether `served` is exactly what `authorization` allows: route, level and no fallback. */
-function servedAsAuthorized(authorization: ManagedRouteAuthorization, served: ServedRoute): string | undefined {
-	if (served.isFallback) return `it was served by fallback routing on ${served.route}`;
-	if (served.isFallback !== false) return `no direct serving proof for ${served.route}`;
+/** Whether `served` is exactly what `authorization` allows: route, level, pool and attestation. */
+function servedAsAuthorized(
+	authorization: ManagedRouteAuthorization,
+	served: ServedRoute,
+	result: SettledResult,
+): string | undefined {
 	if (served.route !== authorization.route) {
 		return `it was served on ${served.route}, not the authorized ${authorization.route}`;
 	}
@@ -43,6 +56,37 @@ function servedAsAuthorized(authorization: ManagedRouteAuthorization, served: Se
 			? "nothing proves which subscription served it"
 			: "it was served from a different subscription than the one scheduled";
 	}
+	if ((authorization.harness ?? "omp") === "antigravity") {
+		if (!authorization.route.startsWith("acp:antigravity/")) {
+			return `native Antigravity harness cannot authorize ${authorization.route}`;
+		}
+		if (typeof served.level !== "string" || !served.level.trim()) {
+			return "native Antigravity turn lacks an explicit served effort level";
+		}
+		if (served.attestation !== "runtime-readback") {
+			return "native Antigravity turn lacks runtime-readback attestation";
+		}
+		if (served.isFallback === true) return `it was served by fallback routing on ${served.route}`;
+		if (served.rawStopReason !== "end_turn") {
+			return `native Antigravity turn ended with stopReason ${served.rawStopReason ?? "none"}, not end_turn`;
+		}
+		const sessionId = result.managedEvidence?.sessionId;
+		if (!sessionId || sessionId === authorization.root) {
+			return "native Antigravity turn lacks a distinct adapter-confirmed session id";
+		}
+		if (typeof result.output !== "string" || !result.output.trim()) {
+			return "native Antigravity turn produced empty or missing output";
+		}
+		if (isAntigravityQuotaNotice(result.output)) {
+			return "native Antigravity turn returned a quota notice";
+		}
+		return undefined;
+	}
+	if (served.attestation !== undefined && served.attestation !== "native-stream") {
+		return `OMP stream cannot settle under ${served.attestation} attestation`;
+	}
+	if (served.isFallback) return `it was served by fallback routing on ${served.route}`;
+	if (served.isFallback !== false) return `no direct serving proof for ${served.route}`;
 	return undefined;
 }
 
@@ -59,7 +103,7 @@ export function judgeServing(authorization: ManagedRouteAuthorization, result: S
 			reason: "no primary turn of this attempt produced output, so nothing proves what served it",
 		};
 	}
-	const mismatch = servedAsAuthorized(authorization, served);
+	const mismatch = servedAsAuthorized(authorization, served, result);
 	return mismatch ? { state: "unverified", reason: mismatch } : { state: "verified" };
 }
 

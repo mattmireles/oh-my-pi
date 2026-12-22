@@ -109,6 +109,7 @@ import {
 } from "../persistence-failure";
 import { initializeExtensions } from "../runtime-init";
 import { cfgBtwInject, cfgContinueShortcuts, cfgSpellingAutocomplete } from "../settings";
+import { isRpcHostExecReply, RpcHostExecBridge } from "./host-exec";
 import { isRpcHostToolResult, isRpcHostToolUpdate, RpcHostToolBridge } from "./host-tools";
 import { isRpcHostUriResult, RpcHostUriBridge } from "./host-uris";
 import { MAX_RPC_FRAME_BYTES, MAX_RPC_REASSEMBLED_BYTES, RpcFrameEncoder } from "./rpc-frame";
@@ -146,6 +147,7 @@ import type {
 	RpcExtensionUIRequest,
 	RpcExtensionUIResponse,
 	RpcExtensionUISelectOptionDetail,
+	RpcHostExecReply,
 	RpcHostToolCallRequest,
 	RpcHostToolCancelRequest,
 	RpcHostToolDefinition,
@@ -463,6 +465,7 @@ export interface RpcInputFrameDeps {
 	onHostToolResult: (frame: RpcHostToolResult) => void;
 	onHostToolUpdate: (frame: RpcHostToolUpdate) => void;
 	onHostUriResult: (frame: RpcHostUriResult) => void;
+	onHostExecReply?: (frame: RpcHostExecReply) => void;
 }
 
 /**
@@ -496,6 +499,11 @@ export function dispatchRpcControlFrame(parsed: unknown, deps: RpcInputFrameDeps
 
 	if (isRpcHostUriResult(parsed)) {
 		deps.onHostUriResult(parsed);
+		return true;
+	}
+
+	if (isRpcHostExecReply(parsed)) {
+		deps.onHostExecReply?.(parsed);
 		return true;
 	}
 
@@ -2017,6 +2025,7 @@ async function serveRpcSessionFlow(
 				.finally(() => finish(1));
 		});
 	}
+	const hostExec = root?.protocol === 2 && !tasks ? (1 as const) : undefined;
 	outputWriter.write(
 		frameEncoder.encodeFrames({
 			type: "ready",
@@ -2027,6 +2036,7 @@ async function serveRpcSessionFlow(
 			supportsBashExcludeFromContext: true,
 			capabilities: { durableMessageIds: true, pendingInteractions: true, inputCancellation: true },
 			managedRouting: root?.protocol,
+			...(hostExec ? { hostExec } : {}),
 			...(tasks && { managedTasks: 1, sessionId: session.sessionId, sessionFile: session.sessionFile }),
 		}),
 	);
@@ -2101,6 +2111,8 @@ async function serveRpcSessionFlow(
 	);
 	const hostToolBridge = new RpcHostToolBridge(output);
 	const hostUriBridge = new RpcHostUriBridge(output);
+	const hostExecBridge = hostExec ? new RpcHostExecBridge(output) : undefined;
+	if (root && hostExecBridge) root.hostExec = hostExecBridge;
 	// Live frames go straight to `output`, so `set_event_filter` (session events only) never drops them.
 	const liveBridge = new RpcLiveBridge(session, output, createLiveSession);
 	let lastDictationError: { message: string } | undefined;
@@ -3122,6 +3134,7 @@ async function serveRpcSessionFlow(
 					contextUsage: session.getContextUsage(),
 					goal: session.getGoalModeState() ?? null,
 					managedRouting: managedRootById(session.sessionId)?.protocol,
+					...(hostExec ? { hostExec } : {}),
 					...(tasks && { managedTasks: 1 as const }),
 				};
 				tasks?.stateReported();
@@ -3851,6 +3864,7 @@ async function serveRpcSessionFlow(
 		onHostToolResult: frame => hostToolBridge.handleResult(frame),
 		onHostToolUpdate: frame => hostToolBridge.handleUpdate(frame),
 		onHostUriResult: frame => hostUriBridge.handleResult(frame),
+		onHostExecReply: frame => hostExecBridge?.handleReply(frame),
 	};
 
 	const inputDispatcher = new RpcInputDispatcher({
@@ -3877,6 +3891,8 @@ async function serveRpcSessionFlow(
 	pendingExtensionRequests.rejectAll("RPC client disconnected before extension UI response completed");
 	hostToolBridge.close("RPC client disconnected before host tool execution completed");
 	hostUriBridge.clear("RPC client disconnected before host URI request completed");
+	hostExecBridge?.close("RPC client disconnected before host execution completed");
+	if (root && hostExecBridge && root.hostExec === hostExecBridge) root.hostExec = undefined;
 	dictationBridge.dispose();
 	await liveBridge.stop();
 	await inputDispatcher.drain();

@@ -3460,6 +3460,9 @@ pub struct SessionState {
 	/// Host-only execution protocol; absent on chat workers.
 	#[serde(rename = "managedTasks", default, skip_serializing_if = "Option::is_none")]
 	pub managed_tasks: Option<i64>,
+	/// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
+	#[serde(rename = "hostExec", default, skip_serializing_if = "Option::is_none")]
+	pub host_exec: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4787,6 +4790,9 @@ pub struct ReadyEvent {
 	/// Host-only execution protocol; absent on chat workers.
 	#[serde(rename = "managedTasks", default, skip_serializing_if = "Option::is_none")]
 	pub managed_tasks: Option<i64>,
+	/// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
+	#[serde(rename = "hostExec", default, skip_serializing_if = "Option::is_none")]
+	pub host_exec: Option<i64>,
 	/// The execution root's native id, not the shard envelope id.
 	#[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
 	pub session_id: Option<String>,
@@ -5611,13 +5617,95 @@ pub struct HostUriResult {
 	pub error: Option<String>,
 }
 
-/// Server request for host-owned tools and URI schemes, discriminated by `type`.
+/// Host-executed cross-engine subagent request (Plan 094).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostExecRequest {
+	pub id: String,
+	pub op: HostExecRequestOp,
+	#[serde(rename = "capToken", default, skip_serializing_if = "Option::is_none")]
+	pub cap_token: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub harness: Option<LitAntigravity>,
+	#[serde(rename = "targetId", default, skip_serializing_if = "Option::is_none")]
+	pub target_id: Option<String>,
+	#[serde(rename = "requestKey", default, skip_serializing_if = "Option::is_none")]
+	pub request_key: Option<String>,
+	#[serde(rename = "childId", default, skip_serializing_if = "Option::is_none")]
+	pub child_id: Option<String>,
+	#[serde(rename = "parentToolCallId", default, skip_serializing_if = "Option::is_none")]
+	pub parent_tool_call_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub root: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub call: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub item: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub attempt: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub agent: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub description: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub route: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub level: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub pool: Option<String>,
+	#[serde(rename = "readOnly", default, skip_serializing_if = "Option::is_none")]
+	pub read_only: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cwd: Option<String>,
+	#[serde(rename = "reviewPaths", default, skip_serializing_if = "Option::is_none")]
+	pub review_paths: Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub prompt: Option<String>,
+	#[serde(rename = "maxRuntimeMs", default, skip_serializing_if = "Option::is_none")]
+	pub max_runtime_ms: Option<i64>,
+}
+
+/// Host reply for a host-executed cross-engine subagent request (Plan 094).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostExecReply {
+	pub id: String,
+	pub state: HostExecReplyState,
+	#[serde(rename = "hostExec", default, skip_serializing_if = "Option::is_none")]
+	pub host_exec: Option<i64>,
+	#[serde(rename = "capToken", default, skip_serializing_if = "Option::is_none")]
+	pub cap_token: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub offers: Option<Vec<Value>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ok: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub status: Option<HostExecReplyStatus>,
+	#[serde(rename = "spendPossible", default, skip_serializing_if = "Option::is_none")]
+	pub spend_possible: Option<bool>,
+	#[serde(rename = "nativeSessionId", default, skip_serializing_if = "Option::is_none")]
+	pub native_session_id: Option<String>,
+	#[serde(rename = "rawStopReason", default, skip_serializing_if = "Option::is_none")]
+	pub raw_stop_reason: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub output: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub error: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub served: Option<Map<String, Value>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub diffs: Option<Vec<Value>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<Map<String, Value>>,
+}
+
+/// Server request for host-owned tools, URI schemes, and host-executed subagents, discriminated by `type`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RpcHostRequest {
 	HostToolCall(HostToolCallRequest),
 	HostToolCancel(HostToolCancelRequest),
 	HostUriRequest(HostUriRequest),
 	HostUriCancel(HostUriCancelRequest),
+	/// Host-executed cross-engine subagent request (Plan 094).
+	HostExecRequest(HostExecRequest),
 }
 
 impl RpcHostRequest {
@@ -5628,6 +5716,7 @@ impl RpcHostRequest {
 			Some("host_tool_cancel") => |value| serde_json::from_value(value).map(Self::HostToolCancel),
 			Some("host_uri_request") => |value| serde_json::from_value(value).map(Self::HostUriRequest),
 			Some("host_uri_cancel") => |value| serde_json::from_value(value).map(Self::HostUriCancel),
+			Some("host_exec_request") => |value| serde_json::from_value(value).map(Self::HostExecRequest),
 			other => {
 				return Err(serde_json::Error::custom(format!("unknown RpcHostRequest type {other:?}")));
 			}
@@ -5643,6 +5732,7 @@ impl Serialize for RpcHostRequest {
 			Self::HostToolCancel(member) => serialize_tagged(member, &[("type", "host_tool_cancel")], serializer),
 			Self::HostUriRequest(member) => serialize_tagged(member, &[("type", "host_uri_request")], serializer),
 			Self::HostUriCancel(member) => serialize_tagged(member, &[("type", "host_uri_cancel")], serializer),
+			Self::HostExecRequest(member) => serialize_tagged(member, &[("type", "host_exec_request")], serializer),
 		}
 	}
 }
@@ -5664,6 +5754,8 @@ pub enum RpcInbound {
 	HostToolResult(HostToolResult),
 	/// Completes a pending host URI request.
 	HostUriResult(HostUriResult),
+	/// Host reply for a host-executed cross-engine subagent request (Plan 094).
+	HostExecReply(HostExecReply),
 }
 
 impl RpcInbound {
@@ -5674,6 +5766,7 @@ impl RpcInbound {
 			Some("host_tool_update") => |value| serde_json::from_value(value).map(Self::HostToolUpdate),
 			Some("host_tool_result") => |value| serde_json::from_value(value).map(Self::HostToolResult),
 			Some("host_uri_result") => |value| serde_json::from_value(value).map(Self::HostUriResult),
+			Some("host_exec_reply") => |value| serde_json::from_value(value).map(Self::HostExecReply),
 			other => {
 				return Err(serde_json::Error::custom(format!("unknown RpcInbound type {other:?}")));
 			}
@@ -5689,6 +5782,7 @@ impl Serialize for RpcInbound {
 			Self::HostToolUpdate(member) => serialize_tagged(member, &[("type", "host_tool_update")], serializer),
 			Self::HostToolResult(member) => serialize_tagged(member, &[("type", "host_tool_result")], serializer),
 			Self::HostUriResult(member) => serialize_tagged(member, &[("type", "host_uri_result")], serializer),
+			Self::HostExecReply(member) => serialize_tagged(member, &[("type", "host_exec_reply")], serializer),
 		}
 	}
 }
@@ -5888,7 +5982,7 @@ impl<'de> Deserialize<'de> for RpcNotification {
 pub enum RpcServerFrame {
 	/// Response to a command, correlated by `id`.
 	Response(RpcResponse),
-	/// Server request for host-owned tools and URI schemes, discriminated by `type`.
+	/// Server request for host-owned tools, URI schemes, and host-executed subagents, discriminated by `type`.
 	RpcHostRequest(RpcHostRequest),
 	/// Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`.
 	RpcNotification(RpcNotification),
@@ -5901,7 +5995,7 @@ impl RpcServerFrame {
 	pub fn from_value(value: Value) -> Result<Self, serde_json::Error> {
 		let decode: fn(Value) -> Result<Self, serde_json::Error> = match value.get("type").and_then(Value::as_str) {
 			Some("response") => |value| serde_json::from_value(value).map(Self::Response),
-			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
+			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel" | "host_exec_request") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
 			Some("ready" | "prompt_result" | "session_settled" | "extension_error" | "extension_ui_request" | "available_commands_update" | "subagent_lifecycle" | "subagent_progress" | "subagent_event" | "live_phase" | "live_levels" | "live_transcript" | "live_end" | "dictation_state" | "dictation_transcript" | "dictation_end" | "btw_delta" | "btw_record" | "command_output" | "session_info_update" | "config_update" | "rpc_frame_error" | "agent_start" | "agent_end" | "turn_start" | "turn_end" | "message_start" | "message_update" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_stream_update" | "tool_execution_end" | "auto_compaction_start" | "auto_compaction_end" | "manual_compaction_start" | "manual_compaction_end" | "auto_retry_start" | "auto_retry_end" | "cache_warming_start" | "cache_warming_end" | "retry_fallback_applied" | "retry_fallback_succeeded" | "model_changed" | "config_warnings_changed" | "advisor_cost_changed" | "advisor_yielded" | "advisor_catchup_start" | "advisor_catchup_end" | "ttsr_triggered" | "todo_reminder" | "todo_auto_clear" | "irc_message" | "notice" | "thinking_level_changed" | "goal_updated" | "queue_update") => |value| serde_json::from_value(value).map(Self::RpcNotification),
 			_ => |value| Ok(Self::Unknown(value)),
 		};
@@ -6971,6 +7065,102 @@ impl HostUriResultContentType {
 			Self::TextMarkdown => "text/markdown",
 			Self::ApplicationJson => "application/json",
 			Self::TextPlain => "text/plain",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostExecRequestOp {
+	#[serde(rename = "inventory")]
+	Inventory,
+	#[serde(rename = "prepare")]
+	Prepare,
+	#[serde(rename = "run")]
+	Run,
+	#[serde(rename = "cancel")]
+	Cancel,
+}
+
+impl HostExecRequestOp {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Inventory => "inventory",
+			Self::Prepare => "prepare",
+			Self::Run => "run",
+			Self::Cancel => "cancel",
+		}
+	}
+}
+
+/// The constant `"antigravity"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct LitAntigravity;
+
+impl Serialize for LitAntigravity {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		serializer.serialize_str("antigravity")
+	}
+}
+
+impl<'de> Deserialize<'de> for LitAntigravity {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		let value = Value::deserialize(deserializer)?;
+		if value.as_str() == Some("antigravity") {
+			Ok(Self)
+		} else {
+			Err(D::Error::custom(format!("expected \"antigravity\", got {value}")))
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostExecReplyState {
+	#[serde(rename = "enabled")]
+	Enabled,
+	#[serde(rename = "offered")]
+	Offered,
+	#[serde(rename = "prepared")]
+	Prepared,
+	#[serde(rename = "started")]
+	Started,
+	#[serde(rename = "terminal")]
+	Terminal,
+}
+
+impl HostExecReplyState {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Enabled => "enabled",
+			Self::Offered => "offered",
+			Self::Prepared => "prepared",
+			Self::Started => "started",
+			Self::Terminal => "terminal",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostExecReplyStatus {
+	#[serde(rename = "completed")]
+	Completed,
+	#[serde(rename = "failed")]
+	Failed,
+	#[serde(rename = "cancelled")]
+	Cancelled,
+	#[serde(rename = "interrupted")]
+	Interrupted,
+}
+
+impl HostExecReplyStatus {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Completed => "completed",
+			Self::Failed => "failed",
+			Self::Cancelled => "cancelled",
+			Self::Interrupted => "interrupted",
 		}
 	}
 }

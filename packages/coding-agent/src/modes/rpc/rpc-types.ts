@@ -332,6 +332,8 @@ export interface RpcSessionState {
 	managedRouting?: number;
 	/** Only present on the host's execution-only worker. */
 	managedTasks?: 1;
+	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */
+	hostExec?: 1;
 }
 
 export interface RpcAvailableSlashCommand {
@@ -1146,6 +1148,22 @@ export interface RpcHostUriResult {
 	/** Optional error message; preferred over `content` for error surfacing. */
 	error?: string;
 }
+
+export type {
+	RpcHostExecDiff,
+	RpcHostExecEnabledReply,
+	RpcHostExecOffer,
+	RpcHostExecOfferedReply,
+	RpcHostExecPrepareParams,
+	RpcHostExecPreparedReply,
+	RpcHostExecReply,
+	RpcHostExecRequest,
+	RpcHostExecRunParams,
+	RpcHostExecServed,
+	RpcHostExecStartedReply,
+	RpcHostExecTerminalReply,
+	RpcHostExecUsage,
+} from "./host-exec";
 
 // ============================================================================
 // Extension UI Commands (stdin)

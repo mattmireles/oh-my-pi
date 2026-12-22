@@ -115,7 +115,8 @@ import {
 import { ManagedRoutingError } from "./managed/policy";
 import { managedResultBlock } from "./managed/evidence";
 import { type ManagedRoot, managedRootFor } from "./managed/roots";
-import { type ManagedRouteAuthorization, SPECIALIST_AGENTS } from "./managed/types";
+import { validateNativeAgyStructuredOutput } from "./managed/host-exec-runner";
+import { type ManagedHarness, type ManagedRouteAuthorization, SPECIALIST_AGENTS } from "./managed/types";
 
 /** A selected schema paired with its source and enforcement mode. */
 export interface StructuredSubagentSchemaResolution {
@@ -222,6 +223,8 @@ export interface StructuredSubagentRequest {
 	managed?: PreparedManagedSpawn;
 	/** `perCallModel` is the routing policy's decision, which may equal the owner's tagged model and level. */
 	managedSelector?: boolean;
+	/** Execution harness selected by policy (`antigravity` skips OMP model-registry lookup). */
+	managedHarness?: ManagedHarness;
 }
 
 /** A normalized preflight result, reusable by tests and adapters. */
@@ -463,6 +466,10 @@ function preflightPerCallModel(
 		// A managed child is approved as managed: the host policy chose its route.
 		...(managedRootFor(request.session) && !managedExemption(request.session, { agent }) ? { managed: true } : {}),
 	};
+	// Host-executed native Antigravity routes are verified by BorgMac's live inventory, not OMP's registry.
+	if (request.managedSelector === true && request.managedHarness === "antigravity") {
+		return grants;
+	}
 	// A cold registry is checked again in the executor once models are loaded.
 	const available = modelRegistry?.getAvailable("all");
 	if (!modelRegistry || !available?.length) return grants;
@@ -1098,7 +1105,11 @@ function describeCapturedChanges(result: SingleResult): string {
 	});
 }
 
-function attachStructuredOutputMetadata(result: SingleResult, schema: StructuredSubagentSchemaResolution): void {
+function attachStructuredOutputMetadata(
+	result: SingleResult,
+	schema: StructuredSubagentSchemaResolution,
+	isNativeAgy = false,
+): void {
 	if (schema.source === "none") {
 		delete result.structuredOutput;
 		return;
@@ -1117,6 +1128,18 @@ function attachStructuredOutputMetadata(result: SingleResult, schema: Structured
 			status: "unavailable",
 			...(result.error ? { error: result.error } : {}),
 		};
+		return;
+	}
+	if (isNativeAgy) {
+		const validated = validateNativeAgyStructuredOutput(result.output, schema.schema, schema.mode, schema.source);
+		result.structuredOutput = {
+			...validated.structuredOutput,
+			...(result.error ? { error: result.error } : {}),
+		};
+		if (validated.error && schema.mode === "strict") {
+			result.exitCode = 1;
+			result.error = validated.error;
+		}
 		return;
 	}
 	let fallbackData: unknown = result.output;
@@ -1179,7 +1202,16 @@ export async function runStructuredSubagent(
 		? { signal: spawnRequest.signal ? AbortSignal.any([spawnRequest.signal, revocation]) : revocation }
 		: {};
 	const request: StructuredSubagentRequest = managed?.selector
-		? { ...spawnRequest, ...revocable, perCallModel: managed.selector, effort: undefined, managedSelector: true }
+		? {
+				...spawnRequest,
+				...revocable,
+				perCallModel: managed.selector,
+				effort: undefined,
+				managedSelector: true,
+				...(managed.authorization.kind === "route" && managed.authorization.harness === "antigravity"
+					? { managedHarness: "antigravity" as const }
+					: {}),
+			}
 		: { ...spawnRequest, ...revocable };
 	// Spend is possible from the child's first provider dispatch on; a refusal before it (an executor
 	// route check, a missing authorization, a failed setup) gives the holds and row claims back.
@@ -1370,7 +1402,7 @@ async function runPreparedSubagent(
 			releaseHold?.();
 		}
 		settled = result;
-		attachStructuredOutputMetadata(result, policy.schema);
+		attachStructuredOutputMetadata(result, policy.schema, request.managedHarness === "antigravity");
 		hasValidStructuredOutput = result.structuredOutput?.status === "valid";
 		requiresRecoveryArtifacts =
 			policy.isIsolated &&

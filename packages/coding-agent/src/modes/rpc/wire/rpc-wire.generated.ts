@@ -603,6 +603,8 @@ export interface SessionState {
 	managedRouting?: number;
 	/** Host-only execution protocol; absent on chat workers. */
 	managedTasks?: number;
+	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */
+	hostExec?: number;
 }
 
 export interface PublishedShellJob {
@@ -1363,6 +1365,8 @@ export interface ReadyEvent {
 	managedRouting?: number;
 	/** Host-only execution protocol; absent on chat workers. */
 	managedTasks?: number;
+	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */
+	hostExec?: number;
 	/** The execution root's native id, not the shard envelope id. */
 	sessionId?: string;
 	/** Private journal of the execution root. */
@@ -1834,11 +1838,58 @@ export interface HostUriResult {
 	error?: string;
 }
 
-/** Server request for host-owned tools and URI schemes, discriminated by `type`. */
-export type RpcHostRequest = HostToolCallRequest | HostToolCancelRequest | HostUriRequest | HostUriCancelRequest;
+/** Host-executed cross-engine subagent request (Plan 094). */
+export interface HostExecRequest {
+	type: "host_exec_request";
+	id: string;
+	op: "inventory" | "prepare" | "run" | "cancel";
+	capToken?: string;
+	harness?: "antigravity";
+	targetId?: string;
+	requestKey?: string;
+	childId?: string;
+	parentToolCallId?: string;
+	root?: string;
+	call?: string;
+	item?: string;
+	attempt?: number;
+	agent?: string;
+	description?: string;
+	route?: string;
+	level?: string;
+	pool?: string | null;
+	readOnly?: boolean;
+	cwd?: string;
+	reviewPaths?: string[];
+	prompt?: string;
+	maxRuntimeMs?: number;
+}
+
+/** Host reply for a host-executed cross-engine subagent request (Plan 094). */
+export interface HostExecReply {
+	type: "host_exec_reply";
+	id: string;
+	state: "enabled" | "offered" | "prepared" | "started" | "terminal";
+	hostExec?: number;
+	capToken?: string;
+	offers?: unknown[];
+	ok?: boolean;
+	status?: "completed" | "failed" | "cancelled" | "interrupted";
+	spendPossible?: boolean;
+	nativeSessionId?: string;
+	rawStopReason?: string | null;
+	output?: string;
+	error?: string;
+	served?: Record<string, unknown>;
+	diffs?: unknown[];
+	usage?: Record<string, unknown>;
+}
+
+/** Server request for host-owned tools, URI schemes, and host-executed subagents, discriminated by `type`. */
+export type RpcHostRequest = HostToolCallRequest | HostToolCancelRequest | HostUriRequest | HostUriCancelRequest | HostExecRequest;
 
 /** Non-command frame the host sends, discriminated by `type`. */
-export type RpcInbound = ExtensionUiResponse | HostToolUpdate | HostToolResult | HostUriResult;
+export type RpcInbound = ExtensionUiResponse | HostToolUpdate | HostToolResult | HostUriResult | HostExecReply;
 
 /** Response to a command, correlated by `id`. */
 export interface RpcResponse {

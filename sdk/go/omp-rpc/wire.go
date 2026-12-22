@@ -2772,6 +2772,8 @@ type SessionState struct {
 	ManagedRouting *int64 `json:"managedRouting,omitempty"`
 	// Host-only execution protocol; absent on chat workers.
 	ManagedTasks *int64 `json:"managedTasks,omitempty"`
+	// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
+	HostExec *int64 `json:"hostExec,omitempty"`
 }
 
 func (v *SessionState) UnmarshalJSON(data []byte) error {
@@ -2824,6 +2826,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.defaulted("goal", &out.Goal, `null`)
 	d.optional("managedRouting", &out.ManagedRouting)
 	d.optional("managedTasks", &out.ManagedTasks)
+	d.optional("hostExec", &out.HostExec)
 	if d.err != nil {
 		return d.err
 	}
@@ -5605,6 +5608,8 @@ type ReadyEvent struct {
 	ManagedRouting *int64 `json:"managedRouting,omitempty"`
 	// Host-only execution protocol; absent on chat workers.
 	ManagedTasks *int64 `json:"managedTasks,omitempty"`
+	// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
+	HostExec *int64 `json:"hostExec,omitempty"`
 	// The execution root's native id, not the shard envelope id.
 	SessionID *string `json:"sessionId,omitempty"`
 	// Private journal of the execution root.
@@ -5627,6 +5632,7 @@ func (v *ReadyEvent) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("supportsBashExcludeFromContext", &out.SupportsBashExcludeFromContext)
 	d.optional("managedRouting", &out.ManagedRouting)
 	d.optional("managedTasks", &out.ManagedTasks)
+	d.optional("hostExec", &out.HostExec)
 	d.optional("sessionId", &out.SessionID)
 	d.optional("sessionFile", &out.SessionFile)
 	if d.err != nil {
@@ -7553,7 +7559,215 @@ func (v *HostUriResultContentType) UnmarshalJSON(data []byte) error {
 	return unknownValue("HostUriResultContentType", s)
 }
 
-// Server request for host-owned tools and URI schemes, discriminated by `type`.
+// Host-executed cross-engine subagent request (Plan 094).
+type HostExecRequest struct {
+	ID               string                  `json:"id"`
+	Op               HostExecRequestOp       `json:"op"`
+	CapToken         *string                 `json:"capToken,omitempty"`
+	Harness          *HostExecRequestHarness `json:"harness,omitempty"`
+	TargetID         *string                 `json:"targetId,omitempty"`
+	RequestKey       *string                 `json:"requestKey,omitempty"`
+	ChildID          *string                 `json:"childId,omitempty"`
+	ParentToolCallID *string                 `json:"parentToolCallId,omitempty"`
+	Root             *string                 `json:"root,omitempty"`
+	Call             *string                 `json:"call,omitempty"`
+	Item             *string                 `json:"item,omitempty"`
+	Attempt          *int64                  `json:"attempt,omitempty"`
+	Agent            *string                 `json:"agent,omitempty"`
+	Description      *string                 `json:"description,omitempty"`
+	Route            *string                 `json:"route,omitempty"`
+	Level            *string                 `json:"level,omitempty"`
+	Pool             *string                 `json:"pool,omitempty"`
+	ReadOnly         *bool                   `json:"readOnly,omitempty"`
+	Cwd              *string                 `json:"cwd,omitempty"`
+	ReviewPaths      []string                `json:"reviewPaths,omitempty"`
+	Prompt           *string                 `json:"prompt,omitempty"`
+	MaxRuntimeMs     *int64                  `json:"maxRuntimeMs,omitempty"`
+}
+
+func (v *HostExecRequest) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "HostExecRequest", v.decodeFrom)
+}
+
+func (v *HostExecRequest) decodeFrom(raw map[string]json.RawMessage) error {
+	var out HostExecRequest
+	d := fieldDecoder{raw: raw, owner: "HostExecRequest"}
+	d.constant("type", "host_exec_request")
+	d.required("id", &out.ID)
+	d.required("op", &out.Op)
+	d.optional("capToken", &out.CapToken)
+	d.optional("harness", &out.Harness)
+	d.optional("targetId", &out.TargetID)
+	d.optional("requestKey", &out.RequestKey)
+	d.optional("childId", &out.ChildID)
+	d.optional("parentToolCallId", &out.ParentToolCallID)
+	d.optional("root", &out.Root)
+	d.optional("call", &out.Call)
+	d.optional("item", &out.Item)
+	d.optional("attempt", &out.Attempt)
+	d.optional("agent", &out.Agent)
+	d.optional("description", &out.Description)
+	d.optional("route", &out.Route)
+	d.optional("level", &out.Level)
+	d.optional("pool", &out.Pool)
+	d.optional("readOnly", &out.ReadOnly)
+	d.optional("cwd", &out.Cwd)
+	d.optional("reviewPaths", &out.ReviewPaths)
+	d.optional("prompt", &out.Prompt)
+	d.optional("maxRuntimeMs", &out.MaxRuntimeMs)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+func (v HostExecRequest) MarshalJSON() ([]byte, error) {
+	type plain HostExecRequest
+	return encodeObject(plain(v), `"type":"host_exec_request"`, nil)
+}
+
+type HostExecRequestOp string
+
+const (
+	HostExecRequestOpInventory HostExecRequestOp = "inventory"
+	HostExecRequestOpPrepare   HostExecRequestOp = "prepare"
+	HostExecRequestOpRun       HostExecRequestOp = "run"
+	HostExecRequestOpCancel    HostExecRequestOp = "cancel"
+)
+
+func (v *HostExecRequestOp) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "HostExecRequestOp")
+	if err != nil {
+		return err
+	}
+	switch value := HostExecRequestOp(s); value {
+	case HostExecRequestOpInventory, HostExecRequestOpPrepare, HostExecRequestOpRun, HostExecRequestOpCancel:
+		*v = value
+		return nil
+	}
+	return unknownValue("HostExecRequestOp", s)
+}
+
+type HostExecRequestHarness string
+
+const (
+	HostExecRequestHarnessAntigravity HostExecRequestHarness = "antigravity"
+)
+
+func (v *HostExecRequestHarness) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "HostExecRequestHarness")
+	if err != nil {
+		return err
+	}
+	switch value := HostExecRequestHarness(s); value {
+	case HostExecRequestHarnessAntigravity:
+		*v = value
+		return nil
+	}
+	return unknownValue("HostExecRequestHarness", s)
+}
+
+// Host reply for a host-executed cross-engine subagent request (Plan 094).
+type HostExecReply struct {
+	ID              string                     `json:"id"`
+	State           HostExecReplyState         `json:"state"`
+	HostExec        *int64                     `json:"hostExec,omitempty"`
+	CapToken        *string                    `json:"capToken,omitempty"`
+	Offers          []json.RawMessage          `json:"offers,omitempty"`
+	Ok              *bool                      `json:"ok,omitempty"`
+	Status          *HostExecReplyStatus       `json:"status,omitempty"`
+	SpendPossible   *bool                      `json:"spendPossible,omitempty"`
+	NativeSessionID *string                    `json:"nativeSessionId,omitempty"`
+	RawStopReason   *string                    `json:"rawStopReason,omitempty"`
+	Output          *string                    `json:"output,omitempty"`
+	Error           *string                    `json:"error,omitempty"`
+	Served          map[string]json.RawMessage `json:"served,omitempty"`
+	Diffs           []json.RawMessage          `json:"diffs,omitempty"`
+	Usage           map[string]json.RawMessage `json:"usage,omitempty"`
+}
+
+func (v *HostExecReply) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "HostExecReply", v.decodeFrom)
+}
+
+func (v *HostExecReply) decodeFrom(raw map[string]json.RawMessage) error {
+	var out HostExecReply
+	d := fieldDecoder{raw: raw, owner: "HostExecReply"}
+	d.constant("type", "host_exec_reply")
+	d.required("id", &out.ID)
+	d.required("state", &out.State)
+	d.optional("hostExec", &out.HostExec)
+	d.optional("capToken", &out.CapToken)
+	d.optional("offers", &out.Offers)
+	d.optional("ok", &out.Ok)
+	d.optional("status", &out.Status)
+	d.optional("spendPossible", &out.SpendPossible)
+	d.optional("nativeSessionId", &out.NativeSessionID)
+	d.optional("rawStopReason", &out.RawStopReason)
+	d.optional("output", &out.Output)
+	d.optional("error", &out.Error)
+	d.optional("served", &out.Served)
+	d.optional("diffs", &out.Diffs)
+	d.optional("usage", &out.Usage)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+func (v HostExecReply) MarshalJSON() ([]byte, error) {
+	type plain HostExecReply
+	return encodeObject(plain(v), `"type":"host_exec_reply"`, nil)
+}
+
+type HostExecReplyState string
+
+const (
+	HostExecReplyStateEnabled  HostExecReplyState = "enabled"
+	HostExecReplyStateOffered  HostExecReplyState = "offered"
+	HostExecReplyStatePrepared HostExecReplyState = "prepared"
+	HostExecReplyStateStarted  HostExecReplyState = "started"
+	HostExecReplyStateTerminal HostExecReplyState = "terminal"
+)
+
+func (v *HostExecReplyState) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "HostExecReplyState")
+	if err != nil {
+		return err
+	}
+	switch value := HostExecReplyState(s); value {
+	case HostExecReplyStateEnabled, HostExecReplyStateOffered, HostExecReplyStatePrepared, HostExecReplyStateStarted, HostExecReplyStateTerminal:
+		*v = value
+		return nil
+	}
+	return unknownValue("HostExecReplyState", s)
+}
+
+type HostExecReplyStatus string
+
+const (
+	HostExecReplyStatusCompleted   HostExecReplyStatus = "completed"
+	HostExecReplyStatusFailed      HostExecReplyStatus = "failed"
+	HostExecReplyStatusCancelled   HostExecReplyStatus = "cancelled"
+	HostExecReplyStatusInterrupted HostExecReplyStatus = "interrupted"
+)
+
+func (v *HostExecReplyStatus) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "HostExecReplyStatus")
+	if err != nil {
+		return err
+	}
+	switch value := HostExecReplyStatus(s); value {
+	case HostExecReplyStatusCompleted, HostExecReplyStatusFailed, HostExecReplyStatusCancelled, HostExecReplyStatusInterrupted:
+		*v = value
+		return nil
+	}
+	return unknownValue("HostExecReplyStatus", s)
+}
+
+// Server request for host-owned tools, URI schemes, and host-executed subagents, discriminated by `type`.
 type RpcHostRequest struct {
 	// Value holds one variant, chosen by "type" on decode.
 	Value RpcHostRequestVariant
@@ -7568,6 +7782,7 @@ func (HostToolCallRequest) isRpcHostRequest()   {}
 func (HostToolCancelRequest) isRpcHostRequest() {}
 func (HostUriRequest) isRpcHostRequest()        {}
 func (HostUriCancelRequest) isRpcHostRequest()  {}
+func (HostExecRequest) isRpcHostRequest()       {}
 
 func (v RpcHostRequest) MarshalJSON() ([]byte, error) {
 	return encodeVariant("RpcHostRequest", v.Value)
@@ -7592,6 +7807,8 @@ func (v *RpcHostRequest) decodeFrom(raw map[string]json.RawMessage) error {
 		value, err = decodeVariant[HostUriRequest](raw)
 	case "host_uri_cancel":
 		value, err = decodeVariant[HostUriCancelRequest](raw)
+	case "host_exec_request":
+		value, err = decodeVariant[HostExecRequest](raw)
 	default:
 		return unknownValue("RpcHostRequest.type", tag)
 	}
@@ -7621,6 +7838,7 @@ func (DataUiResponse) isRpcInbound()    {}
 func (HostToolUpdate) isRpcInbound()    {}
 func (HostToolResult) isRpcInbound()    {}
 func (HostUriResult) isRpcInbound()     {}
+func (HostExecReply) isRpcInbound()     {}
 
 func (v RpcInbound) MarshalJSON() ([]byte, error) {
 	return encodeVariant("RpcInbound", v.Value)
@@ -7964,6 +8182,7 @@ func (HostToolCallRequest) isRpcServerFrame()          {}
 func (HostToolCancelRequest) isRpcServerFrame()        {}
 func (HostUriRequest) isRpcServerFrame()               {}
 func (HostUriCancelRequest) isRpcServerFrame()         {}
+func (HostExecRequest) isRpcServerFrame()              {}
 func (ReadyEvent) isRpcServerFrame()                   {}
 func (PromptResultEvent) isRpcServerFrame()            {}
 func (SessionSettledEvent) isRpcServerFrame()          {}
@@ -8045,6 +8264,8 @@ func (v *RpcServerFrame) UnmarshalJSON(data []byte) error {
 		value, err = decodeVariant[HostUriRequest](raw)
 	case "host_uri_cancel":
 		value, err = decodeVariant[HostUriCancelRequest](raw)
+	case "host_exec_request":
+		value, err = decodeVariant[HostExecRequest](raw)
 	case "ready":
 		value, err = decodeVariant[ReadyEvent](raw)
 	case "prompt_result":
