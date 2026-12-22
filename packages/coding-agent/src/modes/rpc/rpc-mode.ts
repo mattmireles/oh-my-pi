@@ -3823,6 +3823,7 @@ async function serveRpcSessionFlow(
 				// onAuth, prompt input is the pasted OAuth code/redirect URL path.
 				// The login-warning acceptance is the exception: a plain yes/no the host can show.
 				let authEmitted = false;
+				let submittedSecret: string | undefined;
 				try {
 					await session.modelRegistry.authStorage.oauth.login(command.providerId, {
 						onAuth: info => {
@@ -3857,13 +3858,23 @@ async function serveRpcSessionFlow(
 									),
 								);
 							}
-							return (await uiCtx.input(prompt.message, prompt.placeholder, { timeout: 600_000 })) ?? "";
+							const value = (await uiCtx.input(prompt.message, prompt.placeholder, { timeout: 600_000 })) ?? "";
+							if (value) submittedSecret = value;
+							return value;
 						},
 					});
 					await session.refreshAfterLogin(command.providerId);
 					return success(id, "login", { providerId: command.providerId });
 				} catch (err: unknown) {
-					return error(id, "login", err instanceof Error ? err.message : String(err));
+					let message = err instanceof Error ? err.message : String(err);
+					if (submittedSecret) {
+						message = message.replaceAll(submittedSecret, "[redacted]");
+						const trimmed = submittedSecret.trim();
+						if (trimmed && trimmed !== submittedSecret) {
+							message = message.replaceAll(trimmed, "[redacted]");
+						}
+					}
+					return error(id, "login", message);
 				}
 			}
 

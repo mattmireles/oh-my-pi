@@ -1,0 +1,10 @@
+auth "crusoe" {
+	name "Crusoe"
+	env "CRUSOE_API_KEY"
+	login "api-key" {
+		auth-url "https://console.crusoecloud.com"
+		instructions "Create or copy a Crusoe Managed Inference API key from the Crusoe Console (Security > Intelligence API keys)."
+		prompt "Paste your Crusoe API key" placeholder="crusoe_..."
+		validate "models-endpoint" label="Crusoe" url="https://api.inference.crusoecloud.com/v1/models"
+	}
+}

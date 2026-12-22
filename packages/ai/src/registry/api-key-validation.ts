@@ -86,15 +86,27 @@ async function readErrorEnvelope(response: Response): Promise<ErrorEnvelope> {
 	return { details, code: typeof systemOneCode === "string" ? systemOneCode : undefined };
 }
 
+function redactSecret(text: string, secret?: string): string {
+	if (!secret || !text) return text;
+	let out = text.replaceAll(secret, "[redacted]");
+	const trimmed = secret.trim();
+	if (trimmed && trimmed !== secret) {
+		out = out.replaceAll(trimmed, "[redacted]");
+	}
+	return out;
+}
+
 async function createApiKeyValidationError(
 	provider: string,
 	response: Response,
 	envelope?: ErrorEnvelope,
+	secret?: string,
 ): Promise<ProviderHttpError> {
 	const { details, code } = envelope ?? (await readErrorEnvelope(response));
+	const safeDetails = redactSecret(details, secret);
 
-	const message = details
-		? `${provider} API key validation failed (${response.status}): ${details}`
+	const message = safeDetails
+		? `${provider} API key validation failed (${response.status}): ${safeDetails}`
 		: `${provider} API key validation failed (${response.status})`;
 	return new ProviderHttpError(message, response.status, { headers: response.headers, code });
 }
@@ -138,7 +150,7 @@ export async function validateOpenAICompatibleApiKey(options: OpenAICompatibleVa
 		return;
 	}
 
-	throw await createApiKeyValidationError(options.provider, response, envelope);
+	throw await createApiKeyValidationError(options.provider, response, envelope, options.apiKey);
 }
 
 /**
@@ -169,7 +181,7 @@ export async function validateAnthropicCompatibleApiKey(options: AnthropicCompat
 		return;
 	}
 
-	throw await createApiKeyValidationError(options.provider, response);
+	throw await createApiKeyValidationError(options.provider, response, undefined, options.apiKey);
 }
 
 /**
@@ -201,7 +213,7 @@ export async function validateSystemOneApiKey(options: SystemOneValidationOption
 		return;
 	}
 
-	throw await createApiKeyValidationError(options.provider, response);
+	throw await createApiKeyValidationError(options.provider, response, undefined, options.apiKey);
 }
 
 /**
@@ -246,5 +258,5 @@ export async function validateApiKeyAgainstModelsEndpoint(options: ModelListVali
 		return;
 	}
 
-	throw await createApiKeyValidationError(options.provider, response);
+	throw await createApiKeyValidationError(options.provider, response, undefined, options.apiKey);
 }
