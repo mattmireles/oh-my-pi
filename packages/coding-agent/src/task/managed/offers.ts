@@ -22,8 +22,8 @@ import type { EffectiveSubagentPolicy, StructuredSubagentRequest } from "../stru
 import { ACP_CHILD_APIS, type ManagedCredentials, type ManagedOffer, SPECIALIST_AGENTS } from "./types";
 import { managedRootFor } from "./roots";
 
-/** Built-in/shared read-only review & research roles eligible for native Antigravity offers in Phase 2. */
-export const NATIVE_AGY_READ_ONLY_ROLES: ReadonlySet<string> = new Set([
+/** Built-in/shared review roles that are immune to chat model pins and taskClass overrides. */
+export const REVIEW_ROLES: ReadonlySet<string> = new Set([
 	"reviewer",
 	"security-reviewer",
 	"frontier-reviewer",
@@ -33,8 +33,10 @@ export const NATIVE_AGY_READ_ONLY_ROLES: ReadonlySet<string> = new Set([
 	"phase-review-first",
 	"phase-review-second",
 	"intent-reviewer",
-	"scout",
 ]);
+
+/** Built-in/shared read-only review & research roles eligible for native Antigravity offers in Phase 2. */
+export const NATIVE_AGY_READ_ONLY_ROLES: ReadonlySet<string> = new Set([...REVIEW_ROLES, "scout"]);
 
 /**
  * True when `policy` represents a read-only role eligible for native Antigravity execution in Phase 2.

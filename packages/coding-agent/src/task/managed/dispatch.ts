@@ -28,6 +28,7 @@ import {
 	filterHostOffersForAgent,
 	isNativeAgyReadOnlyCandidate,
 	nativeAgyModeForCandidate,
+	REVIEW_ROLES,
 } from "./offers";
 import {
 	isManagedRoutingError,
@@ -122,13 +123,14 @@ export function managedExemption(
 function ownerPin(
 	session: ToolSession,
 	policy: EffectiveSubagentPolicy,
-): { pin: string; pinLevel?: string } | undefined {
+): { pin: string; ownerPin: true; pinLevel?: string } | undefined {
 	if (!(session.getSessionAgents?.() ?? []).includes(policy.agent)) return undefined;
 	const selector = policy.agent.model?.[0];
 	if (!selector) return undefined;
 	const level = policy.agent.thinkingLevel;
-	if (level && selector.endsWith(`:${level}`)) return { pin: selector.slice(0, -level.length - 1), pinLevel: level };
-	return { pin: selector };
+	if (level && selector.endsWith(`:${level}`))
+		return { pin: selector.slice(0, -level.length - 1), ownerPin: true, pinLevel: level };
+	return { pin: selector, ownerPin: true };
 }
 
 /** Complete all independent cleanups before reporting missing acknowledgements. Policy errors may contain private data. */
@@ -415,7 +417,7 @@ async function dispatchDecisions(
 	const policy = root.argv();
 	// Preserve the v2 body. An older CLI cannot parse the paired launch flags,
 	// even if the installed binary changed after the host capability probe.
-	const argv = task ? [...policy.slice(0, -2), "--managed-tasks", "1", "--protocol", "2"] : policy;
+	const argv = task ? [...policy.slice(0, -2), "--managed-tasks", "2", "--protocol", "2"] : policy;
 	task?.check();
 	let answer: Record<string, unknown>;
 	try {
@@ -439,7 +441,7 @@ async function dispatchDecisions(
 	}
 	try {
 		signal?.throwIfAborted();
-		if (task && answer.managedTasks !== 1) throw new ManagedRoutingError("The policy does not support managed tasks.");
+		if (task && answer.managedTasks !== 2) throw new ManagedRoutingError("The policy does not support managed tasks.");
 		task?.check();
 		return authorizationsFromAnswer(answer, context);
 	} catch (error) {
@@ -489,7 +491,8 @@ function wireItem(item: DispatchItemContext, request: StructuredSubagentRequest)
 	return {
 		item: item.item,
 		agent: item.agent,
-		...(item.pin ? { pin: item.pin, ownerPin: true } : {}),
+		...(item.pin ? { pin: item.pin, ...(item.ownerPin ? { ownerPin: true } : {}) } : {}),
+		...(item.taskClass ? { taskClass: item.taskClass } : {}),
 		...(effort ? { effort } : {}),
 	};
 }
@@ -666,12 +669,42 @@ async function prepare(
 						return candidate.levels.every(level => prior.levels.includes(level));
 					});
 				}
-				// Row work takes its model and effort from the bound rows, never from a pin.
+				// Row work takes its class, model, and effort from the bound rows, never from caller overrides.
+				const override = task?.itemOverrides?.[Number(spec.item)];
+				if (
+					spec.rows?.length &&
+					(spec.request.perCallModel !== undefined ||
+						spec.request.taskClass !== undefined ||
+						spec.request.effort !== undefined ||
+						override?.effort !== undefined)
+				) {
+					throw new ManagedRoutingError(
+						"Row work takes its class, model, and effort from the bound plan rows; omit model, taskClass, and effort.",
+					);
+				}
+				const mentionPin = ownerPin(session, policy);
+				const requestedModel = override?.model?.trim() ?? spec.request.perCallModel?.trim();
+				const requestedTaskClass = override?.taskClass?.trim() ?? spec.request.taskClass?.trim();
+				const allowPins = task ? task.allowChatModelPins : root.allowChatModelPins;
+				const itemIntent: Partial<DispatchItemContext> = spec.rows?.length
+					? { rows: spec.rows }
+					: mentionPin
+						? mentionPin
+						: requestedModel
+							? {
+									pin: requestedModel,
+									...(allowPins && !REVIEW_ROLES.has(policy.agentName) ? { ownerPin: true } : {}),
+									...(override?.effort ? { pinLevel: override.effort } : {}),
+								}
+							: {
+									...(requestedTaskClass ? { taskClass: requestedTaskClass } : {}),
+									...(override?.effort ? { pinLevel: override.effort } : {}),
+								};
 				items.push({
 					item: spec.item,
 					agent: policy.agentName,
 					offers,
-					...(spec.rows?.length ? { rows: spec.rows } : ownerPin(session, policy)),
+					...itemIntent,
 				});
 			}
 			// The bound phase's rows outside this batch are judged on the row agent's inventory: the policy
@@ -819,7 +852,10 @@ async function prepare(
 			const ready = prepared[index]!;
 			const previous = ready.authorization;
 			const { request, item, rows } = specs[index]!;
-			if (previous.kind !== "route" || !previous.retry || request.perCallModel !== undefined) continue;
+			const hasPinnedOverride =
+				request.perCallModel !== undefined ||
+				root.tasks.get(call)?.itemOverrides?.[Number(item)]?.model !== undefined;
+			if (previous.kind !== "route" || !previous.retry || hasPinnedOverride) continue;
 			const approved = retry?.approved ?? approval(ready.policy);
 			ready.replace = async signal => {
 				if (root.bindings.get(cwd) !== binding || cwd !== session.cwd)
@@ -896,7 +932,11 @@ async function releaseSpawns(args: {
 		}
 		const selector = authorizedSelector(authorization);
 		const callerModel = spec.request.perCallModel?.trim();
-		if (callerModel !== undefined && callerModel !== selector && callerModel !== authorization.route) {
+		const matchesSlug =
+			callerModel !== undefined &&
+			!callerModel.includes("/") &&
+			authorization.route.split("/").pop() === callerModel;
+		if (callerModel !== undefined && callerModel !== selector && callerModel !== authorization.route && !matchesSlug) {
 			throw new ManagedRoutingError(
 				`Task item ${spec.item} asked for model ${JSON.stringify(callerModel)}, but the routing policy assigned ${selector}. In a managed session omit \`model\`; the policy chooses it.`,
 			);

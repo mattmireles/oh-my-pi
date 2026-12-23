@@ -117,6 +117,7 @@ const BOOLEAN_FIELDS = {
 	"--no-title": "noTitle",
 	/** RPC modes only: run extensions without a UI; `rpc-ui` tool UI remains enabled. */
 	"--no-ui": "noUi",
+	"--allow-chat-model-pins": "allowChatModelPins",
 	"--auto-approve": "autoApprove",
 	"--yolo": "autoApprove",
 } as const;
@@ -250,8 +251,8 @@ export const STRING_SETTERS: Record<string, StringSetter> = {
 	/** Trusted host routing policy: a JSON argv array (absolute executable first) or `{"blocked":reason}`; see `task/managed`. */
 	"--subagent-policy": assign("subagentPolicy", withFlagError(parseSubagentPolicy)),
 	"--managed-tasks": (result, value) => {
-		if (value !== "1" || result.managedTasks !== undefined) throw new CliUsageError("Expected --managed-tasks 1 once.");
-		result.managedTasks = 1;
+		if (value !== "2" || result.managedTasks !== undefined) throw new CliUsageError("Expected --managed-tasks 2 once.");
+		result.managedTasks = 2;
 	},
 };
 

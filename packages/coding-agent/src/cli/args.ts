@@ -60,7 +60,9 @@ export interface Args extends TableFlagFields {
 	/** `--subagent-policy <json argv | {"blocked":reason}>`: managed subagent routing through this host policy. */
 	subagentPolicy?: SubagentPolicy;
 	/** Trusted RPC launch only; not a profile or settings value. */
-	managedTasks?: 1;
+	managedTasks?: 2;
+	/** Host-controlled interactive chat model pin toggle; never enabled on unattended or execution-only launches. */
+	allowChatModelPins?: boolean;
 	messages: string[];
 	fileArgs: string[];
 	/** Extension-registered flags this parse recognized — name to value. */

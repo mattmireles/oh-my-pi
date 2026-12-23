@@ -56,7 +56,14 @@ export type RpcMessageUpdates = "full" | "delta";
 /** Private paired-host frames; deliberately not commands offered to stock generated RPC clients. */
 export interface RpcManagedTaskParams {
 	context: string;
-	tasks: Array<{ agent: string; task: string; solutionSpace: string }>;
+	tasks: Array<{
+		agent: string;
+		task: string;
+		solutionSpace: string;
+		taskClass?: string;
+		model?: string;
+		effort?: "low" | "medium" | "high" | "max";
+	}>;
 }
 
 /** The handle names a native invocation, not a transport request id or a reusable child name. */
@@ -334,7 +341,7 @@ export interface RpcSessionState {
 	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
 	managedRouting?: number;
 	/** Only present on the host's execution-only worker. */
-	managedTasks?: 1;
+	managedTasks?: 2;
 	/** Current loop-mode state; `null` when loop mode is off. */
 	loop: RpcLoopState | null;
 	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */

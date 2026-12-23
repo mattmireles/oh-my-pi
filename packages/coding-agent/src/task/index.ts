@@ -446,6 +446,7 @@ function resolveSpawnItems(params: TaskParams): TaskItem[] {
 	if ("effort" in params) item.effort = params.effort;
 	if ("isolated" in params) item.isolated = params.isolated;
 	if ("model" in params) item.model = params.model;
+	if ("taskClass" in params) item.taskClass = params.taskClass;
 	if (params.rows !== undefined) item.rows = params.rows;
 	return [item];
 }
@@ -471,6 +472,7 @@ function spawnParamsFor(params: TaskParams, item: TaskItem, defaultAgent: string
 	if ("tools" in item) spawn.tools = item.tools;
 	if ("effort" in item) spawn.effort = item.effort;
 	if ("model" in item) spawn.model = item.model;
+	if ("taskClass" in item) spawn.taskClass = item.taskClass;
 	if (item.rows !== undefined) spawn.rows = item.rows;
 	if (item.isolated !== undefined) {
 		spawn.isolated = item.isolated;
@@ -933,6 +935,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			steps: cfgTaskSteps.get(this.session.settings),
 			perCallModel: perCallModelEnabled(this.session.settings, "task"),
 			rows: (this.session.taskDepth ?? 0) === 0 && managedRootFor(this.session) !== undefined,
+			taskClass:
+				(this.session.taskDepth ?? 0) === 0 &&
+				managedRootFor(this.session) !== undefined &&
+				!managedRootFor(this.session)?.executionOnly,
 			defaultAgent: this.#defaultAgent(),
 		});
 	}
@@ -1165,6 +1171,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			context: this.#isBatchEnabled() ? params.context?.trim() || undefined : undefined,
 			agent: params.agent,
 			...spawnModelFields(params),
+			...(typeof params.taskClass === "string" && params.taskClass.trim() ? { taskClass: params.taskClass.trim() } : {}),
 			...this.#resultParams(params),
 			...this.#effortParams(params),
 			...this.#sessionRunParams(params),

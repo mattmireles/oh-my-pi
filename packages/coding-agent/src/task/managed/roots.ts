@@ -24,6 +24,8 @@ import type { HeldRow, ManagedPhaseBinding, ManagedRouteAuthorization } from "./
 export class ManagedRoot {
 	/** Only a dedicated paired RPC launch may admit host calls. */
 	readonly executionOnly: boolean;
+	/** Host-configured interactive chat model pin toggle (false for unattended runs). */
+	readonly allowChatModelPins: boolean;
 	/** Session-scoped host-execution bridge for native Antigravity subagents (absent on execution-only roots). */
 	hostExec?: HostExecClient;
 	nativeTask?: object;
@@ -31,6 +33,8 @@ export class ManagedRoot {
 	readonly tasks = new Map<string, {
 		origin: string;
 		digest: string;
+		allowChatModelPins: boolean;
+		itemOverrides?: ReadonlyArray<{ taskClass?: string; model?: string; effort?: "low" | "medium" | "high" | "max" }>;
 		check(): void;
 		consume(params: unknown): void;
 		settled(result: SingleResult): void;
@@ -56,12 +60,13 @@ export class ManagedRoot {
 	/** Latest authorization of each child agent, for reauthorizing its follow-up work. */
 	readonly children = new Map<string, ManagedRouteAuthorization>();
 
-	constructor(policy: SubagentPolicy, executionOnly = false) {
+	constructor(policy: SubagentPolicy, executionOnly = false, allowChatModelPins = false) {
 		this.policy = policy;
 		this.protocol = routingProtocol(policy);
 		if (executionOnly && (this.protocol !== 2 || "blocked" in policy))
 			throw new ManagedRoutingError("Managed tasks require a live protocol 2 policy.");
 		this.executionOnly = executionOnly;
+		this.allowChatModelPins = !executionOnly && allowChatModelPins;
 	}
 
 	/** Why this root is managed-blocked (the host's reason); undefined when its policy can run. */
@@ -313,6 +318,7 @@ export interface ManagedRootSnapshot {
 	rootSessionId: string;
 	policy: SubagentPolicy;
 	executionOnly?: boolean;
+	allowChatModelPins?: true;
 	hasHostExec?: true;
 }
 
@@ -331,6 +337,7 @@ export function managedRootSnapshot(rootSessionId: string | undefined): ManagedR
 				rootSessionId,
 				policy: root.policy,
 				...(root.executionOnly ? { executionOnly: true } : {}),
+				...(root.allowChatModelPins ? { allowChatModelPins: true as const } : {}),
 				...(root.hostExec?.isEnabled && !root.executionOnly ? { hasHostExec: true as const } : {}),
 			}
 		: undefined;
@@ -345,7 +352,7 @@ export function adoptManagedRoot(snapshot: ManagedRootSnapshot): void {
 		}
 		return;
 	}
-	const adopted = new ManagedRoot(snapshot.policy, snapshot.executionOnly);
+	const adopted = new ManagedRoot(snapshot.policy, snapshot.executionOnly, snapshot.allowChatModelPins === true);
 	if (snapshot.hasHostExec && !snapshot.executionOnly) {
 		adopted.hostExec = workerHostExecFactory?.(snapshot.rootSessionId);
 	}

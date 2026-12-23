@@ -22,6 +22,9 @@ const nonempty = (value: unknown): value is string => typeof value === "string" 
 const exact = (value: Record<string, unknown>, keys: string[]) =>
 	Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 
+const ALLOWED_ITEM_KEYS = new Set(["agent", "solutionSpace", "task", "taskClass", "model", "effort"]);
+const ALLOWED_EFFORTS = new Set(["low", "medium", "high", "max"]);
+
 /** Match the host's sortedKeys/withoutEscapingSlashes encoding only for the admitted vocabulary. */
 function digestOf(params: unknown): string {
 	if (
@@ -30,12 +33,26 @@ function digestOf(params: unknown): string {
 	) throw new Error("Invalid managed task batch.");
 	for (const item of params.tasks) {
 		if (
-			!isRecord(item) || !exact(item, ["agent", "solutionSpace", "task"]) ||
+			!isRecord(item) ||
+			!Object.keys(item).every(key => ALLOWED_ITEM_KEYS.has(key)) ||
 			!nonempty(item.agent) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(item.agent) ||
-			!nonempty(item.solutionSpace) || !nonempty(item.task)
+			!nonempty(item.solutionSpace) || !nonempty(item.task) ||
+			(item.taskClass !== undefined && !nonempty(item.taskClass)) ||
+			(item.model !== undefined && !nonempty(item.model)) ||
+			(item.effort !== undefined && (typeof item.effort !== "string" || !ALLOWED_EFFORTS.has(item.effort))) ||
+			(item.taskClass !== undefined && item.model !== undefined)
 		) throw new Error("Invalid managed task item.");
 	}
-	const bytes = JSON.stringify(params, ["agent", "context", "solutionSpace", "task", "tasks"]);
+	const bytes = JSON.stringify(params, [
+		"agent",
+		"context",
+		"effort",
+		"model",
+		"solutionSpace",
+		"task",
+		"taskClass",
+		"tasks",
+	]);
 	if (Buffer.byteLength(bytes) > MAX_INPUT_BYTES) throw new Error("Managed task batch is too large.");
 	return sha256(bytes);
 }
@@ -166,7 +183,8 @@ export class RpcManagedTasks {
 		const call: unknown = JSON.parse(bytes);
 		const chat = path.dirname(path.dirname(file));
 		if (
-			!isRecord(call) || call.root !== session.sessionId || call.chatId !== path.basename(chat) ||
+			!isRecord(call) || call.managedTasks !== 2 || typeof call.allowChatModelPins !== "boolean" ||
+			call.root !== session.sessionId || call.chatId !== path.basename(chat) ||
 			!nonempty(call.origin) || !nonempty(call.nativeSessionId) || !nonempty(call.generation) ||
 			!nonempty(call.turn) || !/^\d+$/.test(call.turn) || call.toolCallId !== toolCallId ||
 			!nonempty(call.model) || !call.model.startsWith(`acp:${call.origin}/`) || !Array.isArray(call.authors) ||
@@ -208,6 +226,16 @@ export class RpcManagedTasks {
 		const { params } = command;
 		const digest = digestOf(params);
 		if (digest !== call.digest) throw new Error("Conflicting managed task.");
+		const toolParams: RpcManagedTaskParams = {
+			context: params.context,
+			tasks: params.tasks.map(({ agent, task, solutionSpace }) => ({ agent, task, solutionSpace })),
+		};
+		const toolDigest = digestOf(toolParams);
+		const itemOverrides = params.tasks.map(task => ({
+			...(task.taskClass !== undefined ? { taskClass: task.taskClass } : {}),
+			...(task.model !== undefined ? { model: task.model } : {}),
+			...(task.effort !== undefined ? { effort: task.effort } : {}),
+		}));
 		const agents = params.tasks.map(task => task.agent);
 		const marker = JSON.stringify({ bindingDigest: sha256(bytes), digest, cwd, agents });
 		const terminal = `${binding}.result`;
@@ -241,10 +269,12 @@ export class RpcManagedTasks {
 		this.#root.tasks.set(handle, {
 			origin: call.origin,
 			digest,
+			allowChatModelPins: call.allowChatModelPins,
+			itemOverrides,
 			check,
 			consume: actual => {
 				check();
-				if (consumed || digestOf(actual) !== digest) throw new Error("The admitted task changed or already ran.");
+				if (consumed || digestOf(actual) !== toolDigest) throw new Error("The admitted task changed or already ran.");
 				consumed = true;
 			},
 			settled: item => {
@@ -254,7 +284,7 @@ export class RpcManagedTasks {
 		});
 		return async () => {
 			try {
-				let result = await this.#execute(key, params, controller.signal, receipts);
+				let result = await this.#execute(key, toolParams, controller.signal, receipts);
 				if (controller.signal.aborted) result.status = "cancelled";
 				else {
 					try { checkScope(); } catch { result = interrupted; }

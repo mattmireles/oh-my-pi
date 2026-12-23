@@ -2069,7 +2069,7 @@ async function serveRpcSessionFlow(
 			capabilities: { durableMessageIds: true, pendingInteractions: true, inputCancellation: true },
 			managedRouting: root?.protocol,
 			...(hostExec ? { hostExec } : {}),
-			...(tasks && { managedTasks: 1, sessionId: session.sessionId, sessionFile: session.sessionFile }),
+			...(tasks && { managedTasks: 2, sessionId: session.sessionId, sessionFile: session.sessionFile }),
 		}),
 	);
 	const encodeFrames = (frame: object) => frameEncoder.encodeFrames(frame);
@@ -3259,7 +3259,7 @@ async function serveRpcSessionFlow(
 					goal: session.getGoalModeState() ?? null,
 					managedRouting: managedRootById(session.sessionId)?.protocol,
 					...(hostExec ? { hostExec } : {}),
-					...(tasks && { managedTasks: 1 as const }),
+					...(tasks && { managedTasks: 2 as const }),
 					loop: loopController.state,
 				};
 				tasks?.stateReported();

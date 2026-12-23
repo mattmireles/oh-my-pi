@@ -136,7 +136,7 @@ describe("hostExec RPC bridge & capability gating", () => {
 		expect(sent.at(-1)).toMatchObject({ op: "cancel", targetId: runReq.id, requestKey: "rk-1" });
 	});
 
-	it("advertises hostExec: 1 on v2 chat sessions only (never on managedTasks: 1 or unmanaged)", async () => {
+	it("advertises hostExec: 1 on v2 chat sessions only (never on managedTasks: 2 or unmanaged)", async () => {
 		const home = createShardHome(
 			"http://127.0.0.1:1",
 			["task:", '  perCallModel: "on"', "  structured: false", "advisor:", "  enabled: false"].join("\n"),
@@ -165,7 +165,7 @@ describe("hostExec RPC bridge & capability gating", () => {
 		expect((chatState.data as Record<string, unknown>).hostExec).toBe(1);
 		await chatClient.stop();
 
-		// 2. Execution-only root (--managed-tasks 1) -> hostExec absent.
+		// 2. Execution-only root (--managed-tasks 2) -> hostExec absent.
 		const execClient = new ShardClient(home, {
 			mode: "rpc-ui",
 			extraArgs: [
@@ -174,7 +174,7 @@ describe("hostExec RPC bridge & capability gating", () => {
 				"--no-skills",
 				"--no-context-files",
 				"--managed-tasks",
-				"1",
+				"2",
 				"--session-dir",
 				sessionDir,
 				"--subagent-policy",

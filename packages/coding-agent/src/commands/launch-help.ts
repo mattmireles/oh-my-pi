@@ -195,8 +195,11 @@ export const launchHelp = {
 				'Route every subagent through this host policy command: a JSON argv array with an absolute executable first, or {"blocked":"<reason>"} to refuse every subagent with that reason',
 		}),
 		"managed-tasks": Flags.string({
-			options: ["1"],
+			options: ["2"],
 			description: "Execution-only host RPC; requires --offline and --subagent-policy with --protocol 2",
+		}),
+		"allow-chat-model-pins": Flags.boolean({
+			description: "Allow interactive chat model pins through the host policy (never on unattended runs)",
 		}),
 		"warn-cost": Flags.string({
 			description: "Warn once when the session's spend, subagents included, reaches this many USD",

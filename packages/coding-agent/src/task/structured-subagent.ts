@@ -164,6 +164,8 @@ export interface StructuredSubagentRequest {
 	 * operator-approved models.
 	 */
 	perCallModel?: string;
+	/** Optional built-in work class override for non-row, non-pin, non-review managed calls. */
+	taskClass?: string;
 
 	/** Presence, rather than truthiness, makes this the highest-priority schema. */
 	outputSchema?: unknown;
@@ -468,6 +470,11 @@ function preflightPerCallModel(
 	};
 	// Host-executed native Antigravity routes are verified by BorgMac's live inventory, not OMP's registry.
 	if (request.managedSelector === true && request.managedHarness === "antigravity") {
+		return grants;
+	}
+	// In managed sessions the host policy owns work-board, billing, and allowChatModelPins enforcement
+	// before releaseSpawns re-runs preflight with managedSelector: true on the authorized exact route.
+	if (grants.managed === true && request.managedSelector !== true) {
 		return grants;
 	}
 	// A cold registry is checked again in the executor once models are loaded.

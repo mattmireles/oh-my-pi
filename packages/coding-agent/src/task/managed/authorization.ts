@@ -26,10 +26,14 @@ export interface DispatchItemContext {
 	item: string;
 	agent: string;
 	offers: ManagedOffer[];
-	/** Trusted pin (plan row or owner mention): the decision must be exactly this route. */
+	/** Trusted pin (plan row, owner mention, or authorized chat pin): the decision must be exactly this route. */
 	pin?: string;
-	/** Exact level of a trusted pin. */
+	/** True when the host or owner attributed `pin`; absent for untrusted pins the policy must refuse. */
+	ownerPin?: boolean;
+	/** Exact level of a trusted pin or explicit effort override. */
 	pinLevel?: string;
+	/** Optional built-in work class override for non-row, non-pin, non-review calls. */
+	taskClass?: string;
 	rows?: number[];
 }
 
@@ -132,10 +136,10 @@ export function authorizationsFromAnswer(
 		} else if (level !== undefined) {
 			invalid(`item ${item.item} names a level for ${chosen.route}, which has none`);
 		}
-		if (
+		const pinMatches =
 			item.pin !== undefined &&
-			(chosen.route !== item.pin || (item.pinLevel !== undefined && level !== item.pinLevel))
-		) {
+			(chosen.route === item.pin || (!item.pin.includes("/") && chosen.route.split("/").pop() === item.pin));
+		if (item.pin !== undefined && (!pinMatches || (item.pinLevel !== undefined && level !== item.pinLevel))) {
 			invalid(`item ${item.item} moved its pin ${item.pin}`);
 		}
 		const holds = decisionHolds(decision, Math.max(1, item.rows?.length ?? 0));

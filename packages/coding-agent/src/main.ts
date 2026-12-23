@@ -2003,6 +2003,7 @@ export async function buildSessionOptions(
 	}
 	if (parsed.subagentPolicy) options.subagentPolicy = parsed.subagentPolicy;
 	if (parsed.managedTasks) options.managedTasks = parsed.managedTasks;
+	if (parsed.allowChatModelPins) options.allowChatModelPins = true;
 	if (parsed.noLsp) options.enableLsp = false;
 	if (parsed.noSkills) {
 		options.skills = [];
@@ -2104,6 +2105,7 @@ export async function runRootCommand(
 				(parsedArgs.mode !== "rpc-ui" && parsedArgs.mode !== "rpc-shard") ||
 				!policy || "blocked" in policy || routingProtocol(policy) !== 2 || !path.isAbsolute(policy[0]!) ||
 				policy.includes("--managed-tasks") ||
+				parsedArgs.allowChatModelPins ||
 				!parsedArgs.offline || !isAmbientKeyLockEnv() || parsedArgs.noUi || parsedArgs.noSession ||
 				parsedArgs.model || parsedArgs.models || parsedArgs.provider || parsedArgs.preset || parsedArgs.apiKey ||
 				parsedArgs.smol || parsedArgs.slow || parsedArgs.prewalk || parsedArgs.prewalkInto || parsedArgs.planYolo ||

@@ -127,6 +127,7 @@ const reservationsPath = dir + "/reservations.json";
 	const decisions = [];
 	for (const item of input.items) {
 		const offers = input.agents[item.agent].offers;
+		if (item.pin && !item.ownerPin) return reply({ refused: { reason: "pin-not-trusted" } });
 		const want = item.pin ?? config.pick?.[item.agent] ?? config.pick?.["*"];
 		const offer = want ? offers.find(candidate => candidate.route === want) : offers[0];
 		if (!offer) return reply({ refused: { reason: "no eligible route for " + item.agent + (item.pin ? " (pin " + item.pin + ")" : "") } });
@@ -707,7 +708,7 @@ describe("managed dispatch refusals send nothing (contract §3)", () => {
 		const sol = routeModel(SOL);
 		const h = await harness({ parent, models: [sonnet, sol], policy: { pick: { task: SONNET } } });
 		const result = await h.runTask([{ name: "Mismatch", model: SOL }]);
-		expect(result.text).toContain("the routing policy assigned");
+		expect(result.text).toContain("pin-not-trusted");
 		expect(sends(parent, sonnet, sol)).toBe(0);
 	});
 
@@ -1140,7 +1141,7 @@ describe("policy protocol and hold contract (B3, B4)", () => {
 			sessionManager: { getCwd: () => h.session.cwd },
 		} as never);
 		const result = await h.runTask([
-			{ name: "Row", rows: [1], effort: "hi" } as Partial<TaskParams> & { name: string },
+			{ name: "Row", rows: [1] } as Partial<TaskParams> & { name: string },
 			{ name: "Pinned", agent: "opus-mention" },
 		]);
 		expect(result.isError).toBe(false);
@@ -1149,6 +1150,31 @@ describe("policy protocol and hold contract (B3, B4)", () => {
 			{ item: "0", agent: "task", rows: [1] },
 			{ item: "1", agent: "opus-mention", pin: OPUS, ownerPin: true, effort: "high" },
 		]);
+	});
+
+	it("refuses taskClass, model, or effort on bound row items", async () => {
+		const sonnet = routeModel(SONNET);
+		const phase = { binding: { path: "README/Plans/079-x.md", phase: 3, digest: "d", rows: 1 } };
+		const h = await harness({
+			parent: routeModel(ASTRA),
+			models: [sonnet],
+			policy: { pick: { task: SONNET }, phase },
+			settings: { "task.enableEffort": true },
+		});
+		await createBeginPlanPhaseTool(h.root!).execute("bind", { path: "README/Plans/079-x.md", phase: 3 }, undefined, {
+			sessionManager: { getCwd: () => h.session.cwd },
+		} as never);
+		const refused = await h.runTask([
+			{ name: "RowClass", rows: [1], taskClass: "design" } as Partial<TaskParams> & { name: string },
+		]);
+		expect(refused.isError).toBe(true);
+		expect(refused.text).toContain("bound plan rows");
+		const refusedEffort = await h.runTask([
+			{ name: "RowEffort", rows: [1], effort: "hi" } as Partial<TaskParams> & { name: string },
+		]);
+		expect(refusedEffort.isError).toBe(true);
+		expect(refusedEffort.text).toContain("bound plan rows");
+		expect(sends(routeModel(ASTRA), sonnet)).toBe(0);
 	});
 });
 
@@ -1525,7 +1551,7 @@ describe("barrier order, refusals before spend and follow-ups", () => {
 			},
 		});
 		const result = await h.runTask([{ name: "First" }, { name: "Second", model: SOL }]);
-		expect(result.text).toContain("the routing policy assigned");
+		expect(result.text).toContain("pin-not-trusted");
 		expect(hookCalls).toBe(0);
 		expect(sends(parent, sonnet, sol)).toBe(0);
 	});

@@ -98,7 +98,7 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 				"--no-skills",
 				"--no-context-files",
 				"--managed-tasks",
-				"1",
+				"2",
 				"--subagent-policy",
 				JSON.stringify(policy),
 				...(sharded ? [] : ["--session-dir", sessionDir]),
@@ -121,7 +121,7 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 			sharded ? client.command(session, frame) : client.request(frame);
 		const ready = await client.waitFor(frame => frame.type === "ready" && (!sharded || frame.session === session));
 		expect(ready.managedRouting).toBe(2);
-		expect(ready.managedTasks).toBe(1);
+		expect(ready.managedTasks).toBe(2);
 		const { sessionId: root, sessionFile } = ready;
 		if (typeof root !== "string" || typeof sessionFile !== "string")
 			throw new Error("Execution ready must identify the native session and journal.");
@@ -132,7 +132,7 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 		const state = (await request({ type: "get_state" })).data as Record<string, unknown>;
 		expect(state).toMatchObject({
 			managedRouting: 2,
-			managedTasks: 1,
+			managedTasks: 2,
 			sessionId: root,
 			sessionFile,
 			messageCount: 0,
@@ -149,13 +149,25 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 		};
 		const publish = (...rows: object[]) => fs.writeFileSync(index, JSON.stringify(rows), { mode: 0o600 });
 		publish(row);
-		const bind = (toolCallId: string, params = work) => {
+		const bind = (toolCallId: string, params = work, allowChatModelPins = true) => {
 			const handle = sha256(`${root}\0${generation}\0${toolCallId}`);
 			const binding = `${sessionFile}.managed-${handle}.json`;
-			const digest = sha256(JSON.stringify(params, ["agent", "context", "solutionSpace", "task", "tasks"]));
+			const digest = sha256(
+				JSON.stringify(params, [
+					"agent",
+					"context",
+					"effort",
+					"model",
+					"solutionSpace",
+					"task",
+					"taskClass",
+					"tasks",
+				]),
+			);
 			fs.writeFileSync(
 				binding,
 				JSON.stringify({
+					allowChatModelPins,
 					origin: live.origin,
 					chatId,
 					root,
@@ -164,6 +176,7 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 					turn: "3",
 					toolCallId,
 					digest,
+					managedTasks: 2,
 					model: "acp:antigravity/gemini-4-neon",
 					authors: [],
 				}),
@@ -188,12 +201,16 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 	return { home, store, sessionDir, launch };
 }
 
-it("refuses a blocked or unpaired execution launch before ready", async () => {
+it("refuses a blocked, unpaired, or legacy v1 execution launch before ready", async () => {
 	const { home, sessionDir } = scratch();
-	for (const policy of [["/usr/bin/false"], { protocol: 2, blocked: "offline" }]) {
+	for (const [ver, policy] of [
+		["2", ["/usr/bin/false"]],
+		["2", { protocol: 2, blocked: "offline" }],
+		["1", ["/usr/bin/false", "--protocol", "2"]],
+	] as const) {
 		const client = new ShardClient(home, {
 			mode: "rpc-ui",
-			extraArgs: ["--session-dir", sessionDir, "--managed-tasks", "1", "--subagent-policy", JSON.stringify(policy)],
+			extraArgs: ["--session-dir", sessionDir, "--managed-tasks", ver, "--subagent-policy", JSON.stringify(policy)],
 		});
 		try {
 			expect(await client.exited).not.toBe(0);
@@ -440,5 +457,52 @@ describe.skipIf(!checkout)("paired CLI and native worker", () => {
 		} finally {
 			db.close();
 		}
+	}, 90_000);
+
+	it("accepts taskClass and model+effort under allowChatModelPins: true, refuses pins when false and rejects taskClass+model", async () => {
+		const { launch, store } = scratch();
+		const http = provider();
+		const { request, bind, terminal } = await launch("rpc-ui", http.endpoint);
+		const invalid = bind("call_both", {
+			context: work.context,
+			tasks: [{ agent: "scout", solutionSpace: "Read only", task: "Check", model: route, taskClass: "design" }],
+		});
+		expect((await request(invalid.start)).success).toBe(false);
+
+		const pinnedOff = bind(
+			"call_pin_off",
+			{
+				context: work.context,
+				tasks: [{ agent: "scout", solutionSpace: "Read only", task: "Check", model: route, effort: "low" }],
+			},
+			false,
+		);
+		expect((await request(pinnedOff.start)).success).toBe(true);
+		expect((await terminal(pinnedOff.handle)).status).toBe("failed");
+
+		const pinnedOn = bind(
+			"call_pin_on",
+			{
+				context: work.context,
+				tasks: [{ agent: "scout", solutionSpace: "Read only", task: "Check", model: route, effort: "low" }],
+			},
+			true,
+		);
+		expect((await request(pinnedOn.start)).success).toBe(true);
+		expect(await terminal(pinnedOn.handle)).toMatchObject({
+			status: "completed",
+			results: [{ managed: { state: "verified", served: { route, level: "low" } } }],
+		});
+
+		const classed = bind("call_class", {
+			context: work.context,
+			tasks: [{ agent: "scout", solutionSpace: "Read only", task: "Check", taskClass: "software-engineering" }],
+		});
+		expect((await request(classed.start)).success).toBe(true);
+		expect(await terminal(classed.handle)).toMatchObject({
+			status: "completed",
+			results: [{ managed: { state: "verified", served: { route } } }],
+		});
+		expect(fs.existsSync(store)).toBe(true);
 	}, 90_000);
 });

@@ -53,6 +53,7 @@ function keepItemModelKey<T, I>(item: FluentType<T, I>): FluentType<unknown, I> 
 		const out: unknown = item(input);
 		if (out instanceof type.errors || !isRecord(out) || !isRecord(input)) return out;
 		if (Object.hasOwn(input, "model") && !Object.hasOwn(out, "model")) out.model = input.model;
+		if (Object.hasOwn(input, "taskClass") && !Object.hasOwn(out, "taskClass")) out.taskClass = input.taskClass;
 		return out;
 	});
 }
@@ -158,6 +159,7 @@ function createTaskSchema(options: {
 	steps: boolean;
 	perCallModel: boolean;
 	rows: boolean;
+	taskClass: boolean;
 }): BaseType {
 	const agent = taskAgentSchemaRule(options.defaultAgent);
 	const taskFields = options.steps ? { steps: "string[]" } : { task: "string" };
@@ -174,6 +176,7 @@ function createTaskSchema(options: {
 		...(options.perCallModel ? { "model?": "string" } : {}),
 		// Plan rows exist only on a managed root's task tool (`./managed`).
 		...(options.rows ? { "rows?": "number.integer[]" } : {}),
+		...(options.taskClass ? { "taskClass?": "string" } : {}),
 	};
 	if (options.batchEnabled) {
 		if (options.isolationEnabled) {
@@ -263,6 +266,8 @@ export function getTaskSchema(options: {
 	perCallModel?: boolean;
 	/** Advertise per-item plan `rows` (a managed root session); default off. */
 	rows?: boolean;
+	/** Advertise per-item `taskClass` (an interactive managed root session); default off. */
+	taskClass?: boolean;
 }): TaskToolSchemaInstance {
 	const defaultAgent = options.defaultAgent ?? "task";
 	const effortEnabled = options.effortEnabled ?? false;
@@ -271,6 +276,7 @@ export function getTaskSchema(options: {
 	const steps = options.steps ?? false;
 	const perCallModel = options.perCallModel ?? false;
 	const rows = options.rows ?? false;
+	const taskClass = options.taskClass ?? false;
 	if (
 		defaultAgent === "task" &&
 		!effortEnabled &&
@@ -278,12 +284,13 @@ export function getTaskSchema(options: {
 		structured &&
 		!steps &&
 		!perCallModel &&
-		!rows
+		!rows &&
+		!taskClass
 	) {
 		if (options.batchEnabled) return options.isolationEnabled ? taskSchemaBatch : taskSchemaBatchNoIsolation;
 		return options.isolationEnabled ? taskSchema : taskSchemaNoIsolation;
 	}
-	const key = `${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}${rows ? ":rows" : ""}:${defaultAgent}`;
+	const key = `${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}${rows ? ":rows" : ""}${taskClass ? ":class" : ""}:${defaultAgent}`;
 	const cached = taskSchemaCache.get(key);
 	if (cached) return cached;
 	const schema = createTaskSchema({
@@ -295,6 +302,7 @@ export function getTaskSchema(options: {
 		defaultAgent,
 		perCallModel,
 		rows,
+		taskClass,
 	});
 	taskSchemaCache.set(key, schema);
 	return schema;

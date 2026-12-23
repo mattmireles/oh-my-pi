@@ -818,7 +818,9 @@ export interface CreateAgentSessionOptions {
 	 */
 	subagentPolicy?: SubagentPolicy;
 	/** Host-launched non-inferencing RPC root. Never inherited by a child. */
-	managedTasks?: 1;
+	managedTasks?: 2;
+	/** Interactive chat model pin toggle; forced false on unattended runs. */
+	allowChatModelPins?: boolean;
 	/**
 	 * A system job (a `/security` scan): its spawns keep their own model policy outside managed routing,
 	 * even inside a managed root's tree (plan Mode table: system jobs keep their existing policies).
@@ -2208,7 +2210,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	if (managedChildOptions) options = managedChildOptions;
 	const managedRoot =
 		options.subagentPolicy && !managedChildOptions && !(options.taskDepth ?? 0) && !options.parentTaskPrefix
-			? new ManagedRoot(options.subagentPolicy, options.managedTasks === 1)
+			? new ManagedRoot(options.subagentPolicy, options.managedTasks === 2, options.allowChatModelPins === true)
 			: undefined;
 	if (options.managedTasks) {
 		if (
