@@ -11,7 +11,7 @@ import type { ManagedRoot } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
 import { pendingWorktreeSwitch, takePendingWorktreeSwitch } from "@oh-my-pi/pi-coding-agent/session/worktree-switch-state";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
-import { setWorktreesDir } from "@oh-my-pi/pi-utils";
+import { getProjectDir, setProjectDir, setWorktreesDir } from "@oh-my-pi/pi-utils";
 
 function git(cwd: string, ...args: string[]): string {
 	const result = Bun.spawnSync(["git", "-C", cwd, ...args], {
@@ -43,10 +43,12 @@ describe("switch_worktree managed tool", () => {
 	let sessionManager: SessionManager;
 	let savedWorktreeDir: string | undefined;
 	let savedCwd: string;
+	let savedProjectDir: string;
 	let managedRoot: ManagedRoot;
 
 	beforeEach(async () => {
 		savedCwd = process.cwd();
+		savedProjectDir = getProjectDir();
 		root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omp-worktree-switch-")));
 		savedWorktreeDir = process.env.OMP_WORKTREE_DIR;
 		delete process.env.OMP_WORKTREE_DIR;
@@ -67,6 +69,7 @@ describe("switch_worktree managed tool", () => {
 		if (savedWorktreeDir === undefined) delete process.env.OMP_WORKTREE_DIR;
 		else process.env.OMP_WORKTREE_DIR = savedWorktreeDir;
 		if (savedCwd) process.chdir(savedCwd);
+		if (savedProjectDir) setProjectDir(savedProjectDir);
 		AgentStorage.close();
 		fs.rmSync(root, { recursive: true, force: true });
 	});
