@@ -580,7 +580,7 @@ export class ManagedSessionGate {
 				attempt.state !== "active" ||
 				attempt.call !== grant.call ||
 				attempt.item !== grant.item ||
-				attempt.digest !== admission.digest
+				(attempt.taskDigest ?? attempt.digest) !== admission.digest
 			)
 				throw new ManagedRoutingError("The host task is no longer active.");
 			admission.check();

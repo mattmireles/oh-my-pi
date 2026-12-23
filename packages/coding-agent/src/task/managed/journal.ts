@@ -50,6 +50,8 @@ export interface ManagedAttempt {
 	/** Journal key of the phase: worktree, plan path, phase number and assignment digest. */
 	phase: string;
 	digest: string;
+	/** Host-admitted MCP request digest when bound alongside a plan phase (`digest` holds `binding.digest`). */
+	taskDigest?: string;
 	ordinals: number[];
 	generation: number;
 	/** Parent tool call and item: the attempt's identity, never the reusable agent name. */
@@ -415,6 +417,7 @@ export class ManagedJournal {
 			id: crypto.randomUUID(),
 			phase,
 			digest: binding?.digest ?? args.taskDigest!,
+			...(args.taskDigest !== undefined ? { taskDigest: args.taskDigest } : {}),
 			ordinals: [...rows],
 			generation: binding ? this.generationFor(binding, rows) : authorization.attempt,
 			call,

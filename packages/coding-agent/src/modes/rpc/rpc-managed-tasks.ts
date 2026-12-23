@@ -17,6 +17,7 @@ import { assertNoRouteTrailer, commitManagedPhase } from "../../task/managed/com
 import { executeEndPlanPhase } from "../../task/managed/end-plan-phase";
 import { ManagedRoutingError } from "../../task/managed/policy";
 import type { ManagedRoot } from "../../task/managed/roots";
+import { cfgTaskIsolationEnabled } from "../../task/settings";
 import { isTaskToolDetails, type SingleResult } from "../../task/task-details";
 import {
 	strictReadOnlyViolation,
@@ -384,6 +385,9 @@ export class RpcManagedTasks {
 		await manager.ensureOnDisk();
 		await manager.flush();
 		fs.chmodSync(file, 0o600);
+		if (root.writePolicy !== "read-only-strict") {
+			cfgTaskIsolationEnabled.override(session.settings, true);
+		}
 		return new RpcManagedTasks(session, root, file);
 	}
 
@@ -1454,7 +1458,7 @@ export class RpcManagedTasks {
 		const isNativeAgy = grant?.harness === "antigravity";
 		if (
 			!grant || !managed || !attempt || attempt.agentId !== id || attempt.call !== handle ||
-			attempt.item !== String(index) || attempt.digest !== digest || attempt.state !== managed.state ||
+			attempt.item !== String(index) || (attempt.taskDigest ?? attempt.digest) !== digest || attempt.state !== managed.state ||
 			!managedEvidence?.sessionId || attempt.child !== managedEvidence.sessionId ||
 			(managed.state === "verified" && (
 				!attempt.spent || !grant.pool || !attempt.served || attempt.served.pool !== grant.pool ||

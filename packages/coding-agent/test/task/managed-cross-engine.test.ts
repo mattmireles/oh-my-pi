@@ -706,4 +706,86 @@ describe.skipIf(!checkout)("paired CLI and native worker", () => {
 			badClient.kill();
 		}
 	}, 90_000);
+
+	it("executes bound plan rows on an execution root with isolated: true", async () => {
+		const { home, launch } = scratch();
+		const http = provider();
+		const planRel = "README/Plans/098-two-row.md";
+		const planAbs = path.join(home.launchDir, planRel);
+		fs.mkdirSync(path.dirname(planAbs), { recursive: true });
+		const planBytes = [
+			"# Two-Row Plan",
+			"",
+			"## Implementation Phases",
+			"",
+			"### Phase 1: Two Rows",
+			"**Difficulty:** Moderate",
+			"",
+			"| Sub-task | Task | Difficulty | Effort |",
+			"| --- | --- | --- | --- |",
+			"| Row 1 | software-engineering | Trivial | low |",
+			"| Row 2 | software-engineering | Trivial | low |",
+			"",
+		].join("\n");
+		fs.writeFileSync(planAbs, planBytes);
+		const planTextHash = sha256(planBytes);
+		fs.mkdirSync(path.join(home.launchDir, "src"), { recursive: true });
+		fs.writeFileSync(path.join(home.launchDir, "src/a.txt"), "seed\n");
+		Bun.spawnSync(["git", "init", "-q"], { cwd: home.launchDir });
+		Bun.spawnSync(["git", "config", "user.email", "test@example.test"], { cwd: home.launchDir });
+		Bun.spawnSync(["git", "config", "user.name", "Test"], { cwd: home.launchDir });
+		Bun.spawnSync(["git", "add", "."], { cwd: home.launchDir });
+		expect(Bun.spawnSync(["git", "commit", "-qm", "seed"], { cwd: home.launchDir }).exitCode).toBe(0);
+
+		const agentDir = path.join(home.launchDir, ".omp", "agents");
+		fs.writeFileSync(
+			path.join(agentDir, "task.md"),
+			"---\nname: task\ndescription: Scratch writer\ntools: read,write\n---\nReturn the requested observation in plain text.\n",
+		);
+		const worker = await launch("rpc-ui", http.endpoint);
+		const live = worker.row.managedExecution as {
+			origin: string;
+			root: string;
+			generation: string;
+			nativeSessionId: string;
+		};
+		fs.writeFileSync(
+			`${worker.sessionFile}.plan-phase.json`,
+			JSON.stringify({
+				managedTasks: 2,
+				origin: live.origin,
+				root: worker.root,
+				chatId: worker.row.id,
+				nativeSessionId: live.nativeSessionId,
+				generation: live.generation,
+				canonicalCheckout: fs.realpathSync(home.launchDir),
+				planPath: planRel,
+				phase: 1,
+				planTextHash,
+			}),
+			{ mode: 0o600 },
+		);
+		const begun = await worker.request({
+			type: "managed_plan_phase",
+			action: "begin",
+			planPath: planRel,
+			phase: 1,
+		});
+		expect(begun.success, JSON.stringify(begun)).toBe(true);
+		const row1 = worker.bind("call_row1", {
+			context: "Bound phase row 1",
+			tasks: [{ agent: "task", solutionSpace: "src/ only", task: "Complete row 1.", rows: [1], isolated: true }],
+		});
+		expect((await worker.request(row1.start)).success).toBe(true);
+		const row1Result = await worker.terminal(row1.handle);
+		expect(row1Result.status, JSON.stringify(row1Result)).toBe("completed");
+		const row2 = worker.bind("call_row2", {
+			context: "Bound phase row 2",
+			tasks: [{ agent: "task", solutionSpace: "src/ only", task: "Complete row 2.", rows: [2] }],
+		});
+		expect((await worker.request(row2.start)).success).toBe(true);
+		const row2Result = await worker.terminal(row2.handle);
+		expect(row2Result.status, JSON.stringify(row2Result)).toBe("completed");
+		await worker.client.stop();
+	}, 90_000);
 });
