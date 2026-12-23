@@ -42,9 +42,11 @@ describe("switch_worktree managed tool", () => {
 	let settings: Settings;
 	let sessionManager: SessionManager;
 	let savedWorktreeDir: string | undefined;
+	let savedCwd: string;
 	let managedRoot: ManagedRoot;
 
 	beforeEach(async () => {
+		savedCwd = process.cwd();
 		root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omp-worktree-switch-")));
 		savedWorktreeDir = process.env.OMP_WORKTREE_DIR;
 		delete process.env.OMP_WORKTREE_DIR;
@@ -64,6 +66,7 @@ describe("switch_worktree managed tool", () => {
 		setWorktreesDir(undefined);
 		if (savedWorktreeDir === undefined) delete process.env.OMP_WORKTREE_DIR;
 		else process.env.OMP_WORKTREE_DIR = savedWorktreeDir;
+		if (savedCwd) process.chdir(savedCwd);
 		AgentStorage.close();
 		fs.rmSync(root, { recursive: true, force: true });
 	});
