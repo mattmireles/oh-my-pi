@@ -3942,6 +3942,32 @@
 				"limits"
 			]
 		},
+		"ShellGapSummary": {
+			"type": "object",
+			"properties": {
+				"callId": {
+					"type": "string"
+				},
+				"tool": {
+					"type": "string"
+				},
+				"at": {
+					"type": "number"
+				},
+				"reason": {
+					"type": "string"
+				},
+				"summary": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"callId",
+				"tool",
+				"at",
+				"reason"
+			]
+		},
 		"RevertResult": {
 			"type": "object",
 			"properties": {
@@ -3955,6 +3981,12 @@
 					"type": "array",
 					"items": {
 						"$ref": "#/$defs/FileRevertSkip"
+					}
+				},
+				"gaps": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ShellGapSummary"
 					}
 				}
 			},
@@ -8581,6 +8613,18 @@
 				},
 				"includeText": {
 					"type": "boolean"
+				},
+				"turnId": {
+					"type": "string"
+				},
+				"turnIds": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"checkout": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -8594,6 +8638,12 @@
 					"type": "array",
 					"items": {
 						"$ref": "#/$defs/FileChange"
+					}
+				},
+				"gaps": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ShellGapSummary"
 					}
 				}
 			},
@@ -8615,6 +8665,18 @@
 				},
 				"dryRun": {
 					"type": "boolean"
+				},
+				"turnId": {
+					"type": "string"
+				},
+				"turnIds": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"checkout": {
+					"type": "string"
 				}
 			},
 			"required": [

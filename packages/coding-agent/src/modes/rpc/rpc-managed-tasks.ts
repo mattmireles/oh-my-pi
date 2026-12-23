@@ -6,6 +6,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAmbientKeyLockEnv, isRecord } from "@oh-my-pi/pi-utils";
 import { type CommitRequest, commitSelection } from "../../commit/selective/apply";
+import { fileChangesWithGaps, revertFileChanges, type FileChangeWindow } from "../../commit/selective/file-history";
+import { ChangeJournal, type ChangeRecord } from "../../commit/selective/journal";
 import { draftFor } from "../../commit/selective/prelude-definition";
 import { cfgOffline } from "../../config/auxiliary-model-policy";
 import { MAIN_AGENT_ID } from "../../registry/agent-registry";
@@ -17,6 +19,7 @@ import { ManagedRoutingError } from "../../task/managed/policy";
 import type { ManagedRoot } from "../../task/managed/roots";
 import { isTaskToolDetails, type SingleResult } from "../../task/task-details";
 import type {
+	RpcImportExternalFileChangesResult,
 	RpcManagedPlanArmingProof,
 	RpcManagedPlanPhaseCommand,
 	RpcManagedPlanPhaseResult,
@@ -77,6 +80,121 @@ const ALLOWED_COMMIT_KEYS = new Set([
 ]);
 const ALLOWED_END_KEYS = new Set(["type", "id", "action", "handle"]);
 const ALLOWED_REBIND_KEYS = new Set(["type", "id", "handle", "planPath", "phase", "confirmPreviousExited", "planTextHash"]);
+const ALLOWED_IMPORT_EXTERNAL_KEYS = new Set(["type", "id", "checkout", "turnId", "diffs", "shellGaps"]);
+const ALLOWED_GET_FILE_CHANGES_KEYS = new Set([
+	"type",
+	"id",
+	"sinceMs",
+	"untilMs",
+	"agent",
+	"path",
+	"includeText",
+	"turnId",
+	"turnIds",
+	"checkout",
+]);
+const ALLOWED_REVERT_FILE_CHANGES_KEYS = new Set([
+	"type",
+	"id",
+	"sinceMs",
+	"untilMs",
+	"agent",
+	"dryRun",
+	"turnId",
+	"turnIds",
+	"checkout",
+]);
+const POSIX_PERM_MASK = 0o777;
+const MAX_POSIX_MODE = 0o7777;
+const MAX_GAP_SUMMARY_CHARS = 512;
+const UNIFIED_HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/;
+const GIT_DIFF_HEADER_RE = /^diff --git /;
+const EXTERNAL_UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
+
+function isGitTrackedInCheckout(realCheckout: string, canonicalPath: string): boolean {
+	try {
+		const rel = path.relative(realCheckout, canonicalPath);
+		if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
+		execFileSync("git", ["-C", realCheckout, "ls-files", "--error-unmatch", "--", rel], {
+			timeout: 3_000,
+			stdio: ["ignore", "ignore", "ignore"],
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function diffDedupKey(checkout: string, turnId: string, callId: string, diffIndex: number): string {
+	return JSON.stringify([checkout, turnId, callId, diffIndex]);
+}
+
+function gapDedupKey(checkout: string, turnId: string, callId: string): string {
+	return JSON.stringify([checkout, turnId, callId]);
+}
+
+function resolveCheckoutPath(
+	rawCheckout: string,
+	realCheckout: string,
+	rawPath: string,
+): { ok: true; canonicalPath: string; leafStat?: fs.Stats } | { ok: false; reason: string } {
+	if (!nonempty(rawPath) || rawPath.includes("\0")) {
+		return { ok: false, reason: "Missing or invalid file path." };
+	}
+	let rel: string | undefined;
+	if (!path.isAbsolute(rawPath)) {
+		rel = path.relative(realCheckout, path.resolve(realCheckout, rawPath));
+	} else {
+		const resolved = path.resolve(rawPath);
+		if (resolved === realCheckout || resolved.startsWith(`${realCheckout}${path.sep}`)) {
+			rel = path.relative(realCheckout, resolved);
+		} else if (resolved === rawCheckout || resolved.startsWith(`${rawCheckout}${path.sep}`)) {
+			rel = path.relative(rawCheckout, resolved);
+		}
+	}
+	if (rel === undefined || rel === "" || rel === "." || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+		return { ok: false, reason: "Path escapes checkout." };
+	}
+	const segments = rel.split(path.sep).filter(seg => seg.length > 0 && seg !== ".");
+	if (segments.length === 0) return { ok: false, reason: "Path escapes checkout." };
+	let current = realCheckout;
+	let leafStat: fs.Stats | undefined;
+	for (let i = 0; i < segments.length; i++) {
+		current = path.join(current, segments[i]!);
+		try {
+			const stat = fs.lstatSync(current);
+			if (stat.isSymbolicLink()) return { ok: false, reason: "Path is or traverses a symlink." };
+			if (i < segments.length - 1 && !stat.isDirectory()) {
+				return { ok: false, reason: "Parent path is not a directory." };
+			}
+			if (i === segments.length - 1) {
+				if (!stat.isFile()) return { ok: false, reason: "Path is not a regular file." };
+				leafStat = stat;
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
+			return { ok: false, reason: "Path could not be inspected." };
+		}
+	}
+	return { ok: true, canonicalPath: path.join(realCheckout, ...segments), leafStat };
+}
+
+function readRegularUtf8NoFollow(file: string): { ok: true; text: string | null } | { ok: false; reason: string } {
+	let fd: number | undefined;
+	try {
+		fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+		const stat = fs.fstatSync(fd);
+		if (!stat.isFile()) return { ok: false, reason: "Path is not a regular file." };
+		return { ok: true, text: EXTERNAL_UTF8.decode(fs.readFileSync(fd)) };
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return { ok: true, text: null };
+		if (code === "ELOOP") return { ok: false, reason: "Path is or traverses a symlink." };
+		return { ok: false, reason: "Path could not be read." };
+	} finally {
+		if (fd !== undefined) fs.closeSync(fd);
+	}
+}
 
 function gitWorktreeRoot(cwd: string): string {
 	try {
@@ -228,6 +346,7 @@ export class RpcManagedTasks {
 	readonly #root: ManagedRoot;
 	readonly #file: string;
 	#planPhaseTail: Promise<void> = Promise.resolve();
+	#fileChangeTail: Promise<void> = Promise.resolve();
 	#reported = false;
 	#closed = false;
 
@@ -322,6 +441,40 @@ export class RpcManagedTasks {
 			}
 			return true;
 		}
+		if (
+			frame.type === "import_external_file_changes" ||
+			frame.type === "get_file_changes" ||
+			frame.type === "revert_file_changes"
+		) {
+			if (this.#closed || !this.#reported || !nonempty(frame.id)) {
+				output({
+					...response,
+					success: false,
+					error: "File change request rejected: worker is not paired or is closed.",
+				});
+				return true;
+			}
+			track(
+				this.#serializeFileChanges(async () => {
+					try {
+						if (frame.type === "import_external_file_changes") {
+							output({ ...response, success: true, data: await this.#handleImportExternalFileChanges(frame) });
+						} else if (frame.type === "get_file_changes") {
+							output({ ...response, success: true, data: await this.#handleGetFileChanges(frame) });
+						} else {
+							output({ ...response, success: true, data: await this.#handleRevertFileChanges(frame) });
+						}
+					} catch (error) {
+						const message =
+							error instanceof ManagedRoutingError
+								? error.message
+								: "File change request rejected. Check active lease, checkout, and parameters.";
+						output({ ...response, success: false, error: message });
+					}
+				}),
+			);
+			return true;
+		}
 		try {
 			const start = frame.type === "start_managed_task";
 			if (
@@ -344,6 +497,464 @@ export class RpcManagedTasks {
 		const next = this.#planPhaseTail.then(work, work);
 		this.#planPhaseTail = next.catch(() => {});
 		return next;
+	}
+
+	#serializeFileChanges(work: () => Promise<void>): Promise<void> {
+		const next = this.#fileChangeTail.then(work, work);
+		this.#fileChangeTail = next.catch(() => {});
+		return next;
+	}
+
+	#parseFileChangeWindow(
+		frame: Record<string, unknown>,
+		cwd: string,
+	): { window: FileChangeWindow; realCheckout?: string } {
+		if (typeof frame.sinceMs !== "number" || !Number.isFinite(frame.sinceMs)) {
+			throw new ManagedRoutingError("sinceMs must be a finite number.");
+		}
+		if (frame.untilMs !== undefined && (typeof frame.untilMs !== "number" || !Number.isFinite(frame.untilMs))) {
+			throw new ManagedRoutingError("untilMs must be a finite number.");
+		}
+		if (frame.agent !== undefined && !nonempty(frame.agent)) {
+			throw new ManagedRoutingError("agent must be a non-empty string.");
+		}
+		if (frame.turnId !== undefined && !nonempty(frame.turnId)) {
+			throw new ManagedRoutingError("turnId must be a non-empty string.");
+		}
+		if (
+			frame.turnIds !== undefined &&
+			(!Array.isArray(frame.turnIds) || !frame.turnIds.every(item => nonempty(item)))
+		) {
+			throw new ManagedRoutingError("turnIds must be an array of non-empty strings.");
+		}
+		const activeRoot = gitWorktreeRoot(cwd);
+		const wantsTurnFilter = frame.turnId !== undefined || frame.turnIds !== undefined;
+		let realCheckout: string | undefined;
+		if (frame.checkout !== undefined) {
+			if (!nonempty(frame.checkout) || frame.checkout.includes("\0") || !path.isAbsolute(frame.checkout)) {
+				throw new ManagedRoutingError("checkout must be a non-empty absolute path.");
+			}
+			try {
+				realCheckout = fs.realpathSync(frame.checkout);
+			} catch {
+				throw new ManagedRoutingError("Checkout does not exist or cannot be resolved.");
+			}
+			if (realCheckout !== activeRoot) {
+				throw new ManagedRoutingError("Checkout does not match the active execution root worktree.");
+			}
+		} else if (wantsTurnFilter || frame.type === "revert_file_changes") {
+			realCheckout = activeRoot;
+		}
+		return {
+			realCheckout,
+			window: {
+				sinceMs: frame.sinceMs,
+				...(frame.untilMs !== undefined ? { untilMs: frame.untilMs } : {}),
+				...(frame.agent !== undefined ? { agent: frame.agent } : {}),
+				...(frame.turnId !== undefined ? { turnId: frame.turnId } : {}),
+				...(frame.turnIds !== undefined ? { turnIds: frame.turnIds as string[] } : {}),
+				...(realCheckout !== undefined ? { checkout: realCheckout } : {}),
+			},
+		};
+	}
+
+	async #handleGetFileChanges(frame: Record<string, unknown>) {
+		if (!onlyKeys(frame, ALLOWED_GET_FILE_CHANGES_KEYS)) {
+			throw new ManagedRoutingError("Invalid get_file_changes request.");
+		}
+		if (this.#closed || this.#session.sessionFile !== this.#file) {
+			throw new ManagedRoutingError("Execution root session file mismatch.");
+		}
+		if (frame.path !== undefined && !nonempty(frame.path)) {
+			throw new ManagedRoutingError("path must be a non-empty string.");
+		}
+		if (frame.includeText !== undefined && typeof frame.includeText !== "boolean") {
+			throw new ManagedRoutingError("includeText must be a boolean.");
+		}
+		const cwd = this.#session.sessionManager.getCwd();
+		this.#makeScopeChecker(cwd)();
+		const { window } = this.#parseFileChangeWindow(frame, cwd);
+		const dir = this.#session.sessionManager.getArtifactsDir();
+		if (!dir) throw new ManagedRoutingError("This execution root keeps no change journal.");
+		const { changes, gaps } = await fileChangesWithGaps(ChangeJournal.at(dir), {
+			...window,
+			...(frame.path !== undefined ? { path: frame.path } : {}),
+			...(frame.includeText !== undefined ? { includeText: frame.includeText } : {}),
+		});
+		return gaps.length > 0 ? { changes, gaps } : { changes };
+	}
+
+	async #handleRevertFileChanges(frame: Record<string, unknown>) {
+		if (!onlyKeys(frame, ALLOWED_REVERT_FILE_CHANGES_KEYS)) {
+			throw new ManagedRoutingError("Invalid revert_file_changes request.");
+		}
+		if (frame.dryRun !== undefined && typeof frame.dryRun !== "boolean") {
+			throw new ManagedRoutingError("dryRun must be a boolean.");
+		}
+		const cwd = this.#session.sessionManager.getCwd();
+		if (this.#closed || this.#session.sessionFile !== this.#file) {
+			throw new ManagedRoutingError("Execution root session file mismatch.");
+		}
+		this.#makeScopeChecker(cwd)();
+		const { window } = this.#parseFileChangeWindow(frame, cwd);
+		const dir = this.#session.sessionManager.getArtifactsDir();
+		if (!dir) throw new ManagedRoutingError("This execution root keeps no change journal.");
+		return revertFileChanges(ChangeJournal.at(dir), {
+			...window,
+			...(frame.dryRun !== undefined ? { dryRun: frame.dryRun } : {}),
+		});
+	}
+
+	async #handleImportExternalFileChanges(frame: Record<string, unknown>): Promise<RpcImportExternalFileChangesResult> {
+		if (
+			!onlyKeys(frame, ALLOWED_IMPORT_EXTERNAL_KEYS) ||
+			!nonempty(frame.checkout) ||
+			frame.checkout.includes("\0") ||
+			!path.isAbsolute(frame.checkout) ||
+			!nonempty(frame.turnId) ||
+			frame.turnId.includes("\0") ||
+			(frame.diffs !== undefined && !Array.isArray(frame.diffs)) ||
+			(frame.shellGaps !== undefined && !Array.isArray(frame.shellGaps))
+		) {
+			throw new ManagedRoutingError("Invalid import_external_file_changes request.");
+		}
+		if (this.#closed || this.#session.sessionFile !== this.#file) {
+			throw new ManagedRoutingError("Execution root session file mismatch.");
+		}
+		const cwd = this.#session.sessionManager.getCwd();
+		const checkScope = this.#makeScopeChecker(cwd);
+		checkScope();
+		const rawCheckout = path.resolve(frame.checkout);
+		let realCheckout: string;
+		try {
+			realCheckout = fs.realpathSync(rawCheckout);
+			if (!fs.statSync(realCheckout).isDirectory()) {
+				throw new ManagedRoutingError("Checkout is not a directory.");
+			}
+		} catch (error) {
+			if (error instanceof ManagedRoutingError) throw error;
+			throw new ManagedRoutingError("Checkout does not exist or cannot be resolved.");
+		}
+		if (realCheckout !== gitWorktreeRoot(cwd)) {
+			throw new ManagedRoutingError("Checkout does not match the active execution root worktree.");
+		}
+		const dir = this.#session.sessionManager.getArtifactsDir();
+		if (!dir) throw new ManagedRoutingError("This execution root keeps no change journal.");
+		const journal = ChangeJournal.at(dir);
+		const existing = await journal.read();
+		const turnId = frame.turnId;
+		const seenDiffKeys = new Set<string>();
+		const seenGapKeys = new Set<string>();
+		const changesByPath = new Map<string, ChangeRecord[]>();
+		for (const record of existing) {
+			if (record.type === "change") {
+				const list = changesByPath.get(record.path);
+				if (list) list.push(record);
+				else changesByPath.set(record.path, [record]);
+				if (record.checkout !== undefined && record.turnId !== undefined && record.callId !== undefined) {
+					seenDiffKeys.add(diffDedupKey(record.checkout, record.turnId, record.callId, record.diffIndex ?? 0));
+				}
+			} else if (record.type === "shell_gap") {
+				seenGapKeys.add(gapDedupKey(record.checkout, record.turnId, record.callId));
+			}
+		}
+		const tipCache = new Map<string, { exists: boolean; after?: string | null }>();
+		const currentTip = async (canonicalPath: string): Promise<{ exists: boolean; after?: string | null }> => {
+			const cached = tipCache.get(canonicalPath);
+			if (cached !== undefined) return cached;
+			const chain = changesByPath.get(canonicalPath);
+			if (!chain || chain.length === 0) {
+				const empty = { exists: false };
+				tipCache.set(canonicalPath, empty);
+				return empty;
+			}
+			const writes = await journal.history(chain);
+			const lastWrite = writes.at(-1);
+			const lastRecord = chain.at(-1);
+			const tip = lastWrite
+				? { exists: true, after: lastWrite.after }
+				: { exists: lastRecord !== undefined && lastRecord.sum !== undefined && lastRecord.sum !== "-" };
+			tipCache.set(canonicalPath, tip);
+			return tip;
+		};
+
+		const rejected: RpcImportExternalFileChangesResult["rejected"] = [];
+		const rejectedCompletedGaps: Array<{ callId: string; summary: string }> = [];
+		let imported = 0;
+		let skippedDuplicates = 0;
+		let gapsRecorded = 0;
+
+		interface ValidCandidate {
+			callId: string;
+			diffIndex: number;
+			canonicalPath: string;
+			oldText: string | null;
+			newText: string;
+			mode?: number;
+			dedupKey: string;
+		}
+		const candidates: ValidCandidate[] = [];
+		const batchSeenKeys = new Set<string>();
+		const rawDiffs = (frame.diffs ?? []) as unknown[];
+		for (const item of rawDiffs) {
+			if (!isRecord(item)) {
+				rejected.push({ callId: "", reason: "Diff entry must be an object." });
+				continue;
+			}
+			const callId = nonempty(item.callId) ? item.callId : "";
+			const rawPath = typeof item.path === "string" ? item.path : undefined;
+			const diffIdxForGap = typeof item.diffIndex === "number" && Number.isSafeInteger(item.diffIndex) && item.diffIndex >= 0 ? item.diffIndex : 0;
+			const reject = (reason: string) => {
+				rejected.push({ callId, ...(rawPath !== undefined ? { path: rawPath } : {}), reason });
+				if (callId && item.status === "completed" && item.isReplay !== true) {
+					rejectedCompletedGaps.push({
+						callId: `${callId}#rejected-${diffIdxForGap}`,
+						summary: `${rawPath ? `${path.basename(rawPath)}: ` : ""}${reason}`.slice(0, MAX_GAP_SUMMARY_CHARS),
+					});
+				}
+			};
+			if (!callId) {
+				reject("Missing or empty callId.");
+				continue;
+			}
+			if (item.status !== "completed") {
+				reject(`Diff status must be completed (got ${String(item.status)}).`);
+				continue;
+			}
+			if (item.isReplay !== undefined && typeof item.isReplay !== "boolean") {
+				reject("isReplay must be a boolean.");
+				continue;
+			}
+			if (item.isReplay === true) {
+				reject("Replayed diffs are never imported.");
+				continue;
+			}
+			const diffIndex = item.diffIndex ?? 0;
+			if (typeof diffIndex !== "number" || !Number.isSafeInteger(diffIndex) || diffIndex < 0) {
+				reject("diffIndex must be a non-negative integer.");
+				continue;
+			}
+			const resolved = resolveCheckoutPath(rawCheckout, realCheckout, typeof item.path === "string" ? item.path : "");
+			if (!resolved.ok) {
+				reject(resolved.reason);
+				continue;
+			}
+			const oldText = item.oldText;
+			const newText = item.newText;
+			if (!(oldText === null || typeof oldText === "string") || typeof newText !== "string") {
+				reject("oldText must be string or null, and newText must be string.");
+				continue;
+			}
+			if (oldText === newText) {
+				reject("No-op diff: oldText equals newText.");
+				continue;
+			}
+			if (item.wholeFile !== undefined && typeof item.wholeFile !== "boolean") {
+				reject("wholeFile must be a boolean.");
+				continue;
+			}
+			if (item.wholeFile === false) {
+				reject("Hunk-only diff rejected (wholeFile is false).");
+				continue;
+			}
+			if (
+				UNIFIED_HUNK_HEADER_RE.test(newText) ||
+				GIT_DIFF_HEADER_RE.test(newText) ||
+				(oldText !== null && (UNIFIED_HUNK_HEADER_RE.test(oldText) || GIT_DIFF_HEADER_RE.test(oldText)))
+			) {
+				reject("Hunk-only or unified diff payload rejected.");
+				continue;
+			}
+			let mode: number | undefined;
+			if (item.mode !== undefined) {
+				if (
+					typeof item.mode !== "number" ||
+					!Number.isInteger(item.mode) ||
+					item.mode < 0 ||
+					item.mode > MAX_POSIX_MODE
+				) {
+					reject("mode must be a valid POSIX permission integer.");
+					continue;
+				}
+				mode = item.mode & POSIX_PERM_MASK;
+			} else if (resolved.leafStat) {
+				mode = resolved.leafStat.mode & POSIX_PERM_MASK;
+			}
+			if (item.atMs !== undefined && (typeof item.atMs !== "number" || !Number.isFinite(item.atMs) || item.atMs < 0)) {
+				reject("atMs must be a finite non-negative number.");
+				continue;
+			}
+			const key = diffDedupKey(realCheckout, turnId, callId, diffIndex);
+			if (seenDiffKeys.has(key) || batchSeenKeys.has(key)) {
+				skippedDuplicates++;
+				continue;
+			}
+			batchSeenKeys.add(key);
+			candidates.push({
+				callId,
+				diffIndex,
+				canonicalPath: resolved.canonicalPath,
+				oldText,
+				newText,
+				...(mode !== undefined ? { mode } : {}),
+				dedupKey: key,
+			});
+		}
+
+		// Check continuity against existing journal tips (and intra-batch chains), guard `oldText: null`
+		// against pre-existing Git-tracked or mismatched disk files, and check the final candidate per path.
+		const lastIndexByPath = new Map<string, number>();
+		for (let i = 0; i < candidates.length; i++) {
+			lastIndexByPath.set(candidates[i]!.canonicalPath, i);
+		}
+		checkScope();
+		const accepted: ValidCandidate[] = [];
+		const importNow = Date.now();
+		for (let i = 0; i < candidates.length; i++) {
+			const candidate = candidates[i]!;
+			const tip = await currentTip(candidate.canonicalPath);
+			const rejectCandidate = (reason: string) => {
+				rejected.push({ callId: candidate.callId, path: candidate.canonicalPath, reason });
+				rejectedCompletedGaps.push({
+					callId: `${candidate.callId}#rejected-${candidate.diffIndex}`,
+					summary: `${path.basename(candidate.canonicalPath)}: ${reason}`.slice(0, MAX_GAP_SUMMARY_CHARS),
+				});
+			};
+			if (candidate.oldText === null) {
+				if (tip.exists && tip.after !== null) {
+					rejectCandidate("Create diff (oldText: null) rejected for a file that already has a non-null journal tip.");
+					continue;
+				}
+				if (isGitTrackedInCheckout(realCheckout, candidate.canonicalPath)) {
+					rejectCandidate("Create diff (oldText: null) rejected for an existing Git-tracked file.");
+					continue;
+				}
+				const existingDisk = readRegularUtf8NoFollow(candidate.canonicalPath);
+				if (!existingDisk.ok) {
+					rejectCandidate(existingDisk.reason);
+					continue;
+				}
+				if (existingDisk.text !== null && existingDisk.text !== candidate.newText) {
+					rejectCandidate("Create diff (oldText: null) rejected because disk already holds different content.");
+					continue;
+				}
+			} else if (tip.exists && tip.after !== undefined && candidate.oldText !== tip.after) {
+				rejectCandidate("Stale or out-of-order diff: oldText does not match the journal tip.");
+				continue;
+			}
+			if (lastIndexByPath.get(candidate.canonicalPath) === i) {
+				const disk = readRegularUtf8NoFollow(candidate.canonicalPath);
+				if (!disk.ok) {
+					rejectCandidate(disk.reason);
+					continue;
+				}
+				if (
+					disk.text !== null &&
+					candidate.newText.length > 0 &&
+					disk.text !== candidate.newText &&
+					candidate.newText.length < disk.text.length &&
+					disk.text.includes(candidate.newText)
+				) {
+					rejectCandidate("Diff appears partial or hunk-only relative to disk content.");
+					continue;
+				}
+			}
+			tipCache.set(candidate.canonicalPath, { exists: true, after: candidate.newText });
+			seenDiffKeys.add(candidate.dedupKey);
+			accepted.push(candidate);
+		}
+		for (const candidate of accepted) {
+			journal.recordChange({
+				agent: MAIN_AGENT_ID,
+				tool: "acp-edit",
+				source: "external-acp",
+				path: candidate.canonicalPath,
+				before: candidate.oldText,
+				after: candidate.newText,
+				checkout: realCheckout,
+				turnId,
+				callId: candidate.callId,
+				diffIndex: candidate.diffIndex,
+				...(candidate.mode !== undefined ? { mode: candidate.mode } : {}),
+				at: importNow,
+			});
+			imported++;
+		}
+		for (const gap of rejectedCompletedGaps) {
+			const key = gapDedupKey(realCheckout, turnId, gap.callId);
+			if (seenGapKeys.has(key)) continue;
+			seenGapKeys.add(key);
+			journal.recordShellGap({
+				agent: MAIN_AGENT_ID,
+				tool: "acp-edit",
+				checkout: realCheckout,
+				turnId,
+				callId: gap.callId,
+				summary: gap.summary,
+				at: importNow,
+			});
+			gapsRecorded++;
+		}
+
+		const rawGaps = (frame.shellGaps ?? []) as unknown[];
+		for (const item of rawGaps) {
+			if (!isRecord(item)) {
+				rejected.push({ callId: "", reason: "Shell gap entry must be an object." });
+				continue;
+			}
+			const callId = nonempty(item.callId) ? item.callId : "";
+			if (!callId) {
+				rejected.push({ callId: "", reason: "Missing or empty shell gap callId." });
+				continue;
+			}
+			if (item.status !== "completed") {
+				rejected.push({ callId, reason: `Shell gap status must be completed (got ${String(item.status)}).` });
+				continue;
+			}
+			if (item.isReplay !== undefined && typeof item.isReplay !== "boolean") {
+				rejected.push({ callId, reason: "Shell gap isReplay must be a boolean." });
+				continue;
+			}
+			if (item.isReplay === true) {
+				rejected.push({ callId, reason: "Replayed shell gaps are never imported." });
+				continue;
+			}
+			if (item.tool !== undefined && !nonempty(item.tool)) {
+				rejected.push({ callId, reason: "Shell gap tool must be a non-empty string." });
+				continue;
+			}
+			if (item.summary !== undefined && typeof item.summary !== "string") {
+				rejected.push({ callId, reason: "Shell gap summary must be a string." });
+				continue;
+			}
+			if (item.atMs !== undefined && (typeof item.atMs !== "number" || !Number.isFinite(item.atMs) || item.atMs < 0)) {
+				rejected.push({ callId, reason: "Shell gap atMs must be a finite non-negative number." });
+				continue;
+			}
+			const trimmedTool = typeof item.tool === "string" ? item.tool.trim() : "run_command";
+			if (!trimmedTool) {
+				rejected.push({ callId, reason: "Shell gap tool must be a non-empty string." });
+				continue;
+			}
+			const key = gapDedupKey(realCheckout, turnId, callId);
+			if (seenGapKeys.has(key)) {
+				skippedDuplicates++;
+				continue;
+			}
+			seenGapKeys.add(key);
+			journal.recordShellGap({
+				agent: MAIN_AGENT_ID,
+				tool: trimmedTool,
+				checkout: realCheckout,
+				turnId,
+				callId,
+				...(typeof item.summary === "string" ? { summary: item.summary.slice(0, MAX_GAP_SUMMARY_CHARS) } : {}),
+				at: importNow,
+			});
+			gapsRecorded++;
+		}
+		await journal.flush();
+		return { imported, skippedDuplicates, gapsRecorded, rejected };
 	}
 
 	#makeScopeChecker(cwd: string, expectedNativeSessionId?: string): () => ActiveLease {

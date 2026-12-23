@@ -81,6 +81,32 @@ export interface ChangeRecord extends JournalAgent {
 	edit?: StoredDelta;
 	/** Hash of the content after the write, checked on replay. */
 	sum?: string;
+	/** Worktree checkout realpath for external ACP edits. */
+	checkout?: string;
+	/** Exact external turn identifier; never correlated by timestamp window. */
+	turnId?: string;
+	/** Tool call ID that produced this external edit. */
+	callId?: string;
+	/** Zero-based index of this diff within `callId`. */
+	diffIndex?: number;
+	/** Observed POSIX permission bits (`0o777`) when captured during external import. */
+	mode?: number;
+	/** Provenance tag for edits imported from an external ACP engine. */
+	source?: "external-acp";
+}
+
+/**
+ * A completed external shell command that may have modified or deleted files without structured
+ * ACP diff frames. Listed honestly as non-undoable and never extends a path's replay chain.
+ */
+export interface ShellGapRecord extends JournalAgent {
+	type: "shell_gap";
+	at: number;
+	tool: string;
+	checkout: string;
+	turnId: string;
+	callId: string;
+	summary?: string;
 }
 
 /** A commit created by the selective commit flow. */
@@ -114,13 +140,32 @@ export interface ObservedRecord extends JournalAgent {
 	sum: string;
 }
 
-export type JournalRecord = ChangeRecord | CommitRecord | ObservedRecord;
+export type JournalRecord = ChangeRecord | CommitRecord | ObservedRecord | ShellGapRecord;
 /** Content snapshot passed to {@link ChangeJournal.recordChange}; `null` = file absent. */
 export interface ChangeInput extends JournalAgent {
 	tool: string;
 	path: string;
 	before: string | null;
 	after: string | null;
+	/** Optional event timestamp (epoch ms); defaults to `Date.now()`. */
+	at?: number;
+	checkout?: string;
+	turnId?: string;
+	callId?: string;
+	diffIndex?: number;
+	/** Original POSIX permission bits (masked to `0o777`). */
+	mode?: number;
+	source?: "external-acp";
+}
+
+/** Input passed to {@link ChangeJournal.recordShellGap}. */
+export interface ShellGapInput extends JournalAgent {
+	tool: string;
+	checkout: string;
+	turnId: string;
+	callId: string;
+	summary?: string;
+	at?: number;
 }
 
 /** One recorded write with the content around it, as replayed by {@link ChangeJournal.snapshots}. */
@@ -259,7 +304,7 @@ export class ChangeJournal {
 	 */
 	recordChange(input: ChangeInput): void {
 		if (input.before === input.after) return;
-		const at = Date.now();
+		const at = input.at ?? Date.now();
 		this.#enqueue(async () => {
 			const record: ChangeRecord = {
 				type: "change",
@@ -268,6 +313,12 @@ export class ChangeJournal {
 				parent: input.parent,
 				tool: input.tool,
 				path: input.path,
+				...(input.checkout !== undefined ? { checkout: input.checkout } : {}),
+				...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
+				...(input.callId !== undefined ? { callId: input.callId } : {}),
+				...(input.diffIndex !== undefined ? { diffIndex: input.diffIndex } : {}),
+				...(input.mode !== undefined ? { mode: input.mode & 0o777 } : {}),
+				...(input.source !== undefined ? { source: input.source } : {}),
 			};
 			// The tip returns only once this record is in the file: after a failed or unstored
 			// record the next one carries a base instead of changes against content nobody can replay.
@@ -322,6 +373,25 @@ export class ChangeJournal {
 		return this.#loadBlob(key);
 	}
 
+	/** Record a completed external shell command whose writes or deletions cannot be undone. */
+	recordShellGap(input: ShellGapInput): void {
+		const at = input.at ?? Date.now();
+		this.#enqueue(async () => {
+			const record: ShellGapRecord = {
+				type: "shell_gap",
+				at,
+				agent: input.agent,
+				...(input.parent !== undefined ? { parent: input.parent } : {}),
+				tool: input.tool,
+				checkout: input.checkout,
+				turnId: input.turnId,
+				callId: input.callId,
+				...(input.summary !== undefined ? { summary: input.summary } : {}),
+			};
+			await this.#append(record);
+		});
+	}
+
 	/** Record a commit created by the selective commit flow; resolves once it is on disk. */
 	recordCommit(record: Omit<CommitRecord, "type" | "at">): Promise<void> {
 		this.#enqueue(() => this.#append({ type: "commit", at: Date.now(), ...record }));
@@ -345,7 +415,10 @@ export class ChangeJournal {
 		// Skip torn lines (a crash mid-append); earlier records stay valid.
 		return parseJsonlLenient<JournalRecord | null>(text).filter(
 			(record): record is JournalRecord =>
-				record?.type === "change" || record?.type === "observed" || record?.type === "commit",
+				record?.type === "change" ||
+				record?.type === "observed" ||
+				record?.type === "commit" ||
+				record?.type === "shell_gap",
 		);
 	}
 

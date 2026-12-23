@@ -3747,9 +3747,37 @@ func (v *SubscriptionPool) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type ShellGapSummary struct {
+	CallID  string  `json:"callId"`
+	Tool    string  `json:"tool"`
+	At      float64 `json:"at"`
+	Reason  string  `json:"reason"`
+	Summary *string `json:"summary,omitempty"`
+}
+
+func (v *ShellGapSummary) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "ShellGapSummary", v.decodeFrom)
+}
+
+func (v *ShellGapSummary) decodeFrom(raw map[string]json.RawMessage) error {
+	var out ShellGapSummary
+	d := fieldDecoder{raw: raw, owner: "ShellGapSummary"}
+	d.required("callId", &out.CallID)
+	d.required("tool", &out.Tool)
+	d.required("at", &out.At)
+	d.required("reason", &out.Reason)
+	d.optional("summary", &out.Summary)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type RevertResult struct {
-	Restored []string         `json:"restored"`
-	Skipped  []FileRevertSkip `json:"skipped"`
+	Restored []string          `json:"restored"`
+	Skipped  []FileRevertSkip  `json:"skipped"`
+	Gaps     []ShellGapSummary `json:"gaps,omitempty"`
 }
 
 func (v *RevertResult) UnmarshalJSON(data []byte) error {
@@ -3761,6 +3789,7 @@ func (v *RevertResult) decodeFrom(raw map[string]json.RawMessage) error {
 	d := fieldDecoder{raw: raw, owner: "RevertResult"}
 	d.required("restored", &out.Restored)
 	d.required("skipped", &out.Skipped)
+	d.optional("gaps", &out.Gaps)
 	if d.err != nil {
 		return d.err
 	}
@@ -9167,7 +9196,8 @@ func (v *GetSubscriptionUsageResult) decodeFrom(raw map[string]json.RawMessage) 
 }
 
 type GetFileChangesResult struct {
-	Changes []FileChange `json:"changes"`
+	Changes []FileChange      `json:"changes"`
+	Gaps    []ShellGapSummary `json:"gaps,omitempty"`
 }
 
 func (v *GetFileChangesResult) UnmarshalJSON(data []byte) error {
@@ -9178,6 +9208,7 @@ func (v *GetFileChangesResult) decodeFrom(raw map[string]json.RawMessage) error 
 	var out GetFileChangesResult
 	d := fieldDecoder{raw: raw, owner: "GetFileChangesResult"}
 	d.required("changes", &out.Changes)
+	d.optional("gaps", &out.Gaps)
 	if d.err != nil {
 		return d.err
 	}
@@ -10116,6 +10147,9 @@ type GetFileChangesCommand struct {
 	Agent       *string  `json:"agent,omitempty"`
 	Path        *string  `json:"path,omitempty"`
 	IncludeText *bool    `json:"includeText,omitempty"`
+	TurnID      *string  `json:"turnId,omitempty"`
+	TurnIds     []string `json:"turnIds,omitempty"`
+	Checkout    *string  `json:"checkout,omitempty"`
 }
 
 // GetFileChanges sends "get_file_changes": Files the session's agents (or only `agent`) changed in a window of time, from its change journal.
@@ -10127,10 +10161,13 @@ func (c Commands) GetFileChanges(ctx context.Context, p GetFileChangesCommand) (
 
 // RevertFileChangesCommand holds the parameters of "revert_file_changes".
 type RevertFileChangesCommand struct {
-	SinceMs float64  `json:"sinceMs"`
-	UntilMs *float64 `json:"untilMs,omitempty"`
-	Agent   *string  `json:"agent,omitempty"`
-	DryRun  *bool    `json:"dryRun,omitempty"`
+	SinceMs  float64  `json:"sinceMs"`
+	UntilMs  *float64 `json:"untilMs,omitempty"`
+	Agent    *string  `json:"agent,omitempty"`
+	DryRun   *bool    `json:"dryRun,omitempty"`
+	TurnID   *string  `json:"turnId,omitempty"`
+	TurnIds  []string `json:"turnIds,omitempty"`
+	Checkout *string  `json:"checkout,omitempty"`
 }
 
 // RevertFileChanges sends "revert_file_changes": Put back the files a window changed, when nothing else changed them; the rest are skipped with a reason.

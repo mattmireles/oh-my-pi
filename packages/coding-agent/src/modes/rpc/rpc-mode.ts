@@ -12,7 +12,7 @@
  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
  */
 import { POOL_HISTORY_LOOKBACK_MS, poolModelIds, subscriptionPools, subscriptionUsage } from "./rpc-usage";
-import { fileChanges, revertFileChanges } from "../../commit/selective/file-history";
+import { fileChangesWithGaps, revertFileChanges } from "../../commit/selective/file-history";
 import { ChangeJournal } from "../../commit/selective/journal";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -3704,13 +3704,27 @@ async function serveRpcSessionFlow(
 			// Borg's Files changed card, Undo and "rewind conversation and code" (file-history.ts).
 			case "get_file_changes":
 			case "revert_file_changes": {
-				if (typeof command.sinceMs !== "number") return error(id, command.type, "sinceMs must be a number");
+				if (typeof command.sinceMs !== "number" || !Number.isFinite(command.sinceMs)) {
+					return error(id, command.type, "sinceMs must be a number");
+				}
+				if (command.turnId !== undefined && typeof command.turnId !== "string") {
+					return error(id, command.type, "turnId must be a string");
+				}
+				if (
+					command.turnIds !== undefined &&
+					(!Array.isArray(command.turnIds) || !command.turnIds.every(item => typeof item === "string"))
+				) {
+					return error(id, command.type, "turnIds must be an array of strings");
+				}
+				if (command.checkout !== undefined && typeof command.checkout !== "string") {
+					return error(id, command.type, "checkout must be a string");
+				}
 				const dir = session.sessionManager.getArtifactsDir();
 				if (!dir) return error(id, command.type, "This session keeps no change journal");
 				const journal = ChangeJournal.at(dir);
 				if (command.type === "get_file_changes") {
-					const changes = await fileChanges(journal, command);
-					return success(id, "get_file_changes", { changes });
+					const { changes, gaps } = await fileChangesWithGaps(journal, command);
+					return success(id, "get_file_changes", gaps.length > 0 ? { changes, gaps } : { changes });
 				}
 				if (session.isBusyForSnapshot && command.dryRun !== true) {
 					return error(

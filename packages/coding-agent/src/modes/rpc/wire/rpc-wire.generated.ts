@@ -882,9 +882,18 @@ export interface SubscriptionPool {
 	plan?: string;
 }
 
+export interface ShellGapSummary {
+	callId: string;
+	tool: string;
+	at: number;
+	reason: string;
+	summary?: string;
+}
+
 export interface RevertResult {
 	restored: string[];
 	skipped: FileRevertSkip[];
+	gaps?: ShellGapSummary[];
 }
 
 export interface BranchResult {
@@ -2342,10 +2351,14 @@ export interface GetFileChangesParams {
 	agent?: string;
 	path?: string;
 	includeText?: boolean;
+	turnId?: string;
+	turnIds?: string[];
+	checkout?: string;
 }
 
 export interface GetFileChangesResult {
 	changes: FileChange[];
+	gaps?: ShellGapSummary[];
 }
 
 export interface RevertFileChangesParams {
@@ -2353,6 +2366,9 @@ export interface RevertFileChangesParams {
 	untilMs?: number;
 	agent?: string;
 	dryRun?: boolean;
+	turnId?: string;
+	turnIds?: string[];
+	checkout?: string;
 }
 
 export interface GetLastAssistantTextResult {

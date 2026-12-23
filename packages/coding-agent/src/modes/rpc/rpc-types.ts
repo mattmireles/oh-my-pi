@@ -5,7 +5,7 @@
  * Responses and events are emitted as JSON lines on stdout.
  */
 import type { SubscriptionPool, SubscriptionUsage } from "./rpc-usage";
-import type { FileChange, RevertResult } from "../../commit/selective/file-history";
+import type { FileChange, RevertResult, ShellGapSummary } from "../../commit/selective/file-history";
 import type { AgentMessage, AgentToolResult, ThinkingLevel, ToolLoadMode } from "@oh-my-pi/pi-agent-core";
 import type { CompactionResult } from "@oh-my-pi/pi-agent-core/compaction";
 import type {
@@ -150,6 +150,48 @@ export type RpcManagedPlanPhaseResult =
 			released: number;
 			abandoned: number;
 	  };
+
+/** One ACP tool diff offered to the durable execution root's change journal (`import_external_file_changes`). */
+export interface RpcExternalFileDiff {
+	callId: string;
+	diffIndex?: number;
+	status: string;
+	isReplay?: boolean;
+	path: string;
+	oldText: string | null;
+	newText: string;
+	mode?: number;
+	wholeFile?: boolean;
+	atMs?: number;
+}
+
+/** One completed external shell command gap (`import_external_file_changes`). */
+export interface RpcExternalShellGap {
+	callId: string;
+	status: string;
+	isReplay?: boolean;
+	tool?: string;
+	summary?: string;
+	atMs?: number;
+}
+
+/** Private execution-root command importing completed live ACP edits and shell gaps into the change journal. */
+export interface RpcImportExternalFileChangesCommand {
+	type: "import_external_file_changes";
+	id: string;
+	checkout: string;
+	turnId: string;
+	diffs?: RpcExternalFileDiff[];
+	shellGaps?: RpcExternalShellGap[];
+}
+
+/** Summary returned by `import_external_file_changes`. */
+export interface RpcImportExternalFileChangesResult {
+	imported: number;
+	skippedDuplicates: number;
+	gapsRecorded: number;
+	rejected: Array<{ callId: string; path?: string; reason: string }>;
+}
 
 /** The handle names a native invocation, not a transport request id or a reusable child name. */
 export interface RpcManagedTaskKey {
@@ -304,8 +346,21 @@ export type RpcCommand =
 			agent?: string;
 			path?: string;
 			includeText?: boolean;
+			turnId?: string;
+			turnIds?: string[];
+			checkout?: string;
 	  }
-	| { id?: string; type: "revert_file_changes"; sinceMs: number; untilMs?: number; agent?: string; dryRun?: boolean }
+	| {
+			id?: string;
+			type: "revert_file_changes";
+			sinceMs: number;
+			untilMs?: number;
+			agent?: string;
+			dryRun?: boolean;
+			turnId?: string;
+			turnIds?: string[];
+			checkout?: string;
+	  }
 	| { id?: string; type: "get_last_assistant_text" }
 	| { id?: string; type: "set_session_name"; name: string }
 	| { id?: string; type: "handoff"; customInstructions?: string; local?: boolean }
@@ -861,7 +916,7 @@ export type RpcResponse =
 			type: "response";
 			command: "get_file_changes";
 			success: true;
-			data: { changes: FileChange[] };
+			data: { changes: FileChange[]; gaps?: ShellGapSummary[] };
 	  }
 	| { id?: string; type: "response"; command: "revert_file_changes"; success: true; data: RevertResult }
 	| {

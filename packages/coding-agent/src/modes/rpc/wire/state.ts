@@ -461,7 +461,14 @@ export const stateDefs = {
 		"plan?": "string",
 		limits: "SubscriptionPoolLimit[]",
 	},
-	RevertResult: { restored: "string[]", skipped: "FileRevertSkip[]" },
+	ShellGapSummary: {
+		callId: "string",
+		tool: "string",
+		at: "number",
+		reason: "string",
+		"summary?": "string",
+	},
+	RevertResult: { restored: "string[]", skipped: "FileRevertSkip[]", "gaps?": "ShellGapSummary[]" },
 	BranchResult: { text: "string", cancelled: "boolean" },
 	NavigateTreeResult: {
 		cancelled: "boolean",

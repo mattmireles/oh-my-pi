@@ -3909,9 +3909,22 @@ pub struct SubscriptionPool {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShellGapSummary {
+	#[serde(rename = "callId")]
+	pub call_id: String,
+	pub tool: String,
+	pub at: f64,
+	pub reason: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RevertResult {
 	pub restored: Vec<String>,
 	pub skipped: Vec<FileRevertSkip>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub gaps: Option<Vec<ShellGapSummary>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6635,11 +6648,19 @@ pub struct GetFileChangesParams {
 	pub path: Option<String>,
 	#[serde(rename = "includeText", default, skip_serializing_if = "Option::is_none")]
 	pub include_text: Option<bool>,
+	#[serde(rename = "turnId", default, skip_serializing_if = "Option::is_none")]
+	pub turn_id: Option<String>,
+	#[serde(rename = "turnIds", default, skip_serializing_if = "Option::is_none")]
+	pub turn_ids: Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub checkout: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetFileChangesResult {
 	pub changes: Vec<FileChange>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub gaps: Option<Vec<ShellGapSummary>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6652,6 +6673,12 @@ pub struct RevertFileChangesParams {
 	pub agent: Option<String>,
 	#[serde(rename = "dryRun", default, skip_serializing_if = "Option::is_none")]
 	pub dry_run: Option<bool>,
+	#[serde(rename = "turnId", default, skip_serializing_if = "Option::is_none")]
+	pub turn_id: Option<String>,
+	#[serde(rename = "turnIds", default, skip_serializing_if = "Option::is_none")]
+	pub turn_ids: Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub checkout: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8630,6 +8657,12 @@ pub struct GetFileChangesCommand {
 	pub path: Option<String>,
 	#[serde(rename = "includeText", default, skip_serializing_if = "Option::is_none")]
 	pub include_text: Option<bool>,
+	#[serde(rename = "turnId", default, skip_serializing_if = "Option::is_none")]
+	pub turn_id: Option<String>,
+	#[serde(rename = "turnIds", default, skip_serializing_if = "Option::is_none")]
+	pub turn_ids: Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub checkout: Option<String>,
 }
 
 impl Command for GetFileChangesCommand {
@@ -8653,6 +8686,12 @@ pub struct RevertFileChangesCommand {
 	pub agent: Option<String>,
 	#[serde(rename = "dryRun", default, skip_serializing_if = "Option::is_none")]
 	pub dry_run: Option<bool>,
+	#[serde(rename = "turnId", default, skip_serializing_if = "Option::is_none")]
+	pub turn_id: Option<String>,
+	#[serde(rename = "turnIds", default, skip_serializing_if = "Option::is_none")]
+	pub turn_ids: Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub checkout: Option<String>,
 }
 
 impl Command for RevertFileChangesCommand {

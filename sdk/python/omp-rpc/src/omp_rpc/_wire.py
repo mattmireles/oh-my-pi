@@ -1077,9 +1077,19 @@ class SubscriptionPool:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class ShellGapSummary:
+    call_id: str
+    tool: str
+    at: float
+    reason: str
+    summary: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class RevertResult:
     restored: tuple[str, ...]
     skipped: tuple[FileRevertSkip, ...]
+    gaps: tuple[ShellGapSummary, ...] | None = None
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2863,11 +2873,23 @@ def parse_subscription_pool(value: object, path: str = "SubscriptionPool") -> Su
     )
 
 
+def parse_shell_gap_summary(value: object, path: str = "ShellGapSummary") -> ShellGapSummary:
+    payload = expect_object(value, path)
+    return ShellGapSummary(
+        call_id=required(payload, "callId", decode_str, path),
+        tool=required(payload, "tool", decode_str, path),
+        at=required(payload, "at", decode_float, path),
+        reason=required(payload, "reason", decode_str, path),
+        summary=optional(payload, "summary", decode_str, path),
+    )
+
+
 def parse_revert_result(value: object, path: str = "RevertResult") -> RevertResult:
     payload = expect_object(value, path)
     return RevertResult(
         restored=required(payload, "restored", array(decode_str), path),
         skipped=required(payload, "skipped", array(parse_file_revert_skip), path),
+        gaps=optional(payload, "gaps", array(parse_shell_gap_summary), path),
     )
 
 
@@ -4616,7 +4638,7 @@ class WireClient:
             params["includePools"] = include_pools
         return required(expect_object(self._command("get_subscription_usage", params), "get_subscription_usage"), "providers", array(parse_subscription_usage), "get_subscription_usage")
 
-    def get_file_changes(self, since_ms: float, *, until_ms: float | None = None, agent: str | None = None, path: str | None = None, include_text: bool | None = None) -> tuple[FileChange, ...]:
+    def get_file_changes(self, since_ms: float, *, until_ms: float | None = None, agent: str | None = None, path: str | None = None, include_text: bool | None = None, turn_id: str | None = None, turn_ids: Sequence[str] | None = None, checkout: str | None = None) -> tuple[FileChange, ...]:
         """Files the session's agents (or only `agent`) changed in a window of time, from its change journal."""
         params: dict[str, object] = {}
         params["sinceMs"] = since_ms
@@ -4628,9 +4650,15 @@ class WireClient:
             params["path"] = path
         if include_text is not None:
             params["includeText"] = include_text
+        if turn_id is not None:
+            params["turnId"] = turn_id
+        if turn_ids is not None:
+            params["turnIds"] = list(turn_ids)
+        if checkout is not None:
+            params["checkout"] = checkout
         return required(expect_object(self._command("get_file_changes", params), "get_file_changes"), "changes", array(parse_file_change), "get_file_changes")
 
-    def revert_file_changes(self, since_ms: float, *, until_ms: float | None = None, agent: str | None = None, dry_run: bool | None = None) -> RevertResult:
+    def revert_file_changes(self, since_ms: float, *, until_ms: float | None = None, agent: str | None = None, dry_run: bool | None = None, turn_id: str | None = None, turn_ids: Sequence[str] | None = None, checkout: str | None = None) -> RevertResult:
         """Put back the files a window changed, when nothing else changed them; the rest are skipped with a reason."""
         params: dict[str, object] = {}
         params["sinceMs"] = since_ms
@@ -4640,6 +4668,12 @@ class WireClient:
             params["agent"] = agent
         if dry_run is not None:
             params["dryRun"] = dry_run
+        if turn_id is not None:
+            params["turnId"] = turn_id
+        if turn_ids is not None:
+            params["turnIds"] = list(turn_ids)
+        if checkout is not None:
+            params["checkout"] = checkout
         return parse_revert_result(self._command("revert_file_changes", params), "revert_file_changes")
 
     def get_last_assistant_text(self) -> str | None:
@@ -5165,6 +5199,7 @@ __all__ = [
     "SetTitleUiRequest",
     "SetWidgetUiRequest",
     "ShellForkOutcome",
+    "ShellGapSummary",
     "SlashCommandInput",
     "SlashCommandSource",
     "SlashSubcommand",
@@ -5381,6 +5416,7 @@ __all__ = [
     "parse_set_title_ui_request",
     "parse_set_widget_ui_request",
     "parse_shell_fork_outcome",
+    "parse_shell_gap_summary",
     "parse_slash_command_input",
     "parse_slash_subcommand",
     "parse_subagent_event",

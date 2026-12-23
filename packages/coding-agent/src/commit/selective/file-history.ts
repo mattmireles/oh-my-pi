@@ -12,10 +12,18 @@
  * Files a command named and a program changed (`observed` records, see `journal.ts`) are listed too,
  * always without Undo, unless the chain already holds the same write.
  */
+import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEnoent } from "@oh-my-pi/pi-utils";
-import { type ChangeJournal, type ChangeRecord, lineChangeCounts, type ObservedRecord } from "./journal";
+import {
+	type ChangeJournal,
+	type ChangeRecord,
+	type JournalRecord,
+	lineChangeCounts,
+	type ObservedRecord,
+	type ShellGapRecord,
+} from "./journal";
 
 export interface FileChangeWindow {
 	/** First write to include, epoch ms (inclusive). */
@@ -24,6 +32,21 @@ export interface FileChangeWindow {
 	untilMs?: number;
 	/** Only this agent's writes (`Main`, a subagent's registry id); every agent's when absent. */
 	agent?: string;
+	/** Exact external turn ID to match for records carrying `turnId` (never timestamp-matched). */
+	turnId?: string;
+	/** Exact external turn IDs to match for records carrying `turnId` (never timestamp-matched). */
+	turnIds?: string[];
+	/** Checkout root; records carrying `checkout` must match exactly, and symlink checks stop here. */
+	checkout?: string;
+}
+
+/** Honest summary of an external shell command whose writes or deletions cannot be undone. */
+export interface ShellGapSummary {
+	callId: string;
+	tool: string;
+	at: number;
+	reason: string;
+	summary?: string;
 }
 
 export interface FileChange {
@@ -45,6 +68,7 @@ export interface FileChange {
 export interface RevertResult {
 	restored: string[];
 	skipped: Array<{ path: string; reason: string }>;
+	gaps?: ShellGapSummary[];
 }
 
 interface PathWindow {
@@ -53,20 +77,119 @@ interface PathWindow {
 	last: number;
 	before: string | null | undefined;
 	after: string | null | undefined;
+	mode?: number;
 	reason?: string;
 }
 
 const REPLACEMENT = "�";
 const OBSERVED_REASON =
 	"It changed while a command that names it ran, and Borg can't tell which program or agent wrote it.";
+const SYMLINK_REASON = "Path is a symlink; Borg will not modify or follow symlinks.";
+const ESCAPE_REASON = "Path escapes checkout; Borg will not modify or follow it.";
+const SHELL_GAP_REASON =
+	"A shell command ran during this turn. Shell writes and deletions cannot be undone automatically, and file deletions may be missing from this list.";
+const DEFAULT_RESTORE_MODE = 0o644;
+const POSIX_PERM_MASK = 0o777;
+
+class SymlinkError extends Error {}
+
+function windowTurnFilter(window: FileChangeWindow): { hasTurnFilter: boolean; turnSet: Set<string> } {
+	const turnSet = new Set<string>();
+	if (window.turnId !== undefined) turnSet.add(window.turnId);
+	if (window.turnIds !== undefined) {
+		for (const id of window.turnIds) turnSet.add(id);
+	}
+	return { hasTurnFilter: window.turnId !== undefined || window.turnIds !== undefined, turnSet };
+}
+
+function collectShellGaps(all: readonly JournalRecord[], window: FileChangeWindow): ShellGapSummary[] {
+	const { hasTurnFilter, turnSet } = windowTurnFilter(window);
+	if (!hasTurnFilter) return [];
+	return all
+		.filter((record): record is ShellGapRecord => {
+			if (record.type !== "shell_gap") return false;
+			if (window.agent !== undefined && record.agent !== window.agent) return false;
+			if (window.checkout === undefined || record.checkout !== window.checkout) return false;
+			return turnSet.has(record.turnId);
+		})
+		.map(record => ({
+			callId: record.callId,
+			tool: record.tool,
+			at: record.at,
+			reason: SHELL_GAP_REASON,
+			...(record.summary !== undefined ? { summary: record.summary } : {}),
+		}));
+}
+
+/** Reject symlinks at `file` and (when `checkout` is supplied) every ancestor inside `checkout`. */
+async function assertNoSymlinkPath(file: string, checkout?: string): Promise<void> {
+	if (checkout !== undefined) {
+		const rawCheckout = path.resolve(checkout);
+		const resolvedFile = path.resolve(file);
+		let realCheckout = rawCheckout;
+		try {
+			realCheckout = await fs.realpath(rawCheckout);
+		} catch (error) {
+			if (!isEnoent(error)) throw error;
+		}
+		let rel: string | undefined;
+		if (resolvedFile === realCheckout || resolvedFile.startsWith(`${realCheckout}${path.sep}`)) {
+			rel = path.relative(realCheckout, resolvedFile);
+		} else if (resolvedFile === rawCheckout || resolvedFile.startsWith(`${rawCheckout}${path.sep}`)) {
+			rel = path.relative(rawCheckout, resolvedFile);
+		}
+		if (rel === undefined || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+			throw new SymlinkError(ESCAPE_REASON);
+		}
+		let current = realCheckout;
+		for (const segment of rel.split(path.sep)) {
+			if (!segment || segment === ".") continue;
+			current = path.join(current, segment);
+			try {
+				const stat = await fs.lstat(current);
+				if (stat.isSymbolicLink()) throw new SymlinkError(SYMLINK_REASON);
+			} catch (error) {
+				if (isEnoent(error)) return;
+				throw error;
+			}
+		}
+		return;
+	}
+	try {
+		const stat = await fs.lstat(file);
+		if (stat.isSymbolicLink()) throw new SymlinkError(SYMLINK_REASON);
+	} catch (error) {
+		if (!isEnoent(error)) throw error;
+	}
+}
 
 /** Each path's window: the content around it, and why it cannot be undone (if so). */
-async function pathWindows(journal: ChangeJournal, window: FileChangeWindow): Promise<PathWindow[]> {
-	const all = await journal.read();
+async function pathWindows(
+	journal: ChangeJournal,
+	window: FileChangeWindow,
+	preloaded?: readonly JournalRecord[],
+): Promise<PathWindow[]> {
+	const all = preloaded ?? (await journal.read());
 	const records = all.filter((record): record is ChangeRecord => record.type === "change");
+	const { hasTurnFilter, turnSet } = windowTurnFilter(window);
 	const until = window.untilMs ?? Number.POSITIVE_INFINITY;
-	const inWindow = (record: { at: number; agent: string }) =>
-		record.at >= window.sinceMs && record.at < until && (window.agent === undefined || record.agent === window.agent);
+	const inWindow = (record: { at: number; agent: string; turnId?: string; checkout?: string; source?: string }) => {
+		if (window.agent !== undefined && record.agent !== window.agent) return false;
+		if (record.checkout !== undefined) {
+			if (window.checkout === undefined || record.checkout !== window.checkout) return false;
+		}
+		if (hasTurnFilter) {
+			// Turn-scoped queries match strictly by exact turn membership and checkout, never by timestamp or untagged reverts.
+			return (
+				record.turnId !== undefined &&
+				window.checkout !== undefined &&
+				record.checkout === window.checkout &&
+				turnSet.has(record.turnId)
+			);
+		}
+		if (record.turnId !== undefined || record.source === "external-acp") return false;
+		return record.at >= window.sinceMs && record.at < until;
+	};
 	const byPath = new Map<string, ChangeRecord[]>();
 	for (const record of records) {
 		const list = byPath.get(record.path);
@@ -83,12 +206,20 @@ async function pathWindows(journal: ChangeJournal, window: FileChangeWindow): Pr
 		// The window's own writes (with an agent filter, that agent's): a write by someone else between two
 		// of them leaves a break in the chain, checked below.
 		const selected = inside.map(({ index }) => writes[index]);
+		let observedMode: number | undefined;
+		for (let i = firstIndex; i >= 0; i--) {
+			if (chain[i].mode !== undefined) {
+				observedMode = chain[i].mode! & POSIX_PERM_MASK;
+				break;
+			}
+		}
 		const entry: PathWindow = {
 			path: file,
 			first: chain[firstIndex].at,
 			last: chain[lastIndex].at,
 			before: selected[0]?.before,
 			after: selected[selected.length - 1]?.after,
+			...(observedMode !== undefined ? { mode: observedMode } : {}),
 		};
 		if (selected.some(write => write === undefined)) {
 			entry.reason = "Its history in this chat can't be replayed (too large, binary or incomplete).";
@@ -102,6 +233,14 @@ async function pathWindows(journal: ChangeJournal, window: FileChangeWindow): Pr
 		}
 		if (!entry.reason && entry.before?.includes(REPLACEMENT)) {
 			entry.reason = "It isn't valid UTF-8 text, so its earlier version can't be restored exactly.";
+		}
+		if (!entry.reason) {
+			try {
+				await assertNoSymlinkPath(entry.path, window.checkout);
+			} catch (error) {
+				if (error instanceof SymlinkError) entry.reason = error.message;
+				else throw error;
+			}
 		}
 		result.push(entry);
 	}
@@ -150,13 +289,19 @@ async function addObserved(
 	}
 }
 
-/** The files the window's writes changed, oldest first. */
-export async function fileChanges(
+/** External shell command gaps matching the window's exact turn IDs and checkout. */
+export async function shellGaps(journal: ChangeJournal, window: FileChangeWindow): Promise<ShellGapSummary[]> {
+	return collectShellGaps(await journal.read(), window);
+}
+
+/** The files the window's writes changed, oldest first, plus any matching external shell gaps. */
+export async function fileChangesWithGaps(
 	journal: ChangeJournal,
 	window: FileChangeWindow & { path?: string; includeText?: boolean },
-): Promise<FileChange[]> {
-	const windows = await pathWindows(journal, window);
-	return windows
+): Promise<{ changes: FileChange[]; gaps: ShellGapSummary[] }> {
+	const all = await journal.read();
+	const windows = await pathWindows(journal, window, all);
+	const changes = windows
 		.filter(entry => window.path === undefined || entry.path === window.path)
 		.map(entry => {
 			const before = entry.before ?? null;
@@ -180,15 +325,32 @@ export async function fileChanges(
 			}
 			return change;
 		});
+	return { changes, gaps: collectShellGaps(all, window) };
 }
 
-/** The file's bytes, or `null` when it does not exist. */
-async function readDisk(file: string): Promise<Buffer | null> {
+/** The files the window's writes changed, oldest first. */
+export async function fileChanges(
+	journal: ChangeJournal,
+	window: FileChangeWindow & { path?: string; includeText?: boolean },
+): Promise<FileChange[]> {
+	return (await fileChangesWithGaps(journal, window)).changes;
+}
+
+/** The file's bytes, or `null` when it does not exist. Refuses symlinks with {@link SymlinkError}. */
+async function readDisk(file: string, checkout?: string): Promise<Buffer | null> {
+	await assertNoSymlinkPath(file, checkout);
+	let handle: fs.FileHandle | undefined;
 	try {
-		return await fs.readFile(file);
+		handle = await fs.open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+		const stat = await handle.stat();
+		if (!stat.isFile()) throw new SymlinkError(SYMLINK_REASON);
+		return await handle.readFile();
 	} catch (error) {
 		if (isEnoent(error)) return null;
+		if ((error as NodeJS.ErrnoException).code === "ELOOP") throw new SymlinkError(SYMLINK_REASON);
 		throw error;
+	} finally {
+		await handle?.close();
 	}
 }
 
@@ -210,37 +372,56 @@ export async function revertFileChanges(
 	journal: ChangeJournal,
 	window: FileChangeWindow & { dryRun?: boolean },
 ): Promise<RevertResult> {
+	const all = await journal.read();
 	const result: RevertResult = { restored: [], skipped: [] };
-	for (const entry of await pathWindows(journal, window)) {
+	for (const entry of await pathWindows(journal, window, all)) {
 		if (entry.reason || entry.before === undefined || entry.after === undefined) {
 			result.skipped.push({ path: entry.path, reason: entry.reason ?? "Its history can't be replayed." });
 			continue;
 		}
 		const before = entry.before;
 		const after = entry.after;
-		if (!matches(await readDisk(entry.path), after)) {
-			result.skipped.push({ path: entry.path, reason: "It changed after this chat's last edit." });
-			continue;
-		}
-		if (window.dryRun) {
-			result.restored.push(entry.path);
-			continue;
-		}
 		try {
-			if (await putBack(entry.path, before, after)) {
+			if (!matches(await readDisk(entry.path, window.checkout), after)) {
+				result.skipped.push({ path: entry.path, reason: "It changed after this chat's last edit." });
+				continue;
+			}
+			if (window.dryRun) {
+				result.restored.push(entry.path);
+				continue;
+			}
+			if (await putBack(entry.path, before, after, entry.mode, window.checkout)) {
+				const { hasTurnFilter } = windowTurnFilter(window);
 				journal.recordChange({
 					agent: window.agent ?? "Main",
 					tool: "revert",
 					path: entry.path,
 					before: after,
 					after: before,
+					...(entry.mode !== undefined ? { mode: entry.mode } : {}),
+					...(window.checkout !== undefined ? { checkout: window.checkout } : {}),
+					...(hasTurnFilter ? { source: "external-acp" as const } : {}),
 				});
 				result.restored.push(entry.path);
 			} else {
 				result.skipped.push({ path: entry.path, reason: "It changed while Borg was putting it back." });
 			}
 		} catch (error) {
-			result.skipped.push({ path: entry.path, reason: `Couldn't write it: ${String(error)}` });
+			if (error instanceof SymlinkError) {
+				result.skipped.push({ path: entry.path, reason: error.message });
+			} else {
+				result.skipped.push({ path: entry.path, reason: `Couldn't write it: ${String(error)}` });
+			}
+		}
+	}
+	const gaps = collectShellGaps(all, window);
+	if (gaps.length > 0) {
+		result.gaps = gaps;
+		for (const gap of gaps) {
+			result.skipped.push({
+				path: `(shell: ${gap.tool})`,
+				reason: gap.summary ? `${gap.reason} Command: ${gap.summary}` : gap.reason,
+			});
 		}
 	}
 	await journal.flush();
@@ -248,28 +429,42 @@ export async function revertFileChanges(
 }
 
 /** Writes `before` over a file that still holds `after`. False when it changed in the meantime. */
-async function putBack(file: string, before: string | null, after: string | null): Promise<boolean> {
+async function putBack(
+	file: string,
+	before: string | null,
+	after: string | null,
+	savedMode?: number,
+	checkout?: string,
+): Promise<boolean> {
 	const dir = path.dirname(file);
 	if (before === null) {
 		// The window created the file: remove it, if it is still the window's.
 		await revertHooks.beforeWrite?.(file);
-		if (!matches(await readDisk(file), after)) return false;
+		if (!matches(await readDisk(file, checkout), after)) return false;
 		await fs.unlink(file);
 		return true;
 	}
+	await assertNoSymlinkPath(file, checkout);
 	// A random name created exclusively ("wx"): never follows or reuses a path someone else made.
 	const temp = path.join(dir, `.${path.basename(file)}.borg-undo-${crypto.randomUUID()}`);
-	let mode: number | undefined;
-	try {
-		mode = (await fs.stat(file)).mode & 0o7777;
-	} catch (error) {
-		if (!isEnoent(error)) throw error;
+	let targetMode: number | undefined = savedMode !== undefined ? savedMode & POSIX_PERM_MASK : undefined;
+	if (targetMode === undefined) {
+		try {
+			const stat = await fs.lstat(file);
+			if (stat.isSymbolicLink()) throw new SymlinkError(SYMLINK_REASON);
+			targetMode = stat.mode & POSIX_PERM_MASK;
+		} catch (error) {
+			if (!isEnoent(error)) throw error;
+		}
 	}
+	const finalMode = targetMode ?? DEFAULT_RESTORE_MODE;
 	await fs.mkdir(dir, { recursive: true });
-	await fs.writeFile(temp, before, { encoding: "utf8", mode: mode ?? 0o644, flag: "wx" });
+	await fs.writeFile(temp, before, { encoding: "utf8", mode: finalMode, flag: "wx" });
+	// Re-apply explicitly so process.umask() cannot strip execute or read bits (e.g. 0o755).
+	await fs.chmod(temp, finalMode);
 	try {
 		await revertHooks.beforeWrite?.(file);
-		if (!matches(await readDisk(file), after)) return false;
+		if (!matches(await readDisk(file, checkout), after)) return false;
 		if (after === null) {
 			// The window deleted the file: bring it back without replacing one made since.
 			await fs.link(temp, file);
