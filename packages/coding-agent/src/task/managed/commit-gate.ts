@@ -50,7 +50,8 @@ const ROUTE_TRAILER_LINE = /^[ \t]*(?:model-route|legacy-route)[ \t]*:/im;
 export function assertNoRouteTrailer(request: CommitRequest): void {
 	const fixes = request.fixes === undefined ? [] : Array.isArray(request.fixes) ? request.fixes : [request.fixes];
 	const body = typeof request.body === "string" ? request.body : (request.body ?? []).join("\n");
-	if (ROUTE_TRAILER_LINE.test([request.subject, body, ...fixes.map(String)].join("\n"))) {
+	const combined = [request.subject, body, ...fixes.map(String)].join("\n").replace(/\r\n?/g, "\n");
+	if (ROUTE_TRAILER_LINE.test(combined)) {
 		throw new ManagedRoutingError(
 			"A phase commit must not carry a `Model-Route:` or `Legacy-Route:` line: the engine writes them from verified serving evidence and explicit legacy reconciliation.",
 		);
@@ -239,7 +240,8 @@ async function consumePhase(args: {
 		!current ||
 		current.digest !== binding.digest ||
 		current.phase !== binding.phase ||
-		current.path !== binding.path
+		current.path !== binding.path ||
+		current.generation !== binding.generation
 	) {
 		throw new ManagedRoutingError(
 			`Phase ${binding.phase} of ${binding.path} is no longer bound in this worktree; call begin_plan_phase again.`,

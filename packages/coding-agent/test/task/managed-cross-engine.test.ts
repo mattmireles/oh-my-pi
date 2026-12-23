@@ -80,7 +80,12 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 	const generation = crypto.randomUUID();
 	const nativeSessionId = crypto.randomUUID();
 	const index = path.join(runtime, "sessions.json");
-	const launch = async (mode: "rpc-ui" | "rpc-shard", endpoint?: string, resume?: string) => {
+	const launch = async (
+		mode: "rpc-ui" | "rpc-shard",
+		endpoint?: string,
+		resume?: string,
+		resumeFlag: "--resume" | "--session" = "--resume",
+	) => {
 		const sharded = mode === "rpc-shard";
 		const client = new ShardClient(home, {
 			mode,
@@ -102,7 +107,7 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 				"--subagent-policy",
 				JSON.stringify(policy),
 				...(sharded ? [] : ["--session-dir", sessionDir]),
-				...(resume ? ["--resume", resume] : []),
+				...(resume ? [resumeFlag, resume] : []),
 			],
 		});
 		cleanups.push(() => (client.proc.exitCode === null ? client.stop() : undefined));
@@ -122,6 +127,7 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 		const ready = await client.waitFor(frame => frame.type === "ready" && (!sharded || frame.session === session));
 		expect(ready.managedRouting).toBe(2);
 		expect(ready.managedTasks).toBe(2);
+		expect(ready.hostExec).toBe(1);
 		const { sessionId: root, sessionFile } = ready;
 		if (typeof root !== "string" || typeof sessionFile !== "string")
 			throw new Error("Execution ready must identify the native session and journal.");
@@ -133,6 +139,7 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 		expect(state).toMatchObject({
 			managedRouting: 2,
 			managedTasks: 2,
+			hostExec: 1,
 			sessionId: root,
 			sessionFile,
 			messageCount: 0,
@@ -157,7 +164,9 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 					"agent",
 					"context",
 					"effort",
+					"isolated",
 					"model",
+					"rows",
 					"solutionSpace",
 					"task",
 					"taskClass",
@@ -234,6 +243,14 @@ for (const mode of ["rpc-ui", "rpc-shard"] as const) {
 			{ ...start, cwd: "/tmp" },
 			{ ...start, params: { ...work, context: "different brief" } },
 			{ ...start, params: { ...work, tasks: [{ ...work.tasks[0], model: route }] } },
+			{ ...start, params: { ...work, tasks: [{ ...work.tasks[0], replaces: ["h1"] }] } },
+			{ ...start, params: { ...work, tasks: [{ ...work.tasks[0], continuation: true }] } },
+			{ ...start, params: { ...work, tasks: [{ ...work.tasks[0], rebind: true }] } },
+			{ ...start, params: { ...work, tasks: [{ ...work.tasks[0], rows: [] }] } },
+			{ ...start, params: { ...work, tasks: [{ ...work.tasks[0], rows: [0] }] } },
+			{ ...start, params: { ...work, tasks: [{ ...work.tasks[0], rows: [2, 1] }] } },
+			{ ...start, params: { ...work, tasks: [{ ...work.tasks[0], rows: [1], model: route }] } },
+			{ ...start, params: { ...work, tasks: [{ ...work.tasks[0], isolated: "yes" }] } },
 			{ ...start, params: { ...work, tasks: Array(9).fill(work.tasks[0]) } },
 			{ ...start, params: { ...work, offers: [] } },
 			{ ...start, params: { ...work, tasks: [] } },
@@ -504,5 +521,189 @@ describe.skipIf(!checkout)("paired CLI and native worker", () => {
 			results: [{ managed: { state: "verified", served: { route } } }],
 		});
 		expect(fs.existsSync(store)).toBe(true);
+	}, 90_000);
+
+	it("resumes durable root via --session across lease rotation and gates managed_plan_phase / rebind_managed_plan_phase", async () => {
+		const { home, sessionDir, launch } = scratch();
+		const http = provider();
+		const planRel = "README/Plans/098-drill.md";
+		const planAbs = path.join(home.launchDir, planRel);
+		fs.mkdirSync(path.dirname(planAbs), { recursive: true });
+		const planBytes = fs.readFileSync(
+			path.join(checkout!, "apps/cli/tests/fixtures/plan-assignments/101-four-column.md"),
+			"utf8",
+		);
+		fs.writeFileSync(planAbs, planBytes);
+		const planTextHash = sha256(planBytes);
+		const init = Bun.spawnSync(["git", "init", "-q"], { cwd: home.launchDir });
+		expect(init.exitCode).toBe(0);
+		Bun.spawnSync(["git", "config", "user.email", "test@example.test"], { cwd: home.launchDir });
+		Bun.spawnSync(["git", "config", "user.name", "Test"], { cwd: home.launchDir });
+		Bun.spawnSync(["git", "add", "."], { cwd: home.launchDir });
+		const commit = Bun.spawnSync(["git", "commit", "-qm", "seed"], { cwd: home.launchDir });
+		expect(commit.exitCode).toBe(0);
+
+		const worker = await launch("rpc-ui", http.endpoint);
+		const proofFile = `${worker.sessionFile}.plan-phase.json`;
+		const live = worker.row.managedExecution as {
+			origin: string;
+			generation: string;
+			nativeSessionId: string;
+			root: string;
+			sessionFile: string;
+		};
+		const writeProof = (override: Record<string, unknown> = {}) =>
+			fs.writeFileSync(
+				proofFile,
+				JSON.stringify({
+					canonicalCheckout: fs.realpathSync(home.launchDir),
+					planPath: planRel,
+					phase: 1,
+					planTextHash,
+					managedTasks: 2,
+					root: worker.root,
+					chatId: worker.row.id,
+					generation: live.generation,
+					nativeSessionId: live.nativeSessionId,
+					origin: live.origin,
+					...override,
+				}),
+				{ mode: 0o600 },
+			);
+
+		// Missing proof fails closed.
+		expect(
+			(await worker.request({ type: "managed_plan_phase", action: "begin", planPath: planRel, phase: 1 })).success,
+		).toBe(false);
+
+		// Proof missing lease-binding keys fails closed.
+		fs.writeFileSync(
+			proofFile,
+			JSON.stringify({
+				canonicalCheckout: fs.realpathSync(home.launchDir),
+				planPath: planRel,
+				phase: 1,
+				planTextHash,
+			}),
+			{ mode: 0o600 },
+		);
+		expect(
+			(await worker.request({ type: "managed_plan_phase", action: "begin", planPath: planRel, phase: 1 })).success,
+		).toBe(false);
+
+		// Wrong planTextHash fails closed.
+		writeProof({ planTextHash: "0".repeat(64) });
+		expect(
+			(await worker.request({ type: "managed_plan_phase", action: "begin", planPath: planRel, phase: 1 })).success,
+		).toBe(false);
+
+		// Valid arming proof admits begin, rejects caller rebind on managed_plan_phase, rejects caller Model-Route trailer on commit.
+		writeProof();
+		expect(
+			(
+				await worker.request({
+					type: "managed_plan_phase",
+					action: "begin",
+					planPath: planRel,
+					phase: 1,
+					rebind: true,
+				})
+			).success,
+		).toBe(false);
+		const planHandle = sha256(`${worker.root}\0${live.generation}\0call_plan_cancel`);
+		const [cancelledPlan, cancelAck] = await Promise.all([
+			worker.request({ type: "managed_plan_phase", action: "begin", handle: planHandle, planPath: planRel, phase: 1 }),
+			worker.request({ type: "cancel_managed_task", toolCallId: "call_plan_cancel", handle: planHandle }),
+		]);
+		expect(cancelAck.success || cancelledPlan.error?.includes("cancelled")).toBe(true);
+		const begun = await worker.request({ type: "managed_plan_phase", action: "begin", handle: sha256(`${worker.root}\0${live.generation}\0call_plan_ok`), planPath: planRel, phase: 1 });
+		expect(begun.success, JSON.stringify(begun)).toBe(true);
+		expect(begun.data).toMatchObject({ action: "begin", path: planRel, phase: 1, generation: 1, outstanding: [1] });
+
+		const badTrailer = await worker.request({
+			type: "managed_plan_phase",
+			action: "commit",
+			subject: "feat: drill",
+			body: "Model-Route: forged effort=low",
+		});
+		expect(badTrailer.success).toBe(false);
+		expect(badTrailer.error).toMatch(/Model-Route/);
+
+		// Rebind requires confirmPreviousExited: true.
+		expect(
+			(await worker.request({ type: "rebind_managed_plan_phase", planPath: planRel, phase: 1 })).success,
+		).toBe(false);
+		const rebound = await worker.request({
+			type: "rebind_managed_plan_phase",
+			planPath: planRel,
+			phase: 1,
+			confirmPreviousExited: true,
+		});
+		expect(rebound.success, JSON.stringify(rebound)).toBe(true);
+		expect(rebound.data).toMatchObject({ action: "rebind", path: planRel, phase: 1, generation: 2 });
+
+		// End the bound phase before running an unbound scout batch (the fixture worker only offers low/medium,
+		// whereas 101-four-column.md row 1 is Hard/high).
+		const ended = await worker.request({ type: "managed_plan_phase", action: "end" });
+		expect(ended.success, JSON.stringify(ended)).toBe(true);
+		expect(ended.data).toMatchObject({ action: "end", phases: 1 });
+
+		// Run one batch with isolated: false (validating sorted-key digestOf with isolated included), then reopen with --session.
+		const batch = worker.bind("call_iso", {
+			context: work.context,
+			tasks: [{ agent: "scout", solutionSpace: "Read only", task: "Inspect.", isolated: false }],
+		});
+		expect((await worker.request(batch.start)).success).toBe(true);
+		const batchResult = await worker.terminal(batch.handle);
+		expect(batchResult.status).toBe("completed");
+		const childId = batchResult.results[0]!.id;
+		await worker.client.stop();
+
+		// Reopen the exact durable root via --session; verify child transcript and generation 2 survive rotation.
+		const reopened = await launch("rpc-ui", http.endpoint, worker.sessionFile, "--session");
+		expect(reopened.root).toBe(worker.root);
+		const transcript = await reopened.request({ type: "get_subagent_messages", subagentId: childId, fromByte: 0 });
+		expect(JSON.stringify(transcript.data)).toContain("Native fixture observation.");
+		const resumedBegin = await reopened.request({
+			type: "managed_plan_phase",
+			action: "begin",
+			planPath: planRel,
+			phase: 1,
+		});
+		expect(resumedBegin.success, JSON.stringify(resumedBegin)).toBe(true);
+		expect(resumedBegin.data).toMatchObject({ action: "begin", path: planRel, phase: 1, generation: 2 });
+		const finalEnd = await reopened.request({ type: "managed_plan_phase", action: "end" });
+		expect(finalEnd.success, JSON.stringify(finalEnd)).toBe(true);
+		await reopened.client.stop();
+
+		// A forged session file lacking managed-execution is refused under --managed-tasks 2 --session.
+		const foreign = path.join(sessionDir, "2026-12-23T00-00-00-000Z_00000000-0000-4000-8000-000000000001.jsonl");
+		fs.writeFileSync(
+			foreign,
+			JSON.stringify({ type: "session", version: 3, id: "00000000-0000-4000-8000-000000000001", timestamp: new Date().toISOString(), cwd: home.launchDir }) + "\n",
+			{ mode: 0o600 },
+		);
+		const badClient = new ShardClient(home, {
+			mode: "rpc-ui",
+			extraArgs: [
+				"--no-lsp",
+				"--no-extensions",
+				"--no-skills",
+				"--no-context-files",
+				"--managed-tasks",
+				"2",
+				"--session-dir",
+				sessionDir,
+				"--session",
+				foreign,
+				"--subagent-policy",
+				JSON.stringify(["/usr/bin/false", "--protocol", "2"]),
+			],
+		});
+		try {
+			expect(await badClient.exited).not.toBe(0);
+		} finally {
+			badClient.kill();
+		}
 	}, 90_000);
 });

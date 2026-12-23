@@ -19,7 +19,7 @@ import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
 import { createBeginPlanPhaseTool } from "@oh-my-pi/pi-coding-agent/task/managed/begin-plan-phase";
 import { createEndPlanPhaseTool } from "@oh-my-pi/pi-coding-agent/task/managed/end-plan-phase";
-import { judgeServing } from "@oh-my-pi/pi-coding-agent/task/managed/evidence";
+import { judgeServing, managedResultBlock } from "@oh-my-pi/pi-coding-agent/task/managed/evidence";
 import type { JournalStore } from "@oh-my-pi/pi-coding-agent/task/managed/journal";
 import { buildAgentOffers } from "@oh-my-pi/pi-coding-agent/task/managed/offers";
 import { armManagedRootForSkill, ManagedRoot } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
@@ -605,5 +605,84 @@ describe("managed offers: every available chat model, narrowed only by task.perC
 		const dispatch = (await h.ops("dispatch"))[0]!;
 		expect((dispatch.agents as Record<string, { offers: unknown[] }>).task!.offers).toEqual([]);
 		expect(sends(parent, sonnet)).toBe(0);
+	});
+});
+
+describe("durable attempt childTranscript and coordinatorEdited persistence", () => {
+	it("preserves childTranscript and coordinatorEdited across journal reattach", async () => {
+		const entries: unknown[] = [];
+		const store: JournalStore = {
+			appendCustomEntry(customType, data) {
+				entries.push({ type: "custom", customType, data });
+				return String(entries.length);
+			},
+			getEntries: () => entries,
+		};
+		const binding: ManagedPhaseBinding = {
+			cwd: "/w",
+			path: PLAN,
+			phase: 2,
+			digest: "d".repeat(64),
+			generation: 1,
+			ordinals: [1],
+		};
+		const first = new ManagedRoot(["/usr/bin/false", "--protocol", "2"]);
+		first.journal.attach(store);
+		first.bindPhase(binding, []);
+		const attempt = first.journal.beginAttempt({
+			binding,
+			rows: [1],
+			call: "c-rec",
+			item: "0",
+			authorization: authorization({ rows: [1] }),
+		});
+		await first.journal.assignChild(attempt.id, "agent-1", "child-sess-1", "/tmp/child-1.jsonl");
+		first.journal.markCoordinatorEdited(binding);
+		first.journal.settle(attempt.id, {
+			state: "verified",
+			served: { route: SONNET, level: "medium", isFallback: false },
+			child: "child-sess-1",
+		});
+
+		const reopened = new ManagedRoot(["/usr/bin/false", "--protocol", "2"]);
+		reopened.journal.attach(store);
+		expect(reopened.journal.attempt(attempt.id)?.childTranscript).toBe("/tmp/child-1.jsonl");
+		expect(reopened.coordinatorEdited(binding)).toBe(true);
+	});
+
+	it("managedResultBlock emits spendPossible and configuredRoute when present", () => {
+		const block = managedResultBlock(
+			authorization(),
+			"cancelled",
+			{
+				requests: 0,
+				usage: undefined,
+				managedEvidence: {
+					sessionId: "",
+					served: null,
+					configuredRoute: "acp:antigravity/gemini-4-neon",
+				},
+			},
+			false,
+		);
+		expect(block.spendPossible).toBe(false);
+		expect(block.configuredRoute).toBe("acp:antigravity/gemini-4-neon");
+		expect(block.served).toBeNull();
+	});
+
+	it("execute-plan-lite arms managed roots", () => {
+		const root = new ManagedRoot(["/usr/bin/false", "--protocol", "2"]);
+		expect(root.armed).toBe(false);
+		armManagedRootForSkill(root, "execute-plan-lite");
+		expect(root.armed).toBe(true);
+	});
+
+	it("begin_plan_phase tool forwards confirmedExit: true on rebind when no children are active", async () => {
+		const h = await harness({ parent: routeModel(OPUS), models: [routeModel(SONNET)] });
+		await createBeginPlanPhaseTool(h.root).execute("rebind-ok", { path: PLAN, phase: 3, rebind: true }, undefined, {
+			sessionManager: { getCwd: () => h.session.cwd },
+		} as never);
+		const phases = await h.ops("phase");
+		expect(phases.at(-1)).toMatchObject({ op: "phase", rebind: true, confirmedExit: true });
 	});
 });

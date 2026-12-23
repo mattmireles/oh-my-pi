@@ -141,6 +141,79 @@ export function phaseBindingFromAnswer(answer: Record<string, unknown>, cwd: str
 	};
 }
 
+/** Result of binding (or rebinding) a tracked plan phase on a managed root. */
+export interface BeginPlanPhaseOutcome {
+	path: string;
+	phase: number;
+	digest: string;
+	generation: number;
+	difficulty?: string;
+	rowCount: number;
+	outstanding: number[];
+	pause?: string;
+	legacy: ManagedLegacyCoverage[];
+}
+
+/** Shared phase-bind implementation for `begin_plan_phase` and the paired execution-root RPC. */
+export async function executeBeginPlanPhase(
+	root: ManagedRoot,
+	cwd: string,
+	params: { path: string; phase: number; rebind?: boolean; confirmedExit?: boolean },
+	signal?: AbortSignal,
+): Promise<BeginPlanPhaseOutcome> {
+	// Managed-blocked: refused with the host's reason before anything else (`argv()` throws it).
+	const argv = root.argv();
+	const active = root.bindings.get(cwd);
+	if (
+		active &&
+		(active.path !== params.path || active.phase !== params.phase) &&
+		root.unclaimedRows(active).length > 0
+	) {
+		throw new ManagedRoutingError(
+			`Phase ${active.phase} of ${active.path} is still active in this worktree with unclaimed rows; finish it before binding another phase.`,
+		);
+	}
+	const answer = await runPolicyOperation(
+		argv,
+		{
+			op: "phase",
+			cwd,
+			plan: params.path,
+			phase: params.phase,
+			...(params.rebind ? { rebind: true } : {}),
+			...(params.confirmedExit ? { confirmedExit: true } : {}),
+		},
+		signal,
+	);
+	const binding = phaseBindingFromAnswer(answer, cwd);
+	const held = heldRowsFromAnswer(answer);
+	const legacy = legacyCoverageFromAnswer(answer);
+	if (legacy.some(row => !binding.ordinals.includes(row.ordinal))) {
+		throw new ManagedRoutingError("The routing policy's legacy coverage names a row outside this phase.");
+	}
+	if (params.rebind) {
+		// The policy abandoned the live holds of the old worker: end its attempts here too, so a
+		// child still running for it sends nothing more, and the journal frees the rows with it.
+		root.revoke(root.journal.endPhase(binding).map(attempt => attempt.id));
+	}
+	root.bindPhase(binding, held);
+	// Reopening a phase restores what the journal recorded for it: covered rows stay covered and
+	// claimed, never fresh spendable rows; an attempt of a dead process pauses the phase.
+	const outstanding = root.unclaimedRows(binding);
+	const pause = root.pauseReason(binding, binding.ordinals);
+	return {
+		path: binding.path,
+		phase: binding.phase,
+		digest: binding.digest,
+		generation: binding.generation,
+		...(binding.difficulty ? { difficulty: binding.difficulty } : {}),
+		rowCount: binding.ordinals.length,
+		outstanding,
+		...(pause ? { pause } : {}),
+		legacy,
+	};
+}
+
 export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof beginPlanPhaseSchema> {
 	return {
 		name: "begin_plan_phase",
@@ -150,58 +223,33 @@ export function createBeginPlanPhaseTool(root: ManagedRoot): CustomTool<typeof b
 		loadMode: "essential",
 		approval: "read",
 		async execute(_toolCallId, params, _onUpdate, ctx, signal) {
-			// Managed-blocked: refused with the host's reason before anything else (`argv()` throws it).
-			const argv = root.argv();
-			const cwd = ctx.sessionManager.getCwd();
-			const active = root.bindings.get(cwd);
-			if (
-				active &&
-				(active.path !== params.path || active.phase !== params.phase) &&
-				root.unclaimedRows(active).length > 0
-			) {
-				throw new ManagedRoutingError(
-					`Phase ${active.phase} of ${active.path} is still active in this worktree with unclaimed rows; finish it before binding another phase.`,
-				);
+			if (params.rebind === true && root.children.size > 0) {
+				throw new ManagedRoutingError("Wait for or stop active workers in this chat before rebinding.");
 			}
-			const answer = await runPolicyOperation(
-				argv,
-				{ op: "phase", cwd, plan: params.path, phase: params.phase, ...(params.rebind ? { rebind: true } : {}) },
+			const outcome = await executeBeginPlanPhase(
+				root,
+				ctx.sessionManager.getCwd(),
+				params.rebind === true ? { ...params, confirmedExit: true } : params,
 				signal,
 			);
-			const binding = phaseBindingFromAnswer(answer, cwd);
-			const held = heldRowsFromAnswer(answer);
-			const legacy = legacyCoverageFromAnswer(answer);
-			if (legacy.some(row => !binding.ordinals.includes(row.ordinal))) {
-				throw new ManagedRoutingError("The routing policy's legacy coverage names a row outside this phase.");
-			}
-			if (params.rebind) {
-				// The policy abandoned the live holds of the old worker: end its attempts here too, so a
-				// child still running for it sends nothing more, and the journal frees the rows with it.
-				root.revoke(root.journal.endPhase(binding).map(attempt => attempt.id));
-			}
-			root.bindPhase(binding, held);
-			// Reopening a phase restores what the journal recorded for it: covered rows stay covered and
-			// claimed, never fresh spendable rows; an attempt of a dead process pauses the phase.
-			const outstanding = root.unclaimedRows(binding);
-			const pause = root.pauseReason(binding, binding.ordinals);
 			const legacyNote =
-				legacy.length > 0
-					? ` Legacy-reconciled rows: ${legacy.map(row => row.ordinal).join(", ")} (pre-borg.37 evidence, not native verification).`
+				outcome.legacy.length > 0
+					? ` Legacy-reconciled rows: ${outcome.legacy.map(row => row.ordinal).join(", ")} (pre-borg.37 evidence, not native verification).`
 					: "";
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Bound phase ${binding.phase} of ${binding.path} (${binding.ordinals.length} rows${binding.difficulty ? `, ${binding.difficulty}` : ""}, generation ${binding.generation}). Outstanding rows: ${outstanding.length > 0 ? outstanding.join(", ") : "none"}.${pause ? ` Paused: ${pause}.` : ""}${legacyNote}`,
+						text: `Bound phase ${outcome.phase} of ${outcome.path} (${outcome.rowCount} rows${outcome.difficulty ? `, ${outcome.difficulty}` : ""}, generation ${outcome.generation}). Outstanding rows: ${outcome.outstanding.length > 0 ? outcome.outstanding.join(", ") : "none"}.${outcome.pause ? ` Paused: ${outcome.pause}.` : ""}${legacyNote}`,
 					},
 				],
 				details: {
-					path: binding.path,
-					phase: binding.phase,
-					digest: binding.digest,
-					generation: binding.generation,
-					outstanding,
-					legacy,
+					path: outcome.path,
+					phase: outcome.phase,
+					digest: outcome.digest,
+					generation: outcome.generation,
+					outstanding: outcome.outstanding,
+					legacy: outcome.legacy,
 				},
 			};
 		},

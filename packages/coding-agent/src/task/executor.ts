@@ -6369,9 +6369,15 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				try {
 					const root = managedRootById(managedRoute.root);
 					const admission = root?.tasks.get(managedRoute.call);
-					if (!root || !admission || !managedRoute.journalAttempt || !sessionManager.getSessionFile())
+					const childTranscript = sessionManager.getSessionFile();
+					if (!root || !admission || !managedRoute.journalAttempt || !childTranscript)
 						throw new ManagedRoutingError("A host task requires an admitted, persistent native child.");
-					await root.journal.assignChild(managedRoute.journalAttempt, id, sessionManager.getSessionId());
+					await root.journal.assignChild(
+						managedRoute.journalAttempt,
+						id,
+						sessionManager.getSessionId(),
+						childTranscript,
+					);
 					admission.check();
 					checkAbort();
 				} catch (error) {

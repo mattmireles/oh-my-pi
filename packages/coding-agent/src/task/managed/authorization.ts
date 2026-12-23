@@ -122,6 +122,9 @@ export function authorizationsFromAnswer(
 		if (chosen.harness === "antigravity" && !chosen.route.startsWith("acp:antigravity/")) {
 			invalid(`item ${item.item} native Antigravity offer has invalid route ${JSON.stringify(chosen.route)}`);
 		}
+		if (chosen.harness === "omp" && chosen.route.startsWith("acp:")) {
+			invalid(`item ${item.item} OMP offer has ACP route ${JSON.stringify(chosen.route)}`);
+		}
 		if (decision.route !== undefined && decision.route !== chosen.route) {
 			invalid(`item ${item.item} route ${JSON.stringify(decision.route)} is not its offer's`);
 		}

@@ -2057,7 +2057,7 @@ async function serveRpcSessionFlow(
 				.finally(() => finish(1));
 		});
 	}
-	const hostExec = root?.protocol === 2 && !tasks ? (1 as const) : undefined;
+	const hostExec = root?.protocol === 2 ? (1 as const) : undefined;
 	outputWriter.write(
 		frameEncoder.encodeFrames({
 			type: "ready",
@@ -4015,6 +4015,7 @@ async function serveRpcSessionFlow(
 
 	// stdin closed — RPC client is gone. Fail pending side-channel requests
 	// first so active/queued commands can settle, then drain accepted work.
+	tasks?.close();
 	pendingExtensionRequests.rejectAll("RPC client disconnected before extension UI response completed");
 	hostToolBridge.close("RPC client disconnected before host tool execution completed");
 	hostUriBridge.clear("RPC client disconnected before host URI request completed");

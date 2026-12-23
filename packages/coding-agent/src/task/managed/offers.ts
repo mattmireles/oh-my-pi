@@ -220,6 +220,7 @@ export async function buildAgentOffers(
 			continue;
 		}
 		const route = formatModelStringWithRouting(model);
+		if (route.startsWith("acp:")) continue;
 		let logins = paired ? undefined : loginsByProvider.get(model.provider);
 		if (!logins) {
 			logins = registry.authStorage.usage.credentialPools(model.provider, paired ? model.id : undefined);

@@ -146,7 +146,12 @@ export async function awaitManagedCleanup(operations: readonly Promise<void>[]):
 }
 
 /** Legacy renewals are best-effort. Every paired terminal transition requires all its acknowledgements. */
-export async function settleHoldIds(root: ManagedRoot, holds: readonly string[], outcome: HoldOutcome): Promise<void> {
+export async function settleHoldIds(
+	root: ManagedRoot,
+	holds: readonly string[],
+	outcome: HoldOutcome,
+	extra?: { confirmedExit?: true; notLaunched?: true },
+): Promise<void> {
 	if (holds.length === 0) return;
 	let argv: readonly string[];
 	try {
@@ -157,11 +162,11 @@ export async function settleHoldIds(root: ManagedRoot, holds: readonly string[],
 		return;
 	}
 	if (root.protocol === 1) {
-		for (const hold of holds) await settleInOrder(hold, () => settleOne(argv, hold, outcome, false));
+		for (const hold of holds) await settleInOrder(hold, () => settleOne(argv, hold, outcome, false, extra));
 		return;
 	}
 	const settled = await Promise.allSettled(
-		holds.map(hold => settleInOrder(hold, () => settleOne(argv, hold, outcome, true))),
+		holds.map(hold => settleInOrder(hold, () => settleOne(argv, hold, outcome, true, extra))),
 	);
 	if (settled.some(result => result.status === "rejected")) {
 		if (outcome === "live") {
@@ -174,9 +179,21 @@ export async function settleHoldIds(root: ManagedRoot, holds: readonly string[],
 	}
 }
 
-async function settleOne(argv: readonly string[], hold: string, outcome: HoldOutcome, paired: boolean): Promise<void> {
+async function settleOne(
+	argv: readonly string[],
+	hold: string,
+	outcome: HoldOutcome,
+	paired: boolean,
+	extra?: { confirmedExit?: true; notLaunched?: true },
+): Promise<void> {
 	try {
-		const ack = await runReconciledPolicyOperation(argv, { op: "settle", hold, outcome });
+		const ack = await runReconciledPolicyOperation(argv, {
+			op: "settle",
+			hold,
+			outcome,
+			...(extra?.confirmedExit ? { confirmedExit: true } : {}),
+			...(extra?.notLaunched ? { notLaunched: true } : {}),
+		});
 		const expected = outcome === "refused-pre-spend" ? "released" : outcome === "live" ? "live" : "spent";
 		if (
 			paired &&
@@ -214,8 +231,9 @@ export async function settleHolds(
 	root: ManagedRoot,
 	authorization: ManagedAuthorization,
 	outcome: HoldOutcome,
+	extra?: { confirmedExit?: true; notLaunched?: true },
 ): Promise<void> {
-	if (authorization.kind === "route") await settleHoldIds(root, authorization.holds, outcome);
+	if (authorization.kind === "route") await settleHoldIds(root, authorization.holds, outcome, extra);
 }
 
 /** A released item that will never run: its holds settle `refused-pre-spend` and its row claims go back. */
@@ -231,7 +249,7 @@ export async function discardPreparedSpawn(prepared: PreparedManagedSpawn): Prom
 		if (!settled.applied && settled.known) return;
 	}
 	prepared.releaseRows();
-	await settleHolds(prepared.root, prepared.authorization, "refused-pre-spend");
+	await settleHolds(prepared.root, prepared.authorization, "refused-pre-spend", { notLaunched: true });
 }
 
 /**
@@ -270,6 +288,7 @@ export async function finishManagedSpawn(
 	}
 	const state: ManagedResultBlock["state"] = verdict.state;
 	const terminal = outcome.spendPossible ? "spent" : "refused-pre-spend";
+	const settleExtra = outcome.spendPossible ? undefined : { notLaunched: true as const };
 	if (root.protocol === 2) {
 		if (attempt && root.journal.attempt(attempt.id)?.state !== "active") {
 			throw new ManagedRoutingError(
@@ -277,7 +296,7 @@ export async function finishManagedSpawn(
 			);
 		}
 		try {
-			await settleHolds(root, authorization, terminal);
+			await settleHolds(root, authorization, terminal, settleExtra);
 		} catch (error) {
 			if (attempt)
 				root.journal.settle(attempt.id, { state: "unverified", reason: "Missing hold settlement acknowledgement" });
@@ -288,7 +307,7 @@ export async function finishManagedSpawn(
 		const settled = root.journal.settle(attempt.id, {
 			state: verdict.state,
 			served: result?.managedEvidence?.served ?? null,
-			...(result?.managedEvidence ? { child: result.managedEvidence.sessionId } : {}),
+			...(result?.managedEvidence?.sessionId ? { child: result.managedEvidence.sessionId } : {}),
 			...(verdict.reason ? { reason: verdict.reason } : {}),
 		});
 		// An attempt this journal never recorded belongs to another session transcript: its holds still settle below.
@@ -299,13 +318,14 @@ export async function finishManagedSpawn(
 				authorization,
 				settled.state === "active" || settled.state === "unknown" ? "abandoned" : settled.state,
 				result ?? { requests: 0, usage: undefined },
+				outcome.spendPossible,
 			);
 		}
 		if (verdict.state === "failed" || verdict.state === "cancelled") prepared.releaseRows();
 	}
 	if (!attempt && !outcome.spendPossible) prepared.releaseRows();
-	if (root.protocol === 1) void settleHolds(root, authorization, terminal);
-	return managedResultBlock(authorization, state, result ?? { requests: 0, usage: undefined });
+	if (root.protocol === 1) void settleHolds(root, authorization, terminal, settleExtra);
+	return managedResultBlock(authorization, state, result ?? { requests: 0, usage: undefined }, outcome.spendPossible);
 }
 
 /** End a denied attempt without surrendering the item to another caller during the handoff. */
@@ -365,8 +385,9 @@ export async function runAuthorizedFollowUp<T>(
 		throw error;
 	} finally {
 		stopRenewal();
-		if (root.protocol === 2) await settleHolds(root, authorization, outcome);
-		else void settleHolds(root, authorization, outcome);
+		const extra = outcome === "refused-pre-spend" ? { notLaunched: true as const } : undefined;
+		if (root.protocol === 2) await settleHolds(root, authorization, outcome, extra);
+		else void settleHolds(root, authorization, outcome, extra);
 	}
 }
 
@@ -426,10 +447,10 @@ async function dispatchDecisions(
 		answer = await runReconciledPolicyOperation(argv, payload, task ? undefined : signal);
 	} catch (error) {
 		if (error instanceof PolicyProtocolError) {
-			await settleHoldIds(root, holdIdsIn(error.answer), "refused-pre-spend");
+			await settleHoldIds(root, holdIdsIn(error.answer), "refused-pre-spend", { notLaunched: true });
 		} else if (!task && signal?.aborted) {
 			const release = runReconciledPolicyOperation(argv, payload).then(replayed =>
-				settleHoldIds(root, holdIdsIn(replayed), "refused-pre-spend"),
+				settleHoldIds(root, holdIdsIn(replayed), "refused-pre-spend", { notLaunched: true }),
 			);
 			if (root.protocol === 2) await release;
 			else
@@ -445,7 +466,7 @@ async function dispatchDecisions(
 		task?.check();
 		return authorizationsFromAnswer(answer, context);
 	} catch (error) {
-		await settleHoldIds(root, holdIdsIn(answer), "refused-pre-spend");
+		await settleHoldIds(root, holdIdsIn(answer), "refused-pre-spend", { notLaunched: true });
 		throw error;
 	}
 }
@@ -615,7 +636,7 @@ async function prepare(
 	let hostInventory: HostInventorySnapshot | undefined = retry?.hostInventory;
 	try {
 		if (routeIndexes.length > 0) {
-			if (!hostInventory && root.protocol === 2 && !root.executionOnly && !task && root.hostExec?.isEnabled) {
+			if (!hostInventory && root.protocol === 2 && root.hostExec?.isEnabled) {
 				try {
 					const reply = await root.hostExec.inventory(signal);
 					hostInventory = {
@@ -654,7 +675,7 @@ async function prepare(
 						}
 						offers = [...offers, ...frozenHostOffers];
 					}
-					if (task) offers = offers.filter(offer => offer.pool && offer.credentials);
+					if (task) offers = offers.filter(offer => offer.pool && (offer.harness === "antigravity" || offer.credentials));
 					offersByAgent.set(policy.agentName, offers);
 				}
 				if (root.protocol === 2 && !retry) originals.set(spec.item, offers);
@@ -676,6 +697,8 @@ async function prepare(
 					(spec.request.perCallModel !== undefined ||
 						spec.request.taskClass !== undefined ||
 						spec.request.effort !== undefined ||
+						override?.model !== undefined ||
+						override?.taskClass !== undefined ||
 						override?.effort !== undefined)
 				) {
 					throw new ManagedRoutingError(
@@ -738,11 +761,13 @@ async function prepare(
 			) {
 				throw new ManagedRoutingError("The authorized request changed during replacement.");
 			}
+			const coordinatorEdited = !task && binding ? root.coordinatorEdited(binding) : false;
 			const payload = {
 				op: "dispatch",
 				root: rootId,
 				call,
 				attempt: number,
+				...(root.protocol === 2 && !task && coordinatorEdited ? { coordinatorEdited: true } : {}),
 				...(retry
 					? { retry: { previous: retry.previous.attempt, offers: items[0]!.offers.map(o => o.offer) } }
 					: {}),
@@ -880,7 +905,9 @@ async function prepare(
 		}
 		await awaitManagedCleanup(
 			authorizations.flatMap(authorization =>
-				authorization?.kind === "route" ? [settleHolds(root, authorization, "refused-pre-spend")] : [],
+				authorization?.kind === "route"
+					? [settleHolds(root, authorization, "refused-pre-spend", { notLaunched: true })]
+					: [],
 			),
 		);
 		throw error;
@@ -1047,6 +1074,7 @@ export async function reauthorizeManagedChild(args: {
 	const items: DispatchItemContext[] = [{ item, agent: prior.agent, offers: [offer] }];
 	const effort = prior.level === undefined ? undefined : POLICY_EFFORT[prior.level];
 	const { credentials: _credentials, ...wireOffer } = offer;
+	const reauthBinding = root.bindings.get(session.cwd);
 	const [authorization] = await dispatchDecisions(
 		root,
 		{
@@ -1054,6 +1082,7 @@ export async function reauthorizeManagedChild(args: {
 			root: rootId,
 			call,
 			attempt: 1,
+			...(root.protocol === 2 && reauthBinding && root.coordinatorEdited(reauthBinding) ? { coordinatorEdited: true } : {}),
 			...(root.protocol === 2 ? { continuation: true } : {}),
 			sessionHarness: "omp",
 			binding: dispatchBinding(root, session.cwd).wire,
@@ -1069,7 +1098,7 @@ export async function reauthorizeManagedChild(args: {
 		signal,
 	);
 	if (authorization!.level !== prior.level || authorization!.retry) {
-		await settleHolds(root, authorization!, "refused-pre-spend");
+		await settleHolds(root, authorization!, "refused-pre-spend", { notLaunched: true });
 		throw new ManagedRoutingError("A continuation requires the unchanged model and effort, without retry.");
 	}
 	root.children.set(childId, authorization!);

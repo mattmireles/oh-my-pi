@@ -2,8 +2,8 @@
  * Bidirectional host-execution bridge for native Antigravity subagents (Plan 094 Phase 2).
  *
  * Reuses `registerHostRequest` from `./host-request` so pending round trips settle at most once
- * and abort cleanly with an explicit `op: "cancel"` frame. Only enabled on paired protocol-2
- * chat workers (`!executionOnly`) after the host sends `host_exec_reply { state: "enabled", hostExec: 1, capToken }`.
+ * and abort cleanly with an explicit `op: "cancel"` frame. Enabled on paired protocol-2
+ * workers (including execution roots) after the host sends `host_exec_reply { state: "enabled", hostExec: 1, capToken }`.
  *
  * Cross-file callers: `rpc-mode.ts`, `task/managed/roots.ts`, `task/managed/dispatch.ts`,
  * `task/managed/host-exec-runner.ts`, `thread/executor-routing.ts`, `thread/services/executor.ts`.
@@ -128,6 +128,7 @@ export type RpcHostExecTerminalReply = {
 	status: "completed" | "failed" | "cancelled" | "interrupted";
 	spendPossible: boolean;
 	nativeSessionId?: string;
+	configuredRoute?: string;
 	rawStopReason?: string | null;
 	output?: string;
 	error?: string;

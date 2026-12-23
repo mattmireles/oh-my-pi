@@ -41,6 +41,7 @@ import {
 import { runSubagentFollowUpTurn, runSubprocess, subagentRunRequest } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { evalToolsEnabled } from "@oh-my-pi/pi-coding-agent/task/eval-tools";
 import { createCommitPrelude } from "@oh-my-pi/pi-coding-agent/commit/selective/prelude-definition";
+import { authorizationsFromAnswer } from "@oh-my-pi/pi-coding-agent/task/managed/authorization";
 import { createBeginPlanPhaseTool } from "@oh-my-pi/pi-coding-agent/task/managed/begin-plan-phase";
 import { runAuthorizedFollowUp } from "@oh-my-pi/pi-coding-agent/task/managed/dispatch";
 import { managedPolicyLimits } from "@oh-my-pi/pi-coding-agent/task/managed/policy";
@@ -1705,7 +1706,13 @@ describe.skipIf(!borgCheckoutPresent)(
 			const rootId = crypto.randomUUID();
 			await Bun.write(
 				storeDir.join(".borg/omp/sessions.json"),
-				JSON.stringify([{ ompSessionFile: `/fixture/date_${rootId}.jsonl`, modelId: "gpt-6.3-astra" }]),
+				JSON.stringify([
+					{
+						ompSessionFile: `/fixture/date_${rootId}.jsonl`,
+						modelId: ASTRA,
+						authorRoutes: [SOL_62],
+					},
+				]),
 			);
 			const fixture = (await Bun.file(path.join(BORG_FIXTURES, "model-preferences.json")).json()) as {
 				tasks: Array<{ id: string; tiers?: Record<string, string[]> }>;
@@ -1820,5 +1827,124 @@ describe.skipIf(!borgCheckoutPresent)(
 			expect(row.isError).toBe(false);
 			expect(sends(sonnet, opus, sol, glm, deepseek)).toBe(3);
 		}, 60_000);
+
+		it("omits coordinatorEdited when clean and sends coordinatorEdited: true after a direct parent edit in the bound phase", async () => {
+			const policyDir = await TempDir.create("omp-coord-edited-");
+			cleanups.push(() => policyDir.remove());
+			const script = policyDir.join("policy-v2.js");
+			const opsPath = policyDir.join("ops.jsonl");
+			const wrapper = policyDir.join("borg-policy-v2");
+			await Bun.write(
+				script,
+				`const fs = require("node:fs");
+(async () => {
+	const input = JSON.parse(await Bun.stdin.text());
+	fs.appendFileSync(${JSON.stringify(opsPath)}, JSON.stringify(input) + "\\n");
+	if (input.op === "settle") {
+		const state = input.outcome === "refused-pre-spend" ? "released" : input.outcome;
+		return process.stdout.write(JSON.stringify({ protocol: 2, hold: input.hold, state, changed: true }));
+	}
+	const decisions = input.items.map((item, i) => {
+		const offer = input.agents[item.agent].offers[0];
+		return {
+			item: item.item,
+			offer: offer.offer,
+			harness: offer.harness,
+			route: offer.route,
+			level: offer.levels.includes("medium") ? "medium" : offer.levels[0],
+			pool: offer.pool,
+			hold: "h-" + input.call + "-" + i,
+			holds: ["h-" + input.call + "-" + i],
+			class: "reviews",
+			tier: "B",
+			reason: "board-order",
+		};
+	});
+	process.stdout.write(JSON.stringify({ protocol: 2, decisions }));
+})();`,
+			);
+			await Bun.write(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+			await fs.chmod(wrapper, 0o755);
+
+			const sonnet = routeModel(SONNET);
+			const opus = routeModel(OPUS);
+			const h = await harness({
+				parent: opus,
+				models: [sonnet],
+				policyArgv: [wrapper, "--protocol", "2"],
+			});
+			const cwd = h.session.cwd;
+			const binding = {
+				cwd,
+				path: "README/Plans/098-test.md",
+				phase: 2,
+				digest: "d".repeat(64),
+				generation: 1,
+				ordinals: [1],
+			};
+			h.root!.bindPhase(binding, []);
+			const readDispatches = async () =>
+				(await Bun.file(opsPath).text())
+					.trim()
+					.split("\n")
+					.filter(Boolean)
+					.map(line => JSON.parse(line) as Record<string, unknown>)
+					.filter(op => op.op === "dispatch");
+
+			await h.runTask([{ name: "CleanReview", agent: "second-opinion-reviewer" }]);
+			expect((await readDispatches()).at(-1)?.coordinatorEdited).toBeUndefined();
+
+			h.root!.markCoordinatorEditedForPath(`${cwd}/src/index.ts`, cwd);
+			expect(h.root!.coordinatorEdited(binding)).toBe(true);
+
+			await h.runTask([{ name: "EditedReview", agent: "second-opinion-reviewer" }]);
+			expect((await readDispatches()).at(-1)?.coordinatorEdited).toBe(true);
+		}, 30_000);
 	},
 );
+
+describe("strict (harness, route) pairing", () => {
+	it("rejects an OMP offer carrying an acp: route", () => {
+		expect(() =>
+			authorizationsFromAnswer(
+				{
+					protocol: 2,
+					decisions: [
+						{
+							item: "0",
+							offer: "offer-bad",
+							harness: "omp",
+							route: "acp:antigravity/gemini-4-neon",
+							level: "medium",
+							pool: null,
+							hold: "h-1",
+							holds: ["h-1"],
+						},
+					],
+				},
+				{
+					root: "r1",
+					cwd: "/tmp/w",
+					call: "c1",
+					attempt: 1,
+					items: [
+						{
+							item: "0",
+							agent: "reviewer",
+							offers: [
+								{
+									offer: "offer-bad",
+									harness: "omp",
+									route: "acp:antigravity/gemini-4-neon",
+									displayName: "Bad",
+									levels: ["medium"],
+									pool: null,
+								},
+							],
+						},
+					],
+				},
+			),
+		).toThrow(/OMP offer has ACP route/);
+	});
+});

@@ -188,6 +188,8 @@ export interface HeldRow {
 export interface ManagedServedEvidence {
 	sessionId: string;
 	served: ServedRoute | null;
+	/** Pre-prompt readback route carried on cancelled native writers strictly for author exclusion. */
+	configuredRoute?: string;
 }
 
 /** How one attempt ended. `verified` is the only state that covers a plan row. */
@@ -201,5 +203,9 @@ export interface ManagedResultBlock {
 	chosen: { route: string; level?: string };
 	served: { route: string; level?: string } | null;
 	usage: "unknown" | { requests: number; input: number; output: number; cacheRead: number; cacheWrite: number };
+	/** Whether the attempt may have spent quota (false lets hosts clear pre-spend cancellations). */
+	spendPossible?: boolean;
+	/** Pre-prompt readback route carried on cancelled native writers strictly for author exclusion. */
+	configuredRoute?: string;
 	state: SettlementState;
 }

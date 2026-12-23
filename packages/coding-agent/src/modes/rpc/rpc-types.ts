@@ -60,11 +60,96 @@ export interface RpcManagedTaskParams {
 		agent: string;
 		task: string;
 		solutionSpace: string;
+		rows?: number[];
+		isolated?: boolean;
 		taskClass?: string;
 		model?: string;
 		effort?: "low" | "medium" | "high" | "max";
 	}>;
 }
+
+/** Host-written arming proof stored beside the durable execution root (`<sessionFile>.plan-phase.json`). */
+export interface RpcManagedPlanArmingProof {
+	canonicalCheckout: string;
+	planPath: string;
+	phase: number;
+	planTextHash: string;
+	managedTasks?: 2;
+	root?: string;
+	chatId?: string;
+	generation?: string;
+	nativeSessionId?: string;
+	origin?: string;
+}
+
+/** Private plan-phase commands on the dedicated execution root; never exposed as model tools. */
+export type RpcManagedPlanPhaseCommand =
+	| {
+			type: "managed_plan_phase";
+			id: string;
+			action: "begin";
+			handle?: string;
+			planPath: string;
+			phase: number;
+			planTextHash?: string;
+	  }
+	| {
+			type: "managed_plan_phase";
+			id: string;
+			action: "commit";
+			handle?: string;
+			subject: string;
+			planPath?: string;
+			phase?: number;
+			body?: string | string[];
+			fixes?: Array<number | string>;
+			paths?: string[];
+			noVerify?: boolean;
+			allowEmpty?: boolean;
+	  }
+	| {
+			type: "managed_plan_phase";
+			id: string;
+			action: "end";
+			handle?: string;
+	  }
+	| {
+			type: "rebind_managed_plan_phase";
+			id: string;
+			handle?: string;
+			planPath: string;
+			phase: number;
+			confirmPreviousExited: true;
+			planTextHash?: string;
+	  };
+
+/** Data returned by `managed_plan_phase` and host-only `rebind_managed_plan_phase`. */
+export type RpcManagedPlanPhaseResult =
+	| {
+			action: "begin" | "rebind";
+			path: string;
+			phase: number;
+			digest: string;
+			generation: number;
+			outstanding: number[];
+			paused?: string;
+			legacy: Array<{ ordinal: number; route: string; level?: string; evidence: string }>;
+	  }
+	| {
+			action: "commit";
+			sha: string;
+			subject: string;
+			paths: string[];
+			parent: string | null;
+			trailers: string[];
+			indexNotes: string[];
+	  }
+	| {
+			action: "end";
+			phases: number;
+			released: number;
+			abandoned: number;
+	  };
 
 /** The handle names a native invocation, not a transport request id or a reusable child name. */
 export interface RpcManagedTaskKey {
@@ -344,7 +429,7 @@ export interface RpcSessionState {
 	managedTasks?: 2;
 	/** Current loop-mode state; `null` when loop mode is off. */
 	loop: RpcLoopState | null;
-	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */
+	/** Host-executed cross-engine subagent protocol; enabled on paired protocol 2 workers (including execution roots). */
 	hostExec?: 1;
 }
 

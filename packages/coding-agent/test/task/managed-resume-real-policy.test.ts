@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createBeginPlanPhaseTool } from "@oh-my-pi/pi-coding-agent/task/managed/begin-plan-phase";
+import {
+	createBeginPlanPhaseTool,
+	executeBeginPlanPhase,
+} from "@oh-my-pi/pi-coding-agent/task/managed/begin-plan-phase";
 import { runPolicyOperation } from "@oh-my-pi/pi-coding-agent/task/managed/policy";
 import { ManagedRoot } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
 import { cleanupTempDirs, git, initRepo, tempDir } from "../helpers/tcodingagen38";
@@ -101,11 +104,21 @@ describe.skipIf(!existsSync(BORG_CLI))(`real Borg policy CLI, resumable claims (
 		expect(managed.unclaimedRows(same)).toEqual([]);
 		expect(managed.pauseReason(same, [1])).toMatch(/rebind/);
 
-		// The rebind abandons the dead worker's hold and starts the next generation, with the row claimable again.
-		const rebound = await begin(true);
+		// Host/API rebind without confirmedExit is refused while a live hold exists.
+		await expect(
+			executeBeginPlanPhase(managed, worktree, { path: PLAN, phase: 1, rebind: true }),
+		).rejects.toThrow(/confirmedExit|exited|confirm/i);
+
+		// Host-level rebind with confirmedExit abandons the dead worker's hold and starts the next generation.
+		const rebound = await executeBeginPlanPhase(managed, worktree, {
+			path: PLAN,
+			phase: 1,
+			rebind: true,
+			confirmedExit: true,
+		});
 		const next = managed.bindings.get(worktree)!;
 		expect(next.generation).toBe(2);
-		expect(rebound.details).toMatchObject({ outstanding: [1], generation: 2 });
+		expect(rebound).toMatchObject({ outstanding: [1], generation: 2 });
 		expect(managed.pauseReason(next, [1])).toBeUndefined();
 	}, 60_000);
 });

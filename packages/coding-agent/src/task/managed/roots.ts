@@ -10,6 +10,7 @@
  * non-replaceable attempt for it or Borg reports it held (`begin_plan_phase`); between the claim of a
  * batch and its journaled attempts the batch's rows sit in an in-memory in-flight set.
  */
+import * as path from "node:path";
 import type { FileLockHandle } from "@oh-my-pi/pi-utils/file-lock";
 import type { HostExecClient } from "../../modes/rpc/host-exec";
 import type { ToolSession } from "../../tools";
@@ -26,7 +27,7 @@ export class ManagedRoot {
 	readonly executionOnly: boolean;
 	/** Host-configured interactive chat model pin toggle (false for unattended runs). */
 	readonly allowChatModelPins: boolean;
-	/** Session-scoped host-execution bridge for native Antigravity subagents (absent on execution-only roots). */
+	/** Session-scoped host-execution bridge for native Antigravity subagents (enabled on protocol 2 roots). */
 	hostExec?: HostExecClient;
 	nativeTask?: object;
 	/** Active only between exclusive admission and terminal settlement in rpc-managed-tasks. */
@@ -188,6 +189,29 @@ export class ManagedRoot {
 		this.journal.unbind(cwd);
 	}
 
+	/** Record a direct parent edit in `cwd`'s bound phase, if any. */
+	markCoordinatorEdited(cwd: string): void {
+		const binding = this.journal.bindings.get(cwd);
+		if (binding) this.journal.markCoordinatorEdited(binding);
+	}
+
+	/** Record a direct parent edit affecting `filePath` against any bound phase whose worktree contains it. */
+	markCoordinatorEditedForPath(filePath: string, fallbackCwd: string): void {
+		const resolved = path.resolve(fallbackCwd, filePath);
+		for (const binding of this.journal.bindings.values()) {
+			const rootDir = path.resolve(binding.cwd);
+			const prefix = rootDir.endsWith(path.sep) ? rootDir : `${rootDir}${path.sep}`;
+			if (resolved === rootDir || resolved.startsWith(prefix)) {
+				this.journal.markCoordinatorEdited(binding);
+			}
+		}
+	}
+
+	/** Whether direct parent edits were recorded during `binding`'s phase. */
+	coordinatorEdited(binding: ManagedPhaseBinding): boolean {
+		return this.journal.coordinatorEdited(binding);
+	}
+
 	/**
 	 * Why the phase bound in `cwd` cannot be used yet: it was restored from the session journal and the
 	 * policy has not confirmed it (its held rows and generation are unknown), so row work and phase
@@ -338,7 +362,7 @@ export function managedRootSnapshot(rootSessionId: string | undefined): ManagedR
 				policy: root.policy,
 				...(root.executionOnly ? { executionOnly: true } : {}),
 				...(root.allowChatModelPins ? { allowChatModelPins: true as const } : {}),
-				...(root.hostExec?.isEnabled && !root.executionOnly ? { hasHostExec: true as const } : {}),
+				...(root.hostExec?.isEnabled ? { hasHostExec: true as const } : {}),
 			}
 		: undefined;
 }
@@ -347,20 +371,24 @@ export function managedRootSnapshot(rootSessionId: string | undefined): ManagedR
 export function adoptManagedRoot(snapshot: ManagedRootSnapshot): void {
 	const existing = managedRootById(snapshot.rootSessionId);
 	if (existing) {
-		if (snapshot.hasHostExec && !existing.executionOnly && !existing.hostExec) {
+		if (snapshot.hasHostExec && !existing.hostExec) {
 			existing.hostExec = workerHostExecFactory?.(snapshot.rootSessionId);
 		}
 		return;
 	}
 	const adopted = new ManagedRoot(snapshot.policy, snapshot.executionOnly, snapshot.allowChatModelPins === true);
-	if (snapshot.hasHostExec && !snapshot.executionOnly) {
+	if (snapshot.hasHostExec) {
 		adopted.hostExec = workerHostExecFactory?.(snapshot.rootSessionId);
 	}
 	adopted.adoptId(snapshot.rootSessionId);
 }
 
 /** Skills whose admitted user invocation arms plan execution on a managed root. */
-const PLAN_EXECUTION_SKILLS: Readonly<Record<string, true>> = { "execute-plan": true, "execute-plan-hardcore": true };
+const PLAN_EXECUTION_SKILLS: Readonly<Record<string, true>> = {
+	"execute-plan": true,
+	"execute-plan-hardcore": true,
+	"execute-plan-lite": true,
+};
 
 /**
  * Arm `root` for a delivered user invocation of `skillName` (RPC skill metadata, never message

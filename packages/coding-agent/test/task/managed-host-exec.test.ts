@@ -136,7 +136,7 @@ describe("hostExec RPC bridge & capability gating", () => {
 		expect(sent.at(-1)).toMatchObject({ op: "cancel", targetId: runReq.id, requestKey: "rk-1" });
 	});
 
-	it("advertises hostExec: 1 on v2 chat sessions only (never on managedTasks: 2 or unmanaged)", async () => {
+	it("advertises hostExec: 1 on v2 chat sessions and managedTasks: 2 execution roots (never on unmanaged)", async () => {
 		const home = createShardHome(
 			"http://127.0.0.1:1",
 			["task:", '  perCallModel: "on"', "  structured: false", "advisor:", "  enabled: false"].join("\n"),
@@ -165,7 +165,7 @@ describe("hostExec RPC bridge & capability gating", () => {
 		expect((chatState.data as Record<string, unknown>).hostExec).toBe(1);
 		await chatClient.stop();
 
-		// 2. Execution-only root (--managed-tasks 2) -> hostExec absent.
+		// 2. Execution-only root (--managed-tasks 2) -> hostExec: 1 on ready AND get_state.
 		const execClient = new ShardClient(home, {
 			mode: "rpc-ui",
 			extraArgs: [
@@ -183,9 +183,9 @@ describe("hostExec RPC bridge & capability gating", () => {
 		});
 		cleanups.push(() => (execClient.proc.exitCode === null ? execClient.stop() : undefined));
 		const execReady = await execClient.waitFor(frame => frame.type === "ready");
-		expect(execReady.hostExec).toBeUndefined();
+		expect(execReady.hostExec).toBe(1);
 		const execState = await execClient.request({ type: "get_state" });
-		expect((execState.data as Record<string, unknown>).hostExec).toBeUndefined();
+		expect((execState.data as Record<string, unknown>).hostExec).toBe(1);
 		await execClient.stop();
 
 		// 3. Unmanaged session -> hostExec absent.

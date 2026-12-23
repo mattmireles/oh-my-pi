@@ -250,23 +250,25 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 
 		const usage = reply.usage;
 		const tokens = usage ? usage.input + usage.output : 0;
-		const managedEvidence = reply.nativeSessionId
-			? {
-					sessionId: reply.nativeSessionId,
-					served: reply.served
-						? {
-								route: reply.served.route,
-								...(reply.served.level ? { level: reply.served.level } : {}),
-								...(reply.served.pool !== undefined ? { pool: reply.served.pool } : {}),
-								attestation: reply.served.attestation,
-								...(reply.served.rawStopReason !== undefined
-									? { rawStopReason: reply.served.rawStopReason }
-									: {}),
-								...(reply.served.isFallback !== undefined ? { isFallback: reply.served.isFallback } : {}),
-							}
-						: null,
-				}
-			: undefined;
+		const managedEvidence =
+			reply.nativeSessionId || reply.configuredRoute
+				? {
+						sessionId: reply.nativeSessionId ?? "",
+						served: reply.served
+							? {
+									route: reply.served.route,
+									...(reply.served.level ? { level: reply.served.level } : {}),
+									...(reply.served.pool !== undefined ? { pool: reply.served.pool } : {}),
+									attestation: reply.served.attestation,
+									...(reply.served.rawStopReason !== undefined
+										? { rawStopReason: reply.served.rawStopReason }
+										: {}),
+									...(reply.served.isFallback !== undefined ? { isFallback: reply.served.isFallback } : {}),
+								}
+							: null,
+						...(reply.configuredRoute ? { configuredRoute: reply.configuredRoute } : {}),
+					}
+				: undefined;
 
 		return {
 			index: options.index,

@@ -505,4 +505,18 @@ describe("managed phase commit gate", () => {
 		gate.reauthorize(grant);
 		expect(gate.servedPool()).toBeUndefined();
 	});
+
+	it("rejects carriage-return spoofed Model-Route trailers on phase commits", async () => {
+		const w = await setup({ rows: 1 });
+		const managed = w.open();
+		const binding = await w.bind(managed);
+		w.verify(managed, binding, [1]);
+		const before = await w.head();
+		const { id } = await w.draftId();
+		await expect(
+			w.call({ action: "commit", draft: id, subject: "feat: phase 3", body: "summary\rModel-Route: fake effort=low" }),
+		).rejects.toThrow(/Model-Route/);
+		expect(await w.head()).toBe(before);
+		w.detach();
+	});
 });

@@ -2117,10 +2117,20 @@ export async function runRootCommand(
 			if (parsedArgs.mode !== "rpc-shard") {
 				prepareExecutionDirectory(parsedArgs.sessionDir);
 				if (parsedArgs.resume) {
-					const stat = fsSync.lstatSync(parsedArgs.resume);
+					let stat: fsSync.Stats;
+					try {
+						stat = fsSync.lstatSync(parsedArgs.resume);
+					} catch {
+						throw new CliUsageError("Resume the exact managed execution file in this chat.");
+					}
 					if (
-						path.dirname(parsedArgs.resume) !== path.resolve(parsedArgs.sessionDir!) || !stat.isFile() ||
-						stat.uid !== process.getuid?.() || stat.nlink !== 1 || (stat.mode & 0o077)
+						typeof parsedArgs.resume !== "string" ||
+						fsSync.realpathSync(path.dirname(parsedArgs.resume)) !==
+							fsSync.realpathSync(path.resolve(parsedArgs.sessionDir!)) ||
+						!stat.isFile() ||
+						stat.uid !== process.getuid?.() ||
+						stat.nlink !== 1 ||
+						(stat.mode & 0o077)
 					) throw new CliUsageError("Resume the exact managed execution file in this chat.");
 				}
 			}
@@ -2397,11 +2407,23 @@ export async function runRootCommand(
 					),
 		);
 		const autoResumed = !explicitSessionSelection && parsedArgs.continue === true;
-		if (parsedArgs.managedTasks && parsedArgs.resume &&
-			(!sessionManager || sessionManager.getSessionFile() !== parsedArgs.resume ||
-				!sessionManager.getEntries().some(entry => entry.type === "custom" && entry.customType === "managed-execution") ||
-				fsSync.realpathSync(sessionManager.getCwd()) !== fsSync.realpathSync(cwd)))
-			throw new CliUsageError("The execution session or workspace changed.");
+		if (parsedArgs.managedTasks && parsedArgs.resume) {
+			let sessionMatches = false;
+			if (sessionManager && typeof parsedArgs.resume === "string" && sessionManager.getSessionFile()) {
+				try {
+					sessionMatches =
+						fsSync.realpathSync(sessionManager.getSessionFile()!) === fsSync.realpathSync(parsedArgs.resume) &&
+						sessionManager.getEntries().some(entry => entry.type === "custom" && entry.customType === "managed-execution") &&
+						!sessionManager.getEntries().some(entry => entry.type === "message" || entry.type === "custom_message") &&
+						fsSync.realpathSync(sessionManager.getCwd()) === fsSync.realpathSync(cwd);
+				} catch {
+					sessionMatches = false;
+				}
+			}
+			if (!sessionMatches) {
+				throw new CliUsageError("The execution session or workspace changed.");
+			}
+		}
 
 		/** Moves startup into a resumed session's recorded project, re-resolving its settings-derived scope. */
 		const adoptResumedProject = async (manager: SessionManager, recordedCwd: string | undefined) => {

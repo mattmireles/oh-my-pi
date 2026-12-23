@@ -112,8 +112,10 @@ export function managedResultBlock(
 	authorization: ManagedRouteAuthorization,
 	state: SettlementState,
 	result: Pick<SingleResult, "managedEvidence" | "requests" | "usage">,
+	spendPossible?: boolean,
 ): ManagedResultBlock {
 	const served = result.managedEvidence?.served;
+	const configuredRoute = result.managedEvidence?.configuredRoute;
 	const usage = result.usage;
 	return {
 		...authorization.decision,
@@ -129,6 +131,8 @@ export function managedResultBlock(
 						cacheWrite: usage.cacheWrite,
 					}
 				: "unknown",
+		...(spendPossible !== undefined ? { spendPossible } : {}),
+		...(configuredRoute ? { configuredRoute } : {}),
 		state,
 	};
 }

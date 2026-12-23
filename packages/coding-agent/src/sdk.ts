@@ -2222,6 +2222,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			options.systemJob
 		)
 			throw new Error("Managed task execution requires a persistent root without a parent model.");
+		const existingEntries = options.sessionManager.getEntries();
+		if (
+			existingEntries.length > 0 &&
+			(!existingEntries.some(entry => entry.type === "custom" && entry.customType === "managed-execution") ||
+				existingEntries.some(entry => entry.type === "message" || entry.type === "custom_message"))
+		) {
+			throw new Error("Managed task execution resume requires an empty managed-execution session.");
+		}
 		// Keep authorization and its live revocation in the same worker as the send gate.
 		options = {
 			...options,
@@ -3256,9 +3264,22 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			getFileMutationVersion: path => fileMutationVersions.get(path) ?? 0,
 			recordFileChange: change => {
 				const journal = changeJournal();
-				// Session artifacts (local:// plans, outputs) are never commit material.
-				if (!journal || change.path.startsWith(`${journal.dir}${path.sep}`)) return;
 				const owner = change.agent ?? journalAgent;
+				const artifactsDir = journal?.dir ?? session?.sessionManager?.getArtifactsDir();
+				const isArtifact = artifactsDir ? change.path.startsWith(`${artifactsDir}${path.sep}`) : false;
+				if (
+					managedRoot &&
+					!managedRoot.executionOnly &&
+					!isArtifact &&
+					owner.parent === undefined &&
+					owner.agent === journalAgent.agent &&
+					change.tool !== "task" &&
+					(change.observedSince !== undefined || change.before !== change.after)
+				) {
+					managedRoot.markCoordinatorEditedForPath(change.path, session?.sessionManager.getCwd() ?? cwd);
+				}
+				// Session artifacts (local:// plans, outputs) are never commit material.
+				if (!journal || isArtifact) return;
 				const input = {
 					agent: owner.agent,
 					parent: owner.parent,
@@ -6533,6 +6554,18 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// phases stay unconfirmed until begin_plan_phase binds them again).
 			managedRoot.attachSession(sessionManager);
 			managedRoot.attach(() => rootSession.sessionId);
+			if (!managedRoot.executionOnly) {
+				const unsubscribeEdits = rootSession.subscribe(event => {
+					if (
+						event.type === "tool_execution_end" &&
+						!event.isError &&
+						(event.toolName === "edit" || event.toolName === "write" || event.toolName === "ast_edit")
+					) {
+						managedRoot.markCoordinatorEdited(rootSession.sessionManager.getCwd());
+					}
+				});
+				session.addDisposer(unsubscribeEdits);
+			}
 			session.addDisposer(() => managedRoot.detach());
 			// /new and switchSession move the session onto another transcript: its journal is the one that counts.
 			session.registerSessionChangeCallback(() => managedRoot.attachSession(rootSession.sessionManager));

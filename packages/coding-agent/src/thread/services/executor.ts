@@ -26,7 +26,7 @@ export const executorThreadService: ThreadService = {
 		peer.link.handle("runFollowUpTurn", options => runSubagentFollowUpTurn(options));
 		peer.link.handle("hostExec", async (raw: MainHostExecRequest): Promise<MainHostExecResponse> => {
 			const root = managedRootById(raw.rootSessionId);
-			const hostExec = root?.executionOnly ? undefined : root?.hostExec;
+			const hostExec = root?.hostExec;
 			if (!hostExec?.isEnabled) {
 				throw new Error("Host execution is unavailable for this session.");
 			}

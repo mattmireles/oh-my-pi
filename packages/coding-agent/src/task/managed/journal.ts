@@ -57,6 +57,8 @@ export interface ManagedAttempt {
 	item: string;
 	/** The child session, once known. */
 	child?: string;
+	/** Child transcript file path (when known), retained for host-driven review recovery. */
+	childTranscript?: string;
 	/** The native registry identity reserved before execution, distinct from the served session id. */
 	agentId?: string;
 	/** Full provider route, harness and exact level the policy authorized. */
@@ -75,6 +77,7 @@ export interface AttemptSettlement {
 	state: SettlementState;
 	served?: ServedRoute | null;
 	child?: string;
+	childTranscript?: string;
 	reason?: string;
 }
 
@@ -137,6 +140,8 @@ export class ManagedJournal {
 	readonly #intents = new Map<string, ConsumptionIntent>();
 	/** Intent ids per phase, oldest first. */
 	readonly #phaseIntents = new Map<string, string[]>();
+	/** Phases where direct coordinator edits were observed (never cleared by rebind or restart). */
+	readonly #coordinatorEdited = new Set<string>();
 	/** Attempts created by this process: only these can still be running. */
 	readonly #live = new Set<string>();
 
@@ -154,6 +159,7 @@ export class ManagedJournal {
 		this.#rows.clear();
 		this.#intents.clear();
 		this.#phaseIntents.clear();
+		this.#coordinatorEdited.clear();
 		this.#live.clear();
 		for (const entry of store.getEntries()) {
 			if (!isRecord(entry) || entry.type !== "custom" || entry.customType !== MANAGED_JOURNAL_TYPE) continue;
@@ -199,9 +205,15 @@ export class ManagedJournal {
 				if (attempt) {
 					attempt.agentId = String(data.agentId);
 					attempt.child = String(data.child);
+					if (typeof data.childTranscript === "string" && data.childTranscript.length > 0) {
+						attempt.childTranscript = data.childTranscript;
+					}
 				}
 				return;
 			}
+			case "coordinator-edited":
+				this.#coordinatorEdited.add(String(data.phase));
+				return;
 			case "spent": {
 				const attempt = this.#attempts.get(String(data.id));
 				if (attempt) attempt.spent = true;
@@ -213,6 +225,9 @@ export class ManagedJournal {
 				attempt.state = data.state as SettlementState;
 				if (data.served !== undefined) attempt.served = data.served as ServedRoute | null;
 				if (typeof data.child === "string") attempt.child ??= data.child;
+				if (typeof data.childTranscript === "string" && data.childTranscript.length > 0) {
+					attempt.childTranscript ??= data.childTranscript;
+				}
 				if (typeof data.reason === "string") attempt.reason = data.reason;
 				return;
 			}
@@ -255,6 +270,17 @@ export class ManagedJournal {
 
 	setArmed(value: boolean): void {
 		if (this.#armed !== value) this.#record({ k: "armed", value });
+	}
+
+	/** Durably record that the coordinator edited files directly during `binding`'s phase. */
+	markCoordinatorEdited(binding: Pick<ManagedPhaseBinding, "cwd" | "path" | "phase" | "digest">): void {
+		const phase = phaseKey(binding);
+		if (!this.#coordinatorEdited.has(phase)) this.#record({ k: "coordinator-edited", phase });
+	}
+
+	/** Whether direct coordinator edits were observed during `binding`'s phase. */
+	coordinatorEdited(binding: Pick<ManagedPhaseBinding, "cwd" | "path" | "phase" | "digest">): boolean {
+		return this.#coordinatorEdited.has(phaseKey(binding));
 	}
 
 	/** Resolve once everything recorded so far is on disk; reject when the store latched a write failure. */
@@ -406,12 +432,18 @@ export class ManagedJournal {
 		return { ...attempt };
 	}
 
-	/** Bind both the registry handle and the child's actual native session before its first turn. */
-	async assignChild(id: string, agentId: string, child: string): Promise<void> {
+	/** Bind the registry handle, native session id, and optional transcript path before the first turn. */
+	async assignChild(id: string, agentId: string, child: string, childTranscript?: string): Promise<void> {
 		const attempt = this.#attempts.get(id);
 		if (!attempt || this.#stateOf(attempt) !== "active" || attempt.agentId || !child)
 			throw new ManagedRoutingError("This attempt cannot start another child.");
-		this.#record({ k: "child", id, agentId, child });
+		this.#record({
+			k: "child",
+			id,
+			agentId,
+			child,
+			...(childTranscript ? { childTranscript } : {}),
+		});
 		await this.durable();
 	}
 
@@ -434,6 +466,7 @@ export class ManagedJournal {
 			state: settlement.state,
 			...(settlement.served === undefined ? {} : { served: settlement.served }),
 			...(settlement.child === undefined ? {} : { child: settlement.child }),
+			...(settlement.childTranscript === undefined ? {} : { childTranscript: settlement.childTranscript }),
 			...(settlement.reason === undefined ? {} : { reason: settlement.reason }),
 		});
 		this.#live.delete(id);

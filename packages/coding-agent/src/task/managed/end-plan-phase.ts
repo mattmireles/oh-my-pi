@@ -14,6 +14,38 @@ import type { ManagedRoot } from "./roots";
 
 const endPlanPhaseSchema = type({});
 
+/** Shared phase-end implementation for `end_plan_phase` and the paired execution-root RPC. */
+export async function executeEndPlanPhase(
+	root: ManagedRoot,
+	signal?: AbortSignal,
+): Promise<{ phases: number; released: number; abandoned: number }> {
+	const bindings = [...root.bindings.values()];
+	// Revoke first, synchronously: a child awaiting startup then finds its attempt ended at the
+	// send gate, and no row can be claimed again, before the (awaited) hold releases below.
+	const ended = bindings.flatMap(binding => root.journal.endPhase(binding));
+	root.revoke(ended.map(attempt => attempt.id));
+	for (const binding of bindings) root.unbindPhase(binding.cwd);
+	root.disarm();
+	let abandoned = 0;
+	let released = 0;
+	await awaitManagedCleanup(
+		ended.map(attempt => {
+			if (signal?.aborted) {
+				return Promise.resolve();
+			}
+			if (attempt.spent) abandoned += attempt.holds.length;
+			else released += attempt.holds.length;
+			return settleHoldIds(
+				root,
+				attempt.holds,
+				attempt.spent ? "abandoned" : "refused-pre-spend",
+				attempt.spent ? { confirmedExit: true } : { notLaunched: true },
+			);
+		}),
+	);
+	return { phases: bindings.length, released, abandoned };
+}
+
 export function createEndPlanPhaseTool(root: ManagedRoot): CustomTool<typeof endPlanPhaseSchema> {
 	return {
 		name: "end_plan_phase",
@@ -23,23 +55,7 @@ export function createEndPlanPhaseTool(root: ManagedRoot): CustomTool<typeof end
 		loadMode: "essential",
 		approval: "read",
 		async execute() {
-			const bindings = [...root.bindings.values()];
-			// Revoke first, synchronously: a child awaiting startup then finds its attempt ended at the
-			// send gate, and no row can be claimed again, before the (awaited) hold releases below.
-			const ended = bindings.flatMap(binding => root.journal.endPhase(binding));
-			root.revoke(ended.map(attempt => attempt.id));
-			for (const binding of bindings) root.unbindPhase(binding.cwd);
-			root.disarm();
-			let abandoned = 0;
-			let released = 0;
-			await awaitManagedCleanup(
-				ended.map(attempt => {
-					if (attempt.spent) abandoned += attempt.holds.length;
-					else released += attempt.holds.length;
-					return settleHoldIds(root, attempt.holds, attempt.spent ? "abandoned" : "refused-pre-spend");
-				}),
-			);
-			const phases = bindings.length;
+			const { phases, released, abandoned } = await executeEndPlanPhase(root);
 			return {
 				content: [
 					{
