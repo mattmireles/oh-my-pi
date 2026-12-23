@@ -27,6 +27,7 @@
  */
 import type { VcsGitRepo } from "@oh-my-pi/pi-natives";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
+import { writePolicyRefusal } from "../write-policy";
 import type { CommitOutcome, CommitRequest } from "../../commit/selective/apply";
 import type { Draft } from "../../commit/selective/draft";
 import { legacyCoverageFromAnswer, phaseBindingFromAnswer } from "./begin-plan-phase";
@@ -177,6 +178,9 @@ export async function commitManagedPhase(args: {
 	commit: (request: CommitRequest) => Promise<CommitOutcome>;
 }): Promise<CommitOutcome> {
 	const { root, binding, draft, signal, commit } = args;
+	if (root.writePolicy === "read-only-strict") {
+		throw new ManagedRoutingError(writePolicyRefusal(root.writePolicy, "commit"));
+	}
 	const request = args.request;
 	assertNoRouteTrailer(request);
 	if (request.amend)

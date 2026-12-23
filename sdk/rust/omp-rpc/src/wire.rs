@@ -3528,6 +3528,9 @@ pub struct SessionState {
 	/// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
 	#[serde(rename = "managedRouting", default, skip_serializing_if = "Option::is_none")]
 	pub managed_routing: Option<i64>,
+	/// Enforced write posture from the trusted `--write-policy` launch flag.
+	#[serde(rename = "writePolicy", default, skip_serializing_if = "Option::is_none")]
+	pub write_policy: Option<SessionStateWritePolicy>,
 	/// Host-only execution protocol; absent on chat workers.
 	#[serde(rename = "managedTasks", default, skip_serializing_if = "Option::is_none")]
 	pub managed_tasks: Option<i64>,
@@ -4884,6 +4887,9 @@ pub struct ReadyEvent {
 	/// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
 	#[serde(rename = "managedRouting", default, skip_serializing_if = "Option::is_none")]
 	pub managed_routing: Option<i64>,
+	/// Enforced write posture from the trusted `--write-policy` launch flag.
+	#[serde(rename = "writePolicy", default, skip_serializing_if = "Option::is_none")]
+	pub write_policy: Option<ReadyEventWritePolicy>,
 	/// Host-only execution protocol; absent on chat workers.
 	#[serde(rename = "managedTasks", default, skip_serializing_if = "Option::is_none")]
 	pub managed_tasks: Option<i64>,
@@ -7084,6 +7090,27 @@ impl LoopStateState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SessionStateWritePolicy {
+	#[serde(rename = "read-write")]
+	ReadWrite,
+	#[serde(rename = "read-only-delegate")]
+	ReadOnlyDelegate,
+	#[serde(rename = "read-only-strict")]
+	ReadOnlyStrict,
+}
+
+impl SessionStateWritePolicy {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::ReadWrite => "read-write",
+			Self::ReadOnlyDelegate => "read-only-delegate",
+			Self::ReadOnlyStrict => "read-only-strict",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FileChangeStatus {
 	#[serde(rename = "created")]
 	Created,
@@ -7118,6 +7145,27 @@ impl LogoutAccountType {
 		match self {
 			Self::ApiKey => "api_key",
 			Self::Oauth => "oauth",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReadyEventWritePolicy {
+	#[serde(rename = "read-write")]
+	ReadWrite,
+	#[serde(rename = "read-only-delegate")]
+	ReadOnlyDelegate,
+	#[serde(rename = "read-only-strict")]
+	ReadOnlyStrict,
+}
+
+impl ReadyEventWritePolicy {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::ReadWrite => "read-write",
+			Self::ReadOnlyDelegate => "read-only-delegate",
+			Self::ReadOnlyStrict => "read-only-strict",
 		}
 	}
 }

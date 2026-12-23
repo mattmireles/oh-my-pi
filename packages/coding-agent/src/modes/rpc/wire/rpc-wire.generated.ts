@@ -631,6 +631,8 @@ export interface SessionState {
 	goal?: GoalModeState | null;
 	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
 	managedRouting?: number;
+	/** Enforced write posture from the trusted `--write-policy` launch flag. */
+	writePolicy?: "read-write" | "read-only-delegate" | "read-only-strict";
 	/** Host-only execution protocol; absent on chat workers. */
 	managedTasks?: number;
 	/** Loop mode; null when off. `/loop` switches it. */
@@ -1410,6 +1412,8 @@ export interface ReadyEvent {
 	supportsBashExcludeFromContext?: boolean;
 	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
 	managedRouting?: number;
+	/** Enforced write posture from the trusted `--write-policy` launch flag. */
+	writePolicy?: "read-write" | "read-only-delegate" | "read-only-strict";
 	/** Host-only execution protocol; absent on chat workers. */
 	managedTasks?: number;
 	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */

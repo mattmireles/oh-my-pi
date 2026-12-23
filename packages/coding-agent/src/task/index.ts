@@ -69,6 +69,7 @@ import {
 import { awaitManagedCleanup, discardPreparedSpawn, type PreparedManagedSpawn } from "./managed/dispatch";
 import { managedRootFor } from "./managed/roots";
 import { SPECIALIST_AGENTS } from "./managed/types";
+import { strictReadOnlyViolation } from "./write-policy";
 import { type SpawnPermit, SpawnRun } from "./spawn-run";
 import { type TaskLauncher, TaskLaunchSession } from "./speculative-launch";
 import type { TextTap } from "../job-widgets/text-tap";
@@ -1278,6 +1279,21 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		const spawnItems = plan.items;
 		const normalizedSpawnParams = spawnItems.map(item => spawnParamsFor(params, item, defaultAgent));
 		const evalToolNames = spawnItems.flatMap(item => item.tools ?? []);
+		if (this.session.writePolicy === "read-only-strict") {
+			for (const [index, item] of spawnItems.entries()) {
+				const agentName = normalizedSpawnParams[index]?.agent ?? defaultAgent;
+				if (item.tools && item.tools.length > 0) {
+					return createTaskModeError(
+						`Task execution failed: ${strictReadOnlyViolation(agentName, item.tools, false, undefined, item.tools)}`,
+					);
+				}
+				if (normalizedSpawnParams[index]?.isolated === true) {
+					return createTaskModeError(
+						`Task execution failed: ${strictReadOnlyViolation(agentName, undefined, true)}`,
+					);
+				}
+			}
+		}
 		if (evalToolNames.length > 0) {
 			if (this.session.getPlanModeState?.()?.enabled === true) {
 				return createTaskModeError("Task execution failed: Eval-defined tools are unavailable in plan mode.");

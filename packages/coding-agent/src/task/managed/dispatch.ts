@@ -38,6 +38,7 @@ import {
 	runReconciledPolicyOperation,
 } from "./policy";
 import { type ManagedRoot, managedRootFor } from "./roots";
+import { strictReadOnlyViolation } from "../write-policy";
 import {
 	type HoldOutcome,
 	type ManagedAuthorization,
@@ -587,6 +588,19 @@ async function prepare(
 		}
 		policies.push(spec.policy ?? (await deps.resolve(spec.request)));
 	}
+	if (root.writePolicy === "read-only-strict") {
+		for (const [index, spec] of specs.entries()) {
+			const policy = policies[index]!;
+			const violation = strictReadOnlyViolation(
+				policy.agentName,
+				policy.effectiveAgent.tools ?? policy.agent.tools,
+				spec.request.isolation?.requested === true || policy.isIsolated === true,
+				policy.effectiveAgent.spawns ?? policy.agent.spawns,
+				spec.request.customTools,
+			);
+			if (violation) throw new ManagedRoutingError(violation);
+		}
+	}
 	const { binding, wire: bindingWire } = dispatchBinding(root, cwd);
 	const authorizations: Array<ManagedAuthorization | undefined> = [];
 	const routeIndexes: number[] = [];
@@ -982,10 +996,21 @@ async function releaseSpawns(args: {
 		if (args.retry && (authorization.kind !== "route" || approval(policy) !== args.retry.approved)) {
 			throw new ManagedRoutingError("The hook-approved agent or its permissions changed before replacement.");
 		}
+		const hookPolicy = args.retry ? policy : await deps.runHook(request, policy, authorization.kind === "route");
+		if (root.writePolicy === "read-only-strict") {
+			const violation = strictReadOnlyViolation(
+				hookPolicy.agentName,
+				hookPolicy.effectiveAgent.tools ?? hookPolicy.agent.tools,
+				request.isolation?.requested === true || hookPolicy.isIsolated === true,
+				hookPolicy.effectiveAgent.spawns ?? hookPolicy.agent.spawns,
+				request.customTools,
+			);
+			if (violation) throw new ManagedRoutingError(violation);
+		}
 		prepared.push({
 			authorization,
 			...(selector ? { selector } : {}),
-			policy: args.retry ? policy : await deps.runHook(request, policy, authorization.kind === "route"),
+			policy: hookPolicy,
 			root,
 			releaseRows: rowRelease(index),
 			...(attempts[index] ? { attempt: attempts[index] } : {}),
@@ -1058,6 +1083,15 @@ export async function reauthorizeManagedChild(args: {
 		);
 	}
 	const policy = await deps.resolve({ session, invocationKind: "eval", assignment: "", agent: prior.agent });
+	if (root.writePolicy === "read-only-strict") {
+		const violation = strictReadOnlyViolation(
+			policy.agentName,
+			policy.effectiveAgent.tools ?? policy.agent.tools,
+			policy.isIsolated === true,
+			policy.effectiveAgent.spawns ?? policy.agent.spawns,
+		);
+		if (violation) throw new ManagedRoutingError(violation);
+	}
 	const offer = (await buildAgentOffers(session, policy, root.protocol === 2)).find(
 		candidate =>
 			candidate.route === prior.route &&

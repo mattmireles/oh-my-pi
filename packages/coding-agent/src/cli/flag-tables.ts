@@ -13,6 +13,7 @@ import { parseMotionMode } from "../config/motion-presets";
 import { parseSpinnerInterval } from "../config/spinner-interval";
 import { parseSubagentPolicy } from "../task/managed/policy-argv";
 import type { StructuredSubagentSchemaMode } from "../task/task-details";
+import { parseWritePolicy } from "../task/write-policy";
 import type { ApprovalMode } from "../tools/approval";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { Args, Mode } from "./args";
@@ -253,6 +254,10 @@ export const STRING_SETTERS: Record<string, StringSetter> = {
 	"--managed-tasks": (result, value) => {
 		if (value !== "2" || result.managedTasks !== undefined) throw new CliUsageError("Expected --managed-tasks 2 once.");
 		result.managedTasks = 2;
+	},
+	"--write-policy": (result, value) => {
+		if (result.writePolicy !== undefined) throw new CliUsageError("Expected --write-policy once.");
+		result.writePolicy = parseWritePolicy(value);
 	},
 };
 

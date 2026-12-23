@@ -2936,6 +2936,8 @@ type SessionState struct {
 	Goal *GoalModeState `json:"goal"`
 	// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
 	ManagedRouting *int64 `json:"managedRouting,omitempty"`
+	// Enforced write posture from the trusted `--write-policy` launch flag.
+	WritePolicy *SessionStateWritePolicy `json:"writePolicy,omitempty"`
 	// Host-only execution protocol; absent on chat workers.
 	ManagedTasks *int64 `json:"managedTasks,omitempty"`
 	// Loop mode; null when off. `/loop` switches it.
@@ -2993,6 +2995,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("contextUsage", &out.ContextUsage)
 	d.defaulted("goal", &out.Goal, `null`)
 	d.optional("managedRouting", &out.ManagedRouting)
+	d.optional("writePolicy", &out.WritePolicy)
 	d.optional("managedTasks", &out.ManagedTasks)
 	d.defaulted("loop", &out.Loop, `null`)
 	d.optional("hostExec", &out.HostExec)
@@ -3001,6 +3004,27 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	}
 	*v = out
 	return nil
+}
+
+type SessionStateWritePolicy string
+
+const (
+	SessionStateWritePolicyReadWrite        SessionStateWritePolicy = "read-write"
+	SessionStateWritePolicyReadOnlyDelegate SessionStateWritePolicy = "read-only-delegate"
+	SessionStateWritePolicyReadOnlyStrict   SessionStateWritePolicy = "read-only-strict"
+)
+
+func (v *SessionStateWritePolicy) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "SessionStateWritePolicy")
+	if err != nil {
+		return err
+	}
+	switch value := SessionStateWritePolicy(s); value {
+	case SessionStateWritePolicyReadWrite, SessionStateWritePolicyReadOnlyDelegate, SessionStateWritePolicyReadOnlyStrict:
+		*v = value
+		return nil
+	}
+	return unknownValue("SessionStateWritePolicy", s)
 }
 
 type PublishedShellJob struct {
@@ -5833,6 +5857,8 @@ type ReadyEvent struct {
 	SupportsBashExcludeFromContext *bool `json:"supportsBashExcludeFromContext,omitempty"`
 	// Managed subagent routing protocol version; present only when launched with `--subagent-policy`.
 	ManagedRouting *int64 `json:"managedRouting,omitempty"`
+	// Enforced write posture from the trusted `--write-policy` launch flag.
+	WritePolicy *ReadyEventWritePolicy `json:"writePolicy,omitempty"`
 	// Host-only execution protocol; absent on chat workers.
 	ManagedTasks *int64 `json:"managedTasks,omitempty"`
 	// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
@@ -5858,6 +5884,7 @@ func (v *ReadyEvent) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("maxReassembledFrameBytes", &out.MaxReassembledFrameBytes)
 	d.optional("supportsBashExcludeFromContext", &out.SupportsBashExcludeFromContext)
 	d.optional("managedRouting", &out.ManagedRouting)
+	d.optional("writePolicy", &out.WritePolicy)
 	d.optional("managedTasks", &out.ManagedTasks)
 	d.optional("hostExec", &out.HostExec)
 	d.optional("sessionId", &out.SessionID)
@@ -5872,6 +5899,27 @@ func (v *ReadyEvent) decodeFrom(raw map[string]json.RawMessage) error {
 func (v ReadyEvent) MarshalJSON() ([]byte, error) {
 	type plain ReadyEvent
 	return encodeObject(plain(v), `"type":"ready"`, nil)
+}
+
+type ReadyEventWritePolicy string
+
+const (
+	ReadyEventWritePolicyReadWrite        ReadyEventWritePolicy = "read-write"
+	ReadyEventWritePolicyReadOnlyDelegate ReadyEventWritePolicy = "read-only-delegate"
+	ReadyEventWritePolicyReadOnlyStrict   ReadyEventWritePolicy = "read-only-strict"
+)
+
+func (v *ReadyEventWritePolicy) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "ReadyEventWritePolicy")
+	if err != nil {
+		return err
+	}
+	switch value := ReadyEventWritePolicy(s); value {
+	case ReadyEventWritePolicyReadWrite, ReadyEventWritePolicyReadOnlyDelegate, ReadyEventWritePolicyReadOnlyStrict:
+		*v = value
+		return nil
+	}
+	return unknownValue("ReadyEventWritePolicy", s)
 }
 
 type PromptStatus string

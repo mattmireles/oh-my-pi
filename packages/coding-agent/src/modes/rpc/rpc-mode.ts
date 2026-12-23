@@ -135,6 +135,7 @@ import {
 import { rpcSessionMessage } from "../../session/message-identity";
 import { RpcSessionEventForwarder } from "./rpc-session-events";
 import { ManagedSkillArming, managedRootById } from "../../task/managed/roots";
+import { type WritePolicy, writePolicyRefusal } from "../../task/write-policy";
 import { RpcSessionSettleWatcher, watchedScheduledTurnProbe } from "./rpc-session-settle";
 import {
 	RpcSubagentRegistry,
@@ -142,6 +143,7 @@ import {
 	resolveOwnedLiveSubagent,
 	resolveOwnedResumableSubagent,
 	resolveOwnedRunningSubagent,
+	strictSubagentViolation,
 	transcriptEndsMidTurn,
 } from "./rpc-subagents";
 import type {
@@ -990,10 +992,12 @@ export function withSubagentCredentialSources(
 	});
 }
 
-/** Options of `steer_subagent`. */
+/** Options of `steer_subagent` and `message_subagent`. */
 export interface RpcSubagentDeliveryOptions {
 	/** Deliver only to a subagent that is mid-turn; never start a turn. */
 	onlyIfStreaming?: boolean;
+	/** Enforced write posture of the parent session. */
+	writePolicy?: WritePolicy;
 }
 
 /**
@@ -1054,8 +1058,13 @@ export async function handleRpcSteerSubagent(
 	options: RpcSubagentDeliveryOptions = {},
 ): Promise<string | undefined> {
 	const notRunning = notRunningError(subagentId);
+	const runningRef = resolveOwnedRunningSubagent(subagentRegistry, subagentId);
+	if (options.writePolicy === "read-only-strict" && runningRef) {
+		const violation = strictSubagentViolation(subagentId, runningRef);
+		if (violation) return violation;
+	}
 	// An agent an extension runs elsewhere takes the message through its bus receiver, as Agent Hub chat does.
-	if (resolveOwnedRunningSubagent(subagentRegistry, subagentId)?.runsElsewhere) {
+	if (runningRef?.runsElsewhere) {
 		try {
 			await sendOperatorMessage(subagentId, message, { lifecycle: AgentLifecycleManager.global() });
 			return undefined;
@@ -1134,16 +1143,26 @@ export async function handleRpcMessageSubagent(
 	subagentRegistry: Pick<RpcSubagentRegistry, "getSubagents" | "getTranscriptSessionFile" | "ensureKnown">,
 	subagentId: string,
 	message: string,
+	options: Pick<RpcSubagentDeliveryOptions, "writePolicy"> = {},
 ): Promise<string | undefined> {
 	// A subagent finished before this session was reopened is found in its journal tree, once.
 	await subagentRegistry.ensureKnown({ subagentId });
-	if (resolveOwnedLiveSubagent(subagentRegistry, subagentId)) {
-		const failure = await handleRpcSteerSubagent(subagentRegistry, subagentId, message);
+	const liveOwned = resolveOwnedLiveSubagent(subagentRegistry, subagentId);
+	if (liveOwned) {
+		if (options.writePolicy === "read-only-strict") {
+			const violation = strictSubagentViolation(subagentId, liveOwned.ref);
+			if (violation) return violation;
+		}
+		const failure = await handleRpcSteerSubagent(subagentRegistry, subagentId, message, options);
 		// Not running after bringing it live: it finished in the meantime. Resume it below.
 		if (failure !== notRunningError(subagentId)) return failure;
 	}
 	const candidate = resolveOwnedResumableSubagent(subagentRegistry, subagentId);
 	if (!candidate) return `Subagent not available: ${subagentId}`;
+	if (options.writePolicy === "read-only-strict") {
+		const violation = strictSubagentViolation(subagentId, candidate);
+		if (violation) return violation;
+	}
 	// A subagent parked from its journal (never adopted by this process) whose last turn never finished was still
 	// running when its engine stopped. It is not finished-and-idle, and waking it would resume half a turn: refuse,
 	// keep it readable. One this process ran and parked itself ended its turns here, however they ended (an error or
@@ -2068,6 +2087,7 @@ async function serveRpcSessionFlow(
 			supportsBashExcludeFromContext: true,
 			capabilities: { durableMessageIds: true, pendingInteractions: true, inputCancellation: true },
 			managedRouting: root?.protocol,
+			writePolicy: session.writePolicy,
 			...(hostExec ? { hostExec } : {}),
 			...(tasks && { managedTasks: 2, sessionId: session.sessionId, sessionFile: session.sessionFile }),
 		}),
@@ -3258,6 +3278,7 @@ async function serveRpcSessionFlow(
 					contextUsage: session.getContextUsage(),
 					goal: session.getGoalModeState() ?? null,
 					managedRouting: managedRootById(session.sessionId)?.protocol,
+					writePolicy: session.writePolicy,
 					...(hostExec ? { hostExec } : {}),
 					...(tasks && { managedTasks: 2 as const }),
 					loop: loopController.state,
@@ -3338,6 +3359,9 @@ async function serveRpcSessionFlow(
 			}
 
 			case "set_host_tools": {
+				if (session.writePolicy !== "read-write") {
+					return error(id, "set_host_tools", writePolicyRefusal(session.writePolicy, "set_host_tools"));
+				}
 				const tools = normalizeHostToolDefinitions(command.tools);
 				const rpcTools = hostToolBridge.setTools(tools);
 				await session.refreshRpcHostTools(rpcTools);
@@ -3490,6 +3514,7 @@ async function serveRpcSessionFlow(
 				}
 				const failure = await handleRpcSteerSubagent(subagentRegistry, command.subagentId, command.message, {
 					onlyIfStreaming: command.onlyIfStreaming,
+					writePolicy: session.writePolicy,
 				});
 				return failure ? error(id, "steer_subagent", failure) : success(id, "steer_subagent");
 			}
@@ -3504,7 +3529,9 @@ async function serveRpcSessionFlow(
 				if (typeof command.message !== "string" || !command.message.trim()) {
 					return error(id, "message_subagent", "`message` is required for message_subagent.");
 				}
-				const failure = await handleRpcMessageSubagent(subagentRegistry, command.subagentId, command.message);
+				const failure = await handleRpcMessageSubagent(subagentRegistry, command.subagentId, command.message, {
+					writePolicy: session.writePolicy,
+				});
 				return failure ? error(id, "message_subagent", failure) : success(id, "message_subagent");
 			}
 
@@ -3638,6 +3665,9 @@ async function serveRpcSessionFlow(
 			// =================================================================
 
 			case "bash": {
+				if (session.writePolicy !== "read-write") {
+					return error(id, "bash", writePolicyRefusal(session.writePolicy, "bash"));
+				}
 				// Reject rather than coerce: a falsy non-boolean such as `null` would silently share the output.
 				if (command.excludeFromContext !== undefined && typeof command.excludeFromContext !== "boolean") {
 					return error(id, "bash", "excludeFromContext must be a boolean");
@@ -3704,6 +3734,14 @@ async function serveRpcSessionFlow(
 			// Borg's Files changed card, Undo and "rewind conversation and code" (file-history.ts).
 			case "get_file_changes":
 			case "revert_file_changes": {
+				// `read-only-delegate` keeps host-driven `revert_file_changes` and delegated-writer plan flows while the parent LLM has zero mutating tools.
+				if (command.type === "revert_file_changes" && session.writePolicy === "read-only-strict") {
+					return error(
+						id,
+						"revert_file_changes",
+						writePolicyRefusal(session.writePolicy, "revert_file_changes"),
+					);
+				}
 				if (typeof command.sinceMs !== "number" || !Number.isFinite(command.sinceMs)) {
 					return error(id, command.type, "sinceMs must be a number");
 				}

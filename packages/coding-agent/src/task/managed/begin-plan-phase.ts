@@ -14,6 +14,7 @@ import type { CustomTool } from "../../extensibility/custom-tools/types";
 import description from "../../prompts/tools/begin-plan-phase.md" with { type: "text" };
 import { ManagedRoutingError, runPolicyOperation } from "./policy";
 import type { ManagedRoot } from "./roots";
+import { writePolicyRefusal } from "../write-policy";
 import type { HeldRow, ManagedLegacyCoverage, ManagedPhaseBinding } from "./types";
 
 const beginPlanPhaseSchema = type({
@@ -161,6 +162,9 @@ export async function executeBeginPlanPhase(
 	params: { path: string; phase: number; rebind?: boolean; confirmedExit?: boolean },
 	signal?: AbortSignal,
 ): Promise<BeginPlanPhaseOutcome> {
+	if (root.writePolicy === "read-only-strict") {
+		throw new ManagedRoutingError(writePolicyRefusal(root.writePolicy, "begin_plan_phase"));
+	}
 	// Managed-blocked: refused with the host's reason before anything else (`argv()` throws it).
 	const argv = root.argv();
 	const active = root.bindings.get(cwd);

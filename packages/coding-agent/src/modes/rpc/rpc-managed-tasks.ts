@@ -18,6 +18,14 @@ import { executeEndPlanPhase } from "../../task/managed/end-plan-phase";
 import { ManagedRoutingError } from "../../task/managed/policy";
 import type { ManagedRoot } from "../../task/managed/roots";
 import { isTaskToolDetails, type SingleResult } from "../../task/task-details";
+import {
+	strictReadOnlyViolation,
+	unwrapQuarantinedHarnessId,
+	WRITE_POLICIES,
+	writePolicyRank,
+	writePolicyRefusal,
+	type WritePolicy,
+} from "../../task/write-policy";
 import type {
 	RpcImportExternalFileChangesResult,
 	RpcManagedPlanArmingProof,
@@ -585,6 +593,9 @@ export class RpcManagedTasks {
 	}
 
 	async #handleRevertFileChanges(frame: Record<string, unknown>) {
+		if (this.#root.writePolicy === "read-only-strict") {
+			throw new ManagedRoutingError(writePolicyRefusal(this.#root.writePolicy, "revert_file_changes"));
+		}
 		if (!onlyKeys(frame, ALLOWED_REVERT_FILE_CHANGES_KEYS)) {
 			throw new ManagedRoutingError("Invalid revert_file_changes request.");
 		}
@@ -606,6 +617,9 @@ export class RpcManagedTasks {
 	}
 
 	async #handleImportExternalFileChanges(frame: Record<string, unknown>): Promise<RpcImportExternalFileChangesResult> {
+		if (this.#root.writePolicy === "read-only-strict") {
+			throw new ManagedRoutingError(writePolicyRefusal(this.#root.writePolicy, "import_external_file_changes"));
+		}
 		if (
 			!onlyKeys(frame, ALLOWED_IMPORT_EXTERNAL_KEYS) ||
 			!nonempty(frame.checkout) ||
@@ -999,12 +1013,29 @@ export class RpcManagedTasks {
 			} catch {
 				throw new ManagedRoutingError("Inactive managed task lease.");
 			}
+			const unwrappedHarness = nonempty(row.harnessId)
+				? unwrapQuarantinedHarnessId(row.harnessId)
+				: undefined;
+			const rowWritePolicy = row.writePolicy;
+			const declaredWritePolicy: WritePolicy | undefined =
+				rowWritePolicy === undefined || rowWritePolicy === null
+					? undefined
+					: WRITE_POLICIES.find(candidate => candidate === rowWritePolicy);
+			const invalidDeclaredWritePolicy =
+				rowWritePolicy !== undefined && rowWritePolicy !== null && declaredWritePolicy === undefined;
+			const rootRank = writePolicyRank(this.#root.writePolicy);
+			const quarantineMismatch =
+				invalidDeclaredWritePolicy ||
+				(unwrappedHarness?.writePolicy !== undefined &&
+					rootRank < writePolicyRank(unwrappedHarness.writePolicy)) ||
+				(declaredWritePolicy !== undefined && rootRank < writePolicyRank(declaredWritePolicy));
 			if (
 				matches.length !== 1 || row.id !== chatId ||
-				!nonempty(row.harnessId) || !row.harnessId.startsWith("acp:") ||
+				!unwrappedHarness || !unwrappedHarness.harnessId.startsWith("acp:") ||
+				quarantineMismatch ||
 				!nonempty(row.acpSessionId) ||
 				realRowCwd !== realCwd ||
-				!isRecord(live) || !nonempty(live.origin) || row.harnessId !== `acp:${live.origin}` ||
+				!isRecord(live) || !nonempty(live.origin) || unwrappedHarness.harnessId !== `acp:${live.origin}` ||
 				live.root !== session.sessionId || live.sessionFile !== file ||
 				!nonempty(live.nativeSessionId) || row.acpSessionId !== live.nativeSessionId ||
 				!nonempty(live.generation)
@@ -1096,6 +1127,9 @@ export class RpcManagedTasks {
 	#preparePlanPhase(frame: Record<string, unknown>): (signal: AbortSignal) => Promise<RpcManagedPlanPhaseResult> {
 		const action = frame.action;
 		if (action === "begin") {
+			if (this.#root.writePolicy === "read-only-strict") {
+				throw new ManagedRoutingError(writePolicyRefusal(this.#root.writePolicy, "begin_plan_phase"));
+			}
 			if (
 				!onlyKeys(frame, ALLOWED_BEGIN_KEYS) ||
 				!isCanonicalPlanPath(frame.planPath) ||
@@ -1106,6 +1140,9 @@ export class RpcManagedTasks {
 			return signal => this.#runBeginOrRebind(cmd.planPath, cmd.phase, cmd.planTextHash, false, signal);
 		}
 		if (action === "commit") {
+			if (this.#root.writePolicy === "read-only-strict") {
+				throw new ManagedRoutingError(writePolicyRefusal(this.#root.writePolicy, "commit"));
+			}
 			if (
 				!onlyKeys(frame, ALLOWED_COMMIT_KEYS) ||
 				!nonempty(frame.subject) ||
@@ -1133,6 +1170,7 @@ export class RpcManagedTasks {
 			return signal => this.#runCommit(cmd, request, signal);
 		}
 		if (action === "end") {
+			// `end` is cleanup/unlock-only (revokes attempts, unbinds phases, disarms root, settles holds; zero file or git mutation).
 			if (!onlyKeys(frame, ALLOWED_END_KEYS)) {
 				throw new ManagedRoutingError("Invalid managed_plan_phase end request.");
 			}
@@ -1142,6 +1180,9 @@ export class RpcManagedTasks {
 	}
 
 	#prepareRebindPlanPhase(frame: Record<string, unknown>): (signal: AbortSignal) => Promise<RpcManagedPlanPhaseResult> {
+		if (this.#root.writePolicy === "read-only-strict") {
+			throw new ManagedRoutingError(writePolicyRefusal(this.#root.writePolicy, "begin_plan_phase"));
+		}
 		if (
 			!onlyKeys(frame, ALLOWED_REBIND_KEYS) ||
 			!isCanonicalPlanPath(frame.planPath) ||
@@ -1310,6 +1351,13 @@ export class RpcManagedTasks {
 		const { params } = command;
 		const digest = digestOf(params);
 		if (digest !== call.digest) throw new Error("Conflicting managed task.");
+		if (this.#root.writePolicy === "read-only-strict") {
+			for (const task of params.tasks) {
+				if (task.isolated === true) {
+					throw new ManagedRoutingError(strictReadOnlyViolation(task.agent, undefined, true)!);
+				}
+			}
+		}
 		const toolParams: RpcManagedTaskParams = {
 			context: params.context,
 			tasks: params.tasks.map(({ agent, task, solutionSpace, rows, isolated }) => ({

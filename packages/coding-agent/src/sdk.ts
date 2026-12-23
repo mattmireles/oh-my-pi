@@ -352,6 +352,10 @@ import { createEndPlanPhaseTool } from "./task/managed/end-plan-phase";
 import { createSwitchWorktreeTool } from "./task/managed/worktree-switch";
 import type { SubagentPolicy } from "./task/managed/policy-argv";
 import { ManagedRoot, managedRootById } from "./task/managed/roots";
+import {
+	allowedToolsForWritePolicy,
+	type WritePolicy,
+} from "./task/write-policy";
 import { managedChildSessionOptions } from "./task/managed/session";
 import type { ManagedAuthorization } from "./task/managed/types";
 import { AgentOutputManager } from "./task/output-manager";
@@ -821,6 +825,10 @@ export interface CreateAgentSessionOptions {
 	managedTasks?: 2;
 	/** Interactive chat model pin toggle; forced false on unattended runs. */
 	allowChatModelPins?: boolean;
+	/** Enforced parent/child write posture from the trusted `--write-policy` launch flag. */
+	writePolicy?: WritePolicy;
+	/** True when this session is a child spawned under a `read-only-strict` parent (excludes `task`). */
+	isStrictReadOnlyChild?: boolean;
 	/**
 	 * A system job (a `/security` scan): its spawns keep their own model policy outside managed routing,
 	 * even inside a managed root's tree (plan Mode table: system jobs keep their existing policies).
@@ -2208,9 +2216,34 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	// launched with a policy becomes a managed root and gets `begin_plan_phase`.
 	const managedChildOptions = managedChildSessionOptions(options);
 	if (managedChildOptions) options = managedChildOptions;
+	const isTopLevelRoot = !managedChildOptions && !(options.taskDepth ?? 0) && !options.parentTaskPrefix;
+	const writePolicy: WritePolicy =
+		options.writePolicy === "read-only-strict"
+			? "read-only-strict"
+			: isTopLevelRoot
+				? (options.writePolicy ?? "read-write")
+				: "read-write";
+	const isStrictReadOnlyChild = !isTopLevelRoot && writePolicy === "read-only-strict";
+	const isReadOnlyLocked =
+		writePolicy === "read-only-strict" || (isTopLevelRoot && writePolicy === "read-only-delegate");
+	const readOnlyParent = isReadOnlyLocked;
+	const allowedToolSet = isReadOnlyLocked ? allowedToolsForWritePolicy(writePolicy, isStrictReadOnlyChild) : null;
+	// Under a read-only lock, `restrictToolNames` is forced true, where `createTools`
+	// interprets `undefined` as `[]`. Default to the positive allowlist when omitted,
+	// and intersect explicit lists so disallowed names are dropped before construction.
+	const effectiveToolNames = allowedToolSet
+		? options.toolNames
+			? normalizeToolNames(options.toolNames).filter(name => allowedToolSet.has(name))
+			: [...allowedToolSet]
+		: options.toolNames;
 	const managedRoot =
-		options.subagentPolicy && !managedChildOptions && !(options.taskDepth ?? 0) && !options.parentTaskPrefix
-			? new ManagedRoot(options.subagentPolicy, options.managedTasks === 2, options.allowChatModelPins === true)
+		options.subagentPolicy && isTopLevelRoot
+			? new ManagedRoot(
+					options.subagentPolicy,
+					options.managedTasks === 2,
+					options.allowChatModelPins === true,
+					writePolicy,
+				)
 			: undefined;
 	if (options.managedTasks) {
 		if (
@@ -2240,7 +2273,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				throw new Error("An execution root cannot send a model request.");
 			},
 		};
-	} else if (managedRoot) {
+	} else if (managedRoot && !readOnlyParent) {
 		const interactive = options.hasUI === true || options.interactivePrompts === true;
 		options = {
 			...options,
@@ -2973,16 +3006,17 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	let session!: AgentSession;
 	let hasSession = false;
 	let hasRegistered = false;
-	const restrictToolNames = options.restrictToolNames === true;
+	const restrictToolNames = isReadOnlyLocked || options.restrictToolNames === true;
 	// Unrestricted sessions always admit extension tools; restricted ones only on opt-in.
-	const allowRestrictedExtensionTools = restrictToolNames && options.allowRestrictedExtensionTools === true;
-	const admitsExtensionTools = !restrictToolNames || allowRestrictedExtensionTools;
+	const allowRestrictedExtensionTools =
+		!readOnlyParent && restrictToolNames && options.allowRestrictedExtensionTools === true;
+	const admitsExtensionTools = !readOnlyParent && (!restrictToolNames || allowRestrictedExtensionTools);
 	// The session tree shares one cost gate: a subagent is given its parent's; a root
 	// session owns one that follows its session file. Read it per request, so a request
 	// lands on the gate of the session file it was sent for.
 	const currentCostGate = (): CostGateApi | undefined => session?.costGate ?? options.costGate;
-	const enableLsp = options.enableLsp ?? !restrictToolNames;
-	const lspReadOnly = options.lspReadOnly ?? restrictToolNames;
+	const enableLsp = readOnlyParent ? false : (options.enableLsp ?? !restrictToolNames);
+	const lspReadOnly = readOnlyParent ? true : (options.lspReadOnly ?? restrictToolNames);
 	// Every root owns its jobs and delivery sinks, even when another root is live.
 	// Children use the exact manager passed by their parent; the singleton remains
 	// only a legacy pointer to whichever root first installed it, never a routing fallback.
@@ -3153,7 +3187,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			},
 			restrictToolNames,
 			allowRestrictedExtensionTools,
+			writePolicy,
 			get hasEditTool() {
+				if (allowedToolSet) return false;
 				if (options.hasEditTool !== undefined) return options.hasEditTool;
 				const requestedToolNames = options.toolNames ? normalizeToolNames(options.toolNames) : undefined;
 				return restrictToolNames
@@ -3378,7 +3414,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		let mcpNamespaces: MCPEvalNamespaceCatalog | undefined;
 		let initialEvalBoundToolNames: readonly string[] = [];
 		const getEvalPreludes = (): readonly EvalPreludeDefinition[] => {
-			if (restrictToolNames || !toolRegistry.has("eval") || !activeToolNames.has("eval")) return [];
+			if (readOnlyParent || restrictToolNames || !toolRegistry.has("eval") || !activeToolNames.has("eval")) return [];
 			const builtins: EvalPreludeDefinition[] = [];
 			if (cfgBrowserEnabled.get(settings)) {
 				browserPrelude ??= createBrowserPrelude(toolSession);
@@ -3467,7 +3503,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			"createAllTools",
 			createTools,
 			toolSession,
-			options.toolNames,
+			effectiveToolNames,
 			nativeJudgeAbsence && {
 				resolveAutoFind: async () => {
 					if (stillRulesOutNativeJudge()) return false;
@@ -3485,7 +3521,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 
 		// Restricted sessions cannot inherit or discover MCP capabilities.
 		const mcpServers = options.mcpServers;
-		const enableMCP = !restrictToolNames && (options.enableMCP ?? true) && mcpServers?.length !== 0;
+		const enableMCP =
+			!readOnlyParent && !restrictToolNames && (options.enableMCP ?? true) && mcpServers?.length !== 0;
 		// Daemon-hosted MCP servers (see mcp/host/contract.ts). The mode is process
 		// state read whenever a server is attached, so like the shared-LSP mode below
 		// only a session that binds process state holds it, until disposed. Taken
@@ -4601,13 +4638,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// keeps its name: the proxy is dropped rather than registered as a loser
 		// whose manager classification would let a refresh replace the winner.
 		const explicitCustomTools =
-			restrictToolNames && options.allowRestrictedCustomTools !== true
+			readOnlyParent || (restrictToolNames && options.allowRestrictedCustomTools !== true)
 				? []
 				: (options.customTools?.filter(tool => !isLegacyBuiltinToolDefinition(tool)) ?? []);
 		const explicitCustomToolNames = new Set(explicitCustomTools.map(tool => tool.name));
-		const sdkMcpTools = restrictToolNames
-			? []
-			: (options.mcpTools ?? []).filter(tool => !explicitCustomToolNames.has(tool.name));
+		const sdkMcpTools =
+			readOnlyParent || restrictToolNames
+				? []
+				: (options.mcpTools ?? []).filter(tool => !explicitCustomToolNames.has(tool.name));
 		initialMcpManagerTools.push(...sdkMcpTools);
 		const sdkCustomTools = [...sdkMcpTools, ...explicitCustomTools];
 		const sdkCustomToolNames = new Set(sdkCustomTools.map(tool => tool.name));
@@ -4644,7 +4682,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		for (const [name, tool] of toolRegistry) {
 			nativeToolsByName.set(name, tool);
 		}
-		if (!restrictToolNames && !toolRegistry.has("goal") && cfgGoalEnabled.get(settings)) {
+		if (!readOnlyParent && !restrictToolNames && !toolRegistry.has("goal") && cfgGoalEnabled.get(settings)) {
 			const goalTool = await logger.time("createTools:goal:session", HIDDEN_TOOLS.goal, toolSession);
 			if (goalTool) {
 				const wrapped = wrapToolWithMetaNotice(goalTool);
@@ -4660,7 +4698,16 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// Expose the native built-ins to same-tool `ctx.invokeTool` on re-registered tools. Set after
 		// the override loop so the map holds the natives, not the extension replacements. The context
 		// factory is the loop's own tool context, so a delegated native call sees ordinary session state.
+		if (allowedToolSet) {
+			for (const name of [...nativeToolsByName.keys()]) {
+				if (!allowedToolSet.has(name)) nativeToolsByName.delete(name);
+			}
+			for (const name of [...toolRegistry.keys()]) {
+				if (!allowedToolSet.has(name)) toolRegistry.delete(name);
+			}
+		}
 		extensionRunner.setNativeToolResolver(name => {
+			if (allowedToolSet && !allowedToolSet.has(name)) return undefined;
 			const tool = nativeToolsByName.get(name);
 			return tool ? { tool, makeContext: () => toolContextStore.getContext() } : undefined;
 		});
@@ -4691,7 +4738,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const reconcileSettingsGatedCustomTools = async (): Promise<{ added: Tool[]; removed: string[] }> => {
 			const added: Tool[] = [];
 			const removed: string[] = [];
-			if (restrictToolNames) return { added, removed };
+			if (readOnlyParent || restrictToolNames) return { added, removed };
 			const wanted: CustomTool[] = [];
 			// Image generation also honors an explicit tool whitelist: custom tools are
 			// force-activated, so `--no-tools` or a list without `generate_image` must
@@ -4751,7 +4798,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		let goalRegistration: Promise<boolean> | undefined;
 		const ensureGoalRegistered = (): Promise<boolean> => {
 			if (toolRegistry.has("goal")) return Promise.resolve(true);
-			if (restrictToolNames || !cfgGoalEnabled.get(settings)) return Promise.resolve(false);
+			if (readOnlyParent || restrictToolNames || !cfgGoalEnabled.get(settings)) return Promise.resolve(false);
 			goalRegistration ??= (async () => {
 				const goalTool = await logger.time("createTools:goal:session", HIDDEN_TOOLS.goal, toolSession);
 				if (!goalTool || toolRegistry.has("goal")) return toolRegistry.has("goal");
@@ -4791,6 +4838,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const reconcileSettingsGatedTools = async (
 			isBuiltIn: (name: string) => boolean,
 		): Promise<SettingsGatedToolDelta> => {
+			if (isReadOnlyLocked) return { added: [], removed: [], toolCommands: undefined };
 			const plan = await resolveBuiltinToolPlan(toolSession, options.toolNames);
 			const planned = new Set(plan.names);
 			const explicitToolNames = options.toolNames ? new Set(normalizeToolNames(options.toolNames)) : undefined;
@@ -5415,17 +5463,24 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 
 		// Custom tools and extension-registered tools are always included
 		// unless the effective registry winner is hidden / defaultInactive. Restricted callers own the list.
-		const alwaysInclude: string[] = restrictToolNames
-			? []
-			: [
-					...sdkCustomTools.map(t => t.name),
-					...registeredTools.map(t => t.definition.name),
-					...settingsGatedCustomEntries.keys(),
-				].filter(name => !defaultInactiveToolNames.has(name));
+		const alwaysInclude: string[] =
+			readOnlyParent || restrictToolNames
+				? []
+				: [
+						...sdkCustomTools.map(t => t.name),
+						...registeredTools.map(t => t.definition.name),
+						...settingsGatedCustomEntries.keys(),
+					].filter(name => !defaultInactiveToolNames.has(name));
 		for (const name of alwaysInclude) {
 			if (toolRegistry.has(name) && !initialToolNames.includes(name)) {
 				initialToolNames.push(name);
 			}
+		}
+		if (allowedToolSet) {
+			for (const name of [...toolRegistry.keys()]) {
+				if (!allowedToolSet.has(name)) toolRegistry.delete(name);
+			}
+			initialToolNames = initialToolNames.filter(name => allowedToolSet.has(name));
 		}
 		initialToolNames = presentationOrder(initialToolNames, builtInRegistryToolNames);
 
@@ -6451,24 +6506,28 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					}
 				: undefined,
 			restrictToolNames,
+			writePolicy,
+			isStrictReadOnlyChild,
 			allowRestrictedExtensionTools,
-			memoryEnabled: !restrictToolNames,
+			memoryEnabled: !readOnlyParent && !restrictToolNames,
 			memoryAgentDir: agentDir,
 			memoryTaskDepth: taskDepth,
-			createMemoryTools: restrictToolNames
-				? undefined
-				: async () => {
-						const tools = await Promise.all(
-							MEMORY_BACKEND_TOOL_NAMES.map(name => BUILTIN_TOOLS[name](toolSession)),
-						);
-						return tools.filter((tool): tool is AgentTool => tool !== null);
-					},
-			createThinkTool: async () => (await HIDDEN_TOOLS.think(toolSession)) ?? null,
-			createVideoReadTool: restrictToolNames
-				? undefined
-				: async () => (await HIDDEN_TOOLS.video_read(toolSession)) ?? null,
+			createMemoryTools:
+				readOnlyParent || restrictToolNames
+					? undefined
+					: async () => {
+							const tools = await Promise.all(
+								MEMORY_BACKEND_TOOL_NAMES.map(name => BUILTIN_TOOLS[name](toolSession)),
+							);
+							return tools.filter((tool): tool is AgentTool => tool !== null);
+						},
+			createThinkTool: readOnlyParent ? undefined : async () => (await HIDDEN_TOOLS.think(toolSession)) ?? null,
+			createVideoReadTool:
+				readOnlyParent || restrictToolNames
+					? undefined
+					: async () => (await HIDDEN_TOOLS.video_read(toolSession)) ?? null,
 			createVibeTools:
-				(options.taskDepth ?? 0) === 0 && !options.parentTaskPrefix
+				!readOnlyParent && (options.taskDepth ?? 0) === 0 && !options.parentTaskPrefix
 					? () => {
 							const { createVibeTools } = require("./tools/vibe") as typeof import("./tools/vibe");
 							return createVibeTools(toolSession);

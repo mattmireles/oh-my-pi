@@ -29,6 +29,10 @@ export const frameDefs = {
 				"number.integer",
 				"Managed subagent routing protocol version; present only when launched with `--subagent-policy`.",
 			),
+			"writePolicy?": doc(
+				"'read-write' | 'read-only-delegate' | 'read-only-strict'",
+				"Enforced write posture from the trusted `--write-policy` launch flag.",
+			),
 			"managedTasks?": doc("number.integer", "Host-only execution protocol; absent on chat workers."),
 			"hostExec?": doc(
 				"number.integer",

@@ -7,6 +7,7 @@ import { hasRestorableTurn } from "../../session/exit-diagnostics";
 import type { FileEntry, SessionEntry, SessionMessageEntry } from "../../session/session-entries";
 import { parseSessionEntries } from "../../session/session-loader";
 import { type AgentProgress } from "../../task/task-details";
+import { strictReadOnlyViolation } from "../../task/write-policy";
 import {
 	type SubagentEventPayload,
 	type SubagentLifecyclePayload,
@@ -608,4 +609,39 @@ export function resolveOwnedResumableSubagent(
 	const ref = AgentRegistry.global().get(subagentId);
 	if (ref?.kind !== "sub" || (ref.status !== "idle" && ref.status !== "parked")) return undefined;
 	return ref.sessionFile === sessionFile ? ref : undefined;
+}
+
+/**
+ * Fail-closed check for steering or reviving `subagentId` under `read-only-strict`.
+ * Live children are verified against their registered active tool names; parked or
+ * out-of-process children without a verified live tool allowlist are refused.
+ */
+export function strictSubagentViolation(subagentId: string, ref: AgentRef | undefined): string | null {
+	if (!ref) return null;
+	const agentName = ref.history?.agent ?? subagentId;
+	if (ref.runsElsewhere) {
+		return `Write policy read-only-strict refuses subagent "${agentName}" because it runs outside this process with an unverified tool surface.`;
+	}
+	if (ref.history?.branchName || ref.history?.patchPath) {
+		return strictReadOnlyViolation(agentName, undefined, true);
+	}
+	if (ref.session) {
+		const live = ref.session as {
+			writePolicy?: string;
+			isStrictReadOnlyChild?: boolean;
+			agent?: { state?: { tools?: readonly { name: string }[] } };
+			getAllToolNames?: () => string[];
+		};
+		if (live.writePolicy !== "read-only-strict" || live.isStrictReadOnlyChild !== true) {
+			return `Write policy read-only-strict refuses subagent "${agentName}" because its session is not locked as a strict read-only child.`;
+		}
+		const activeNames = live.agent?.state?.tools?.map(tool => tool.name);
+		const registeredNames = live.getAllToolNames?.();
+		if (!activeNames || !registeredNames) {
+			return `Write policy read-only-strict refuses subagent "${agentName}" because its full tool surface could not be verified.`;
+		}
+		const union = [...new Set([...activeNames, ...registeredNames])];
+		return strictReadOnlyViolation(agentName, union, false);
+	}
+	return `Write policy read-only-strict refuses reviving subagent "${agentName}" because its tool allowlist is not verified read-only.`;
 }

@@ -322,6 +322,10 @@ export interface AgentSessionConfig {
 	skillsSettings?: SkillsSettings;
 	/** Tools are exactly the explicit list (`restrictToolNames` session option); goal and plan mode are unavailable. */
 	restrictToolNames?: boolean;
+	/** Enforced write posture from the trusted `--write-policy` launch flag. */
+	writePolicy?: import("../task/write-policy").WritePolicy;
+	/** True when this session is a child spawned under a `read-only-strict` parent (no `task` tool). */
+	isStrictReadOnlyChild?: boolean;
 	/** A restricted session admits its bound extensions' tools (`allowRestrictedExtensionTools` session option). */
 	allowRestrictedExtensionTools?: boolean;
 	/** Whether this session may start memory backends. Defaults to true. */

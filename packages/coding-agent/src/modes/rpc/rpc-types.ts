@@ -42,6 +42,7 @@ import type { GoalModeState } from "../../goals/state";
 import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
 import type { RpcLoopState } from "./rpc-loop";
 import type { BtwHistoryRecord } from "../../session/btw-history";
+import type { WritePolicy } from "../../task/write-policy";
 
 // ============================================================================
 // RPC Commands (stdin)
@@ -480,6 +481,8 @@ export interface RpcSessionState {
 	goal: GoalModeState | null;
 	/** Managed subagent routing protocol version; present only when launched with `--subagent-policy`. */
 	managedRouting?: number;
+	/** Enforced write posture from the trusted `--write-policy` launch flag. */
+	writePolicy?: WritePolicy;
 	/** Only present on the host's execution-only worker. */
 	managedTasks?: 2;
 	/** Current loop-mode state; `null` when loop mode is off. */
@@ -662,6 +665,8 @@ export interface RpcReadyFrame {
 	maxReassembledFrameBytes: number;
 	/** `bash` accepts `excludeFromContext`; older runtimes omit this capability. Require exactly `true`. */
 	supportsBashExcludeFromContext?: boolean;
+	/** Enforced write posture from the trusted `--write-policy` launch flag. */
+	writePolicy?: WritePolicy;
 }
 
 export interface RpcChunkFrame {

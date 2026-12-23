@@ -804,6 +804,8 @@ class SessionState:
     """Current goal mode; null when the session has no goal."""
     managed_routing: int | None = None
     """Managed subagent routing protocol version; present only when launched with `--subagent-policy`."""
+    write_policy: Literal["read-write", "read-only-delegate", "read-only-strict"] | None = None
+    """Enforced write posture from the trusted `--write-policy` launch flag."""
     managed_tasks: int | None = None
     """Host-only execution protocol; absent on chat workers."""
     loop: LoopState | None = None
@@ -1649,6 +1651,8 @@ class ReadyEvent:
     """`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."""
     managed_routing: int | None = None
     """Managed subagent routing protocol version; present only when launched with `--subagent-policy`."""
+    write_policy: Literal["read-write", "read-only-delegate", "read-only-strict"] | None = None
+    """Enforced write posture from the trusted `--write-policy` launch flag."""
     managed_tasks: int | None = None
     """Host-only execution protocol; absent on chat workers."""
     host_exec: int | None = None
@@ -2600,6 +2604,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
         goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
         managed_routing=optional(payload, "managedRouting", decode_int, path),
+        write_policy=optional(payload, "writePolicy", cast('Decoder[Literal["read-write", "read-only-delegate", "read-only-strict"]]', literal(frozenset({"read-write", "read-only-delegate", "read-only-strict"}))), path),
         managed_tasks=optional(payload, "managedTasks", decode_int, path),
         loop=defaulted(payload, "loop", nullable(parse_loop_state), path, None),
         host_exec=optional(payload, "hostExec", decode_int, path),
@@ -3503,6 +3508,7 @@ def parse_ready_event(value: object, path: str = "ReadyEvent") -> ReadyEvent:
         max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
         supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
         managed_routing=optional(payload, "managedRouting", decode_int, path),
+        write_policy=optional(payload, "writePolicy", cast('Decoder[Literal["read-write", "read-only-delegate", "read-only-strict"]]', literal(frozenset({"read-write", "read-only-delegate", "read-only-strict"}))), path),
         managed_tasks=optional(payload, "managedTasks", decode_int, path),
         host_exec=optional(payload, "hostExec", decode_int, path),
         session_id=optional(payload, "sessionId", decode_str, path),

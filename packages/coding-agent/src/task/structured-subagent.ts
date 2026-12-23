@@ -117,6 +117,7 @@ import { managedResultBlock } from "./managed/evidence";
 import { type ManagedRoot, managedRootFor } from "./managed/roots";
 import { validateNativeAgyStructuredOutput } from "./managed/host-exec-runner";
 import { type ManagedHarness, type ManagedRouteAuthorization, SPECIALIST_AGENTS } from "./managed/types";
+import { strictReadOnlyViolation } from "./write-policy";
 
 /** A selected schema paired with its source and enforcement mode. */
 export interface StructuredSubagentSchemaResolution {
@@ -666,6 +667,16 @@ export async function resolveEffectiveSubagentPolicy(
 			: resolveAgentModelSelection(modelResolution);
 	const isolationEnabled = cfgTaskIsolationEnabled.get(request.session.settings);
 	const isIsolated = request.isolation?.requested === true;
+	if (request.session.writePolicy === "read-only-strict") {
+		const violation = strictReadOnlyViolation(
+			agentName,
+			effectiveAgent.tools ?? agent.tools,
+			isIsolated,
+			effectiveAgent.spawns ?? agent.spawns,
+			request.customTools,
+		);
+		if (violation) throw new StructuredSubagentError("preflight", violation);
+	}
 	if (isIsolated && !isolationEnabled) {
 		throw new StructuredSubagentError(
 			"preflight",
@@ -885,7 +896,7 @@ function resolveAutoloadSkills(session: ToolSession, agent: AgentDefinition) {
 	return { skills, autoloadSkills };
 }
 
-function buildExecutorOptions(
+export function buildExecutorOptions(
 	request: StructuredSubagentRequest,
 	policy: EffectiveSubagentPolicy,
 	lease: ArtifactLease,
@@ -894,7 +905,13 @@ function buildExecutorOptions(
 	const { session } = request;
 	const { skills, autoloadSkills } = resolveAutoloadSkills(session, policy.agent);
 	const localProtocolOptions = sessionLocalProtocolOptions(session);
-	const restrictToolNames = policy.planMode || session.restrictToolNames === true;
+	const strictReadOnly = session.writePolicy === "read-only-strict";
+	// A `read-only-delegate` parent locks itself with `restrictToolNames = true`, but its delegated
+	// writers run at `writePolicy = "read-write"` and must inherit full tools (unless planMode/strict).
+	const restrictToolNames =
+		strictReadOnly ||
+		policy.planMode ||
+		(session.writePolicy !== "read-only-delegate" && session.restrictToolNames === true);
 	const enableMCP = !restrictToolNames && (session.enableMCP ?? true);
 	return {
 		cwd: session.cwd,
@@ -954,13 +971,14 @@ function buildExecutorOptions(
 		sessionStorage: lease.sessionFile ? session.sessionManager?.getStorage?.() : undefined,
 		persistArtifacts: !lease.temporary,
 		artifactsDir: lease.artifactsDir,
-		enableLsp: policy.enableLsp,
-		enableIrc: policy.enableIrc,
+		enableLsp: strictReadOnly ? false : policy.enableLsp,
+		enableIrc: strictReadOnly ? false : policy.enableIrc,
 		maxRuntimeMs: request.maxRuntimeMs,
 		restrictToolNames,
+		writePolicy: strictReadOnly ? "read-only-strict" : undefined,
 		// The opt-in belongs to a restricted parent; plan mode restricting an
 		// unrestricted parent's child does not admit extension tools.
-		allowRestrictedExtensionTools: session.allowRestrictedExtensionTools,
+		allowRestrictedExtensionTools: strictReadOnly ? false : session.allowRestrictedExtensionTools,
 		keepAlive: request.keepAlive,
 		signal: request.signal,
 		eventBus: session.eventBus,
@@ -981,7 +999,7 @@ function buildExecutorOptions(
 		mcpToolScope: session.mcpToolScope,
 		mcpServers: session.mcpServers,
 		enableMCP,
-		customTools: request.customTools,
+		customTools: strictReadOnly ? undefined : request.customTools,
 		workPoolYieldItems: request.workPoolYieldItems,
 		contextFiles: session.contextFiles,
 		noContextFiles: session.noContextFiles,

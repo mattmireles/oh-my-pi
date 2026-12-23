@@ -19,6 +19,7 @@ import { createSessionWorktree } from "../../session/session-worktree";
 import { pendingWorktreeSwitch, setPendingWorktreeSwitch } from "../../session/worktree-switch-state";
 import { worktreeFamily } from "../../worktree/worktrees";
 import type { ManagedRoot } from "./roots";
+import { writePolicyRefusal } from "../write-policy";
 
 const switchWorktreeSchema = type({
 	"path?": type("string").describe("Existing registered checkout of this repository (absolute or relative to the session cwd)"),
@@ -63,6 +64,9 @@ export function createSwitchWorktreeTool(root: ManagedRoot): CustomTool<typeof s
 		loadMode: "essential",
 		approval: "exec",
 		async execute(_toolCallId, params, _onUpdate, ctx) {
+			if (root.writePolicy === "read-only-strict") {
+				refuse(writePolicyRefusal(root.writePolicy, "switch_worktree"));
+			}
 			const cwd = ctx.sessionManager.getCwd();
 			const settings = ctx.settings ?? (await Settings.current) ?? undefined;
 			const call = ctx.toolCall;

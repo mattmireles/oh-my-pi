@@ -201,6 +201,10 @@ export const launchHelp = {
 		"allow-chat-model-pins": Flags.boolean({
 			description: "Allow interactive chat model pins through the host policy (never on unattended runs)",
 		}),
+		"write-policy": Flags.string({
+			options: ["read-write", "read-only-delegate", "read-only-strict"],
+			description: "Enforced parent/child write posture (read-write|read-only-delegate|read-only-strict)",
+		}),
 		"warn-cost": Flags.string({
 			description: "Warn once when the session's spend, subagents included, reaches this many USD",
 		}),

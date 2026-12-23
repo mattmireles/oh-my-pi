@@ -303,6 +303,7 @@ import titleCardPrompt from "../prompts/system/title-card.md" with { type: "text
 import titleForkPrompt from "../prompts/system/title-fork.md" with { type: "text" };
 import skillfulNoticePrompt from "../prompts/system/skillful-notice.md" with { type: "text" };
 import vibeModeActivePrompt from "../prompts/system/vibe-mode-active.md" with { type: "text" };
+import { isToolAllowedUnderWritePolicy, type WritePolicy, writePolicyRefusal } from "../task/write-policy";
 import { obfuscateProviderContext, obfuscateToolArguments } from "../secrets/message-transform";
 import { obfuscateProviderError, obfuscateProviderStream, obfuscateRawSseEvent } from "../secrets/provider-stream";
 import type { SecretObfuscator } from "../secrets/obfuscator";
@@ -1341,6 +1342,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#samplingOverrides: SamplingOverrides | undefined;
 	/** Tools are exactly the explicit list (`--no-tools`, structured children): no goal or plan mode. */
 	readonly restrictToolNames: boolean;
+	/** Enforced write posture from the trusted `--write-policy` launch flag. */
+	readonly writePolicy: WritePolicy;
+	/** True when this session is a child spawned under a `read-only-strict` parent (forbids `task` as well). */
+	readonly isStrictReadOnlyChild: boolean;
 	/** Restricted session that admits its bound extensions' tools; revived restricted subagents inherit it. */
 	readonly allowRestrictedExtensionTools: boolean;
 	/** Session-start policy, independent of the selected project memory backend. */
@@ -2859,6 +2864,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#costGate = config.costGate ?? this.#createCostGate();
 		this.#mcpNamespaces = config.mcpNamespaces;
 		this.restrictToolNames = config.restrictToolNames === true;
+		this.writePolicy = config.writePolicy ?? "read-write";
+		this.isStrictReadOnlyChild = config.isStrictReadOnlyChild === true && this.writePolicy === "read-only-strict";
 		this.allowRestrictedExtensionTools = this.restrictToolNames && config.allowRestrictedExtensionTools === true;
 		this.memoryEnabled = config.memoryEnabled ?? true;
 		this.#modelRegistry = config.modelRegistry;
@@ -3506,6 +3513,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		};
 		this.#tools = new SessionTools(sessionToolsHost, {
 			autoApprove: config.autoApprove,
+			writePolicy: this.writePolicy,
+			isStrictReadOnlyChild: this.isStrictReadOnlyChild,
 			toolRegistry: config.toolRegistry,
 			createVibeTools: config.createVibeTools,
 			createThinkTool: config.createThinkTool,
@@ -7444,6 +7453,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	async #beforeToolCall(ctx: BeforeToolCallContext, signal?: AbortSignal): Promise<BeforeToolCallResult | undefined> {
 		const runner = this.#extensionRunner;
+		if (!isToolAllowedUnderWritePolicy(ctx.tool.name, this.writePolicy, this.isStrictReadOnlyChild)) {
+			runner?.clearLoopToolCall?.(ctx.toolCall.id, ctx.tool.name);
+			return {
+				block: true,
+				reason: writePolicyRefusal(this.writePolicy, `tool "${ctx.tool.name}"`),
+			};
+		}
 		runner?.markLoopToolCall?.(ctx.toolCall.id, ctx.tool.name);
 		const ttsrResult = await this.#ttsr.beforeToolCall(ctx);
 		if (ttsrResult) {

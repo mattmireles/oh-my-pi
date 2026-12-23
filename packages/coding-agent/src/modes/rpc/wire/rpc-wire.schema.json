@@ -3200,6 +3200,15 @@
 					"type": "integer",
 					"description": "Managed subagent routing protocol version; present only when launched with `--subagent-policy`."
 				},
+				"writePolicy": {
+					"enum": [
+						"read-write",
+						"read-only-delegate",
+						"read-only-strict"
+					],
+					"type": "string",
+					"description": "Enforced write posture from the trusted `--write-policy` launch flag."
+				},
 				"managedTasks": {
 					"type": "integer",
 					"description": "Host-only execution protocol; absent on chat workers."
@@ -5670,6 +5679,15 @@
 				"managedRouting": {
 					"type": "integer",
 					"description": "Managed subagent routing protocol version; present only when launched with `--subagent-policy`."
+				},
+				"writePolicy": {
+					"enum": [
+						"read-write",
+						"read-only-delegate",
+						"read-only-strict"
+					],
+					"type": "string",
+					"description": "Enforced write posture from the trusted `--write-policy` launch flag."
 				},
 				"managedTasks": {
 					"type": "integer",

@@ -19,6 +19,7 @@ import type { SingleResult } from "../task-details";
 import { type JournalStore, ManagedJournal, phaseKey, REBIND_REMEDY } from "./journal";
 import { routingProtocol, type SubagentPolicy, subagentPolicyBlocked } from "./policy-argv";
 import { ManagedRoutingError } from "./policy";
+import { type WritePolicy } from "../write-policy";
 import type { HeldRow, ManagedPhaseBinding, ManagedRouteAuthorization } from "./types";
 
 /** Live state of one managed root. */
@@ -27,6 +28,8 @@ export class ManagedRoot {
 	readonly executionOnly: boolean;
 	/** Host-configured interactive chat model pin toggle (false for unattended runs). */
 	readonly allowChatModelPins: boolean;
+	/** Enforced write posture from the trusted `--write-policy` launch flag. */
+	readonly writePolicy: WritePolicy;
 	/** Session-scoped host-execution bridge for native Antigravity subagents (enabled on protocol 2 roots). */
 	hostExec?: HostExecClient;
 	nativeTask?: object;
@@ -61,13 +64,19 @@ export class ManagedRoot {
 	/** Latest authorization of each child agent, for reauthorizing its follow-up work. */
 	readonly children = new Map<string, ManagedRouteAuthorization>();
 
-	constructor(policy: SubagentPolicy, executionOnly = false, allowChatModelPins = false) {
+	constructor(
+		policy: SubagentPolicy,
+		executionOnly = false,
+		allowChatModelPins = false,
+		writePolicy: WritePolicy = "read-write",
+	) {
 		this.policy = policy;
 		this.protocol = routingProtocol(policy);
 		if (executionOnly && (this.protocol !== 2 || "blocked" in policy))
 			throw new ManagedRoutingError("Managed tasks require a live protocol 2 policy.");
 		this.executionOnly = executionOnly;
 		this.allowChatModelPins = !executionOnly && allowChatModelPins;
+		this.writePolicy = writePolicy;
 	}
 
 	/** Why this root is managed-blocked (the host's reason); undefined when its policy can run. */
@@ -344,6 +353,7 @@ export interface ManagedRootSnapshot {
 	executionOnly?: boolean;
 	allowChatModelPins?: true;
 	hasHostExec?: true;
+	writePolicy?: WritePolicy;
 }
 
 type WorkerHostExecFactory = (rootSessionId: string) => HostExecClient | undefined;
@@ -363,6 +373,7 @@ export function managedRootSnapshot(rootSessionId: string | undefined): ManagedR
 				...(root.executionOnly ? { executionOnly: true } : {}),
 				...(root.allowChatModelPins ? { allowChatModelPins: true as const } : {}),
 				...(root.hostExec?.isEnabled ? { hasHostExec: true as const } : {}),
+				...(root.writePolicy !== "read-write" ? { writePolicy: root.writePolicy } : {}),
 			}
 		: undefined;
 }
@@ -376,7 +387,12 @@ export function adoptManagedRoot(snapshot: ManagedRootSnapshot): void {
 		}
 		return;
 	}
-	const adopted = new ManagedRoot(snapshot.policy, snapshot.executionOnly, snapshot.allowChatModelPins === true);
+	const adopted = new ManagedRoot(
+		snapshot.policy,
+		snapshot.executionOnly,
+		snapshot.allowChatModelPins === true,
+		snapshot.writePolicy ?? "read-write",
+	);
 	if (snapshot.hasHostExec) {
 		adopted.hostExec = workerHostExecFactory?.(snapshot.rootSessionId);
 	}

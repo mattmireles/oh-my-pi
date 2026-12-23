@@ -113,6 +113,7 @@ import { isLocalAgentSession } from "../session/agent-session-handle";
 import type { AgentSessionDisposeOptions, HandedOffJob } from "../session/agent-session-types";
 import { type ArtifactManagerApi, writeArtifact } from "../session/artifacts";
 import type { AuthStorage } from "../session/auth-storage";
+import { STRICT_CHILD_READ_ONLY_TOOLS, type WritePolicy } from "./write-policy";
 import { type CostCapRefusal, CostCapError, type CostGateApi } from "../session/cost-gate";
 import { type ContinuingSubagents, INTERRUPTED_TURN_ERROR } from "../session/exit-diagnostics";
 import { SKILL_PROMPT_MESSAGE_TYPE, usageContextTokens } from "../session/messages";
@@ -652,6 +653,8 @@ export interface ExecutorOptions {
 	restrictToolNames?: boolean;
 	/** With {@link restrictToolNames}, admit tools registered by the child's bound extensions. */
 	allowRestrictedExtensionTools?: boolean;
+	/** Enforced write posture inherited from a `read-only-strict` parent. */
+	writePolicy?: WritePolicy;
 	signal?: AbortSignal;
 	onProgress?: (progress: AgentProgress) => void;
 	/** Receives each tool call the subagent finishes, with its result text; feeds the task job's widget. */
@@ -5726,7 +5729,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 	const { softRequestBudget, softRequestBudgetNotice } = softRequestBudgetFor(agent.name, settings);
 	const parentDepth = options.taskDepth ?? 0;
 	const childDepth = parentDepth + 1;
-	const restrictToolNames = options.restrictToolNames === true;
+	const strictReadOnly = options.writePolicy === "read-only-strict";
+	const restrictToolNames = strictReadOnly || options.restrictToolNames === true;
 	const atMaxDepth = maxRecursionDepth >= 0 && childDepth >= maxRecursionDepth;
 
 	// Add tools if specified. Unstructured runs never get `yield`, even when
@@ -5735,7 +5739,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 	if (agent.tools) {
 		toolNames = structured ? agent.tools : agent.tools.filter(name => name !== "yield");
 		// Auto-include task tool if spawns defined but task not in tools
-		if (agent.spawns !== undefined && !toolNames.includes("task") && !atMaxDepth) {
+		if (!strictReadOnly && agent.spawns !== undefined && !toolNames.includes("task") && !atMaxDepth) {
 			toolNames = [...toolNames, "task"];
 		}
 	}
@@ -5750,13 +5754,16 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		expanded.push("bash");
 		toolNames = Array.from(new Set(expanded));
 	}
+	if (strictReadOnly && toolNames) {
+		toolNames = toolNames.filter(name => STRICT_CHILD_READ_ONLY_TOOLS.has(name));
+	}
 	// Agents that can start background work (`task`, `bash`) need `wait` to block on it;
 	// without it they `sleep`. Runs after `exec` expansion and the max-depth `task` strip.
 	// `createTools` still drops it when no wake source (async/IRC/services) is enabled.
 	// Restricted sessions own their explicit list and are never widened.
 	if (
 		toolNames &&
-		!options.restrictToolNames &&
+		!restrictToolNames &&
 		!toolNames.includes("wait") &&
 		(toolNames.includes("task") || toolNames.includes("bash"))
 	) {
@@ -5770,15 +5777,16 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 
 	const modelPatterns = normalizeModelPatterns(modelOverride ?? agent.model);
 	const sessionFile = subtaskSessionFile ?? null;
-	const spawnsEnv = atMaxDepth
-		? ""
-		: agent.spawns === undefined
+	const spawnsEnv =
+		strictReadOnly || atMaxDepth
 			? ""
-			: agent.spawns === "*"
-				? "*"
-				: agent.spawns.join(",");
+			: agent.spawns === undefined
+				? ""
+				: agent.spawns === "*"
+					? "*"
+					: agent.spawns.join(",");
 
-	const lspEnabled = enableLsp ?? true;
+	const lspEnabled = strictReadOnly ? false : (enableLsp ?? true);
 	const skipPythonPreflight = Array.isArray(toolNames) && !toolNames.includes("eval");
 
 	const completionProbe = isCompletionProbeEnabled(settings, parentDepth);
@@ -6299,7 +6307,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					outputSchema,
 					outputSchemaMode: options.outputSchemaMode,
 					restrictToolNames,
-					allowRestrictedExtensionTools: options.allowRestrictedExtensionTools,
+					writePolicy: strictReadOnly ? "read-only-strict" : undefined,
+					allowRestrictedExtensionTools: strictReadOnly ? false : options.allowRestrictedExtensionTools,
 					requireYieldTool: structured,
 					contextFiles: options.contextFiles,
 					noContextFiles: options.noContextFiles,
@@ -6340,7 +6349,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					mcpManager,
 					mcpServers,
 					// MCP proxies are minted per build as `mcpTools` in buildSubagentSessionOptions.
-					customTools: options.customTools,
+					customTools: strictReadOnly ? undefined : options.customTools,
 					localProtocolOptions: options.localProtocolOptions,
 					telemetry: subagentTelemetry,
 				},

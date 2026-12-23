@@ -2004,6 +2004,7 @@ export async function buildSessionOptions(
 	if (parsed.subagentPolicy) options.subagentPolicy = parsed.subagentPolicy;
 	if (parsed.managedTasks) options.managedTasks = parsed.managedTasks;
 	if (parsed.allowChatModelPins) options.allowChatModelPins = true;
+	if (parsed.writePolicy) options.writePolicy = parsed.writePolicy;
 	if (parsed.noLsp) options.enableLsp = false;
 	if (parsed.noSkills) {
 		options.skills = [];

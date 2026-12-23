@@ -308,6 +308,8 @@ export interface ToolSession {
 	 * prohibits inherited-manager and process-global MCP fallback.
 	 */
 	enableMCP?: boolean;
+	/** Enforced write posture from the trusted `--write-policy` launch flag. */
+	writePolicy?: import("../task/write-policy").WritePolicy;
 	/** Whether an edit-capable tool is available in this session (controls hashline output) */
 	hasEditTool?: boolean;
 	/** Event bus for tool/extension communication */

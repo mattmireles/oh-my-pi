@@ -8,6 +8,7 @@ import type { MotionMode } from "../config/motion-presets";
 import type { ServiceTierOpenAISettingValue } from "../config/service-tier";
 import type { SubagentPolicy } from "../task/managed/policy-argv";
 import type { StructuredSubagentSchemaMode } from "../task/task-details";
+import type { WritePolicy } from "../task/write-policy";
 import type { ApprovalMode } from "../tools/approval";
 import { CLI_THINKING_LEVELS } from "../thinking/cli-levels";
 import { parseCliThinkingLevel } from "../thinking/levels";
@@ -63,6 +64,8 @@ export interface Args extends TableFlagFields {
 	managedTasks?: 2;
 	/** Host-controlled interactive chat model pin toggle; never enabled on unattended or execution-only launches. */
 	allowChatModelPins?: boolean;
+	/** `--write-policy <read-write|read-only-delegate|read-only-strict>`: enforced parent/child write posture. */
+	writePolicy?: WritePolicy;
 	messages: string[];
 	fileArgs: string[];
 	/** Extension-registered flags this parse recognized — name to value. */
@@ -167,6 +170,7 @@ const REQUIRED_VALUE_ERRORS: Readonly<Record<string, string>> = {
 	"--preset": "--preset requires a preset name.",
 	"--output-schema": "--output-schema requires a JSON Schema or a file path.",
 	"--output-schema-mode": "--output-schema-mode requires a value (strict or permissive).",
+	"--write-policy": "--write-policy requires one of: read-write, read-only-delegate, read-only-strict.",
 };
 
 const WINDOWS_PATH_VALUE_FLAGS: Readonly<Record<string, true>> = {
@@ -239,7 +243,11 @@ export function parseArgs(inputArgs: string[], extensionFlags?: Map<string, { ty
 
 		// Extension-registered flags shadow same-named built-ins: a value-taking built-in branch would
 		// eat the user's message. Startup and host authority flags apply before extensions load.
-		const reserved = arg === "--preset" || arg === "--managed-tasks" || arg === "--subagent-policy";
+		const reserved =
+			arg === "--preset" ||
+			arg === "--managed-tasks" ||
+			arg === "--subagent-policy" ||
+			arg === "--write-policy";
 		const extFlag = arg.startsWith("--") && !reserved ? extensionFlags?.get(arg.slice(2)) : undefined;
 		if (extFlag) {
 			// A standalone `--` stays the end-of-options marker; `--flag=--` passes a literal "--".

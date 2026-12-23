@@ -133,6 +133,7 @@ import {
 	cfgToolsCommandNotices,
 } from "../tools/settings";
 import type { LocalProtocolOptions } from "../internal-urls";
+import { isToolAllowedUnderWritePolicy, type WritePolicy } from "../task/write-policy";
 import { SPECIAL_TOOL_NAMES, specialToolApplies } from "../tools/special-tools";
 
 /**
@@ -235,6 +236,10 @@ export const EMPTY_SKILL_VISIBILITY: SkillVisibilitySnapshot = {
 
 interface SessionToolsOptions {
 	autoApprove?: boolean;
+	/** Enforced write posture from the trusted `--write-policy` launch flag. */
+	writePolicy?: WritePolicy;
+	/** True when this session is a child spawned under `read-only-strict` (excludes `task`). */
+	isStrictReadOnlyChild?: boolean;
 	toolRegistry?: Map<string, AgentTool>;
 	createVibeTools?: () => AgentTool[];
 	/** Creates the private `think` scratchpad tool for runtime setting changes. */
@@ -668,6 +673,8 @@ interface ToolCommandMountNoticeProjection {
 export class SessionTools {
 	readonly #host: SessionToolsHost;
 	#autoApprove: boolean;
+	readonly #writePolicy: WritePolicy;
+	readonly #isStrictReadOnlyChild: boolean;
 	#toolRegistry: Map<string, AgentTool>;
 	#createVibeTools: (() => AgentTool[]) | undefined;
 	#createThinkTool: SessionToolsOptions["createThinkTool"];
@@ -819,6 +826,8 @@ export class SessionTools {
 	constructor(host: SessionToolsHost, options: SessionToolsOptions) {
 		this.#host = host;
 		this.#autoApprove = options.autoApprove === true;
+		this.#writePolicy = options.writePolicy ?? "read-write";
+		this.#isStrictReadOnlyChild = options.isStrictReadOnlyChild === true && this.#writePolicy === "read-only-strict";
 		this.#toolRegistry = options.toolRegistry ?? new Map();
 		this.#createVibeTools = options.createVibeTools;
 		this.#createThinkTool = options.createThinkTool;
@@ -1826,7 +1835,11 @@ export class SessionTools {
 		signal?.throwIfAborted();
 		// Special tools are never selected: their presentation follows the command
 		// transport and whether each has something to act on.
-		toolNames = normalizeToolNames(toolNames).filter(name => !SPECIAL_TOOL_NAMES.has(name));
+		toolNames = normalizeToolNames(toolNames).filter(
+			name =>
+				!SPECIAL_TOOL_NAMES.has(name) &&
+				isToolAllowedUnderWritePolicy(name, this.#writePolicy, this.#isStrictReadOnlyChild),
+		);
 		// Goal mode may have been enabled after session creation, leaving the
 		// registry without `goal`. Register it before resolving the selection so
 		// `#enterGoalMode`'s `[...tools, "goal"]` request is honored instead of

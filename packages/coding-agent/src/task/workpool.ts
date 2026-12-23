@@ -20,6 +20,7 @@ import { attachManagedBlock, managedExemption, runAuthorizedFollowUp } from "./m
 import { managedBlockView } from "./managed/evidence";
 import type { ManagedResultBlock } from "./managed/types";
 import { managedRootFor } from "./managed/roots";
+import { strictReadOnlyViolation } from "./write-policy";
 import { type AgentProgress, oneLineLabel, type SingleResult, type TaskToolDetails } from "./task-details";
 import { buildWorkPoolOutputSchema, type WorkPoolYieldItem } from "./workpool-yield";
 
@@ -412,8 +413,18 @@ export class WorkPool {
 						});
 						result = execution.result;
 					} else {
-						// A follow-up batch is new work: a managed worker gets a fresh authorization first
-						// (a specialist or a system job's worker keeps its own chain).
+						// A follow-up batch is new work: enforce strict read-only even for exempt/unmanaged pools,
+						// and request a fresh authorization on managed roots.
+						if (this.session.writePolicy === "read-only-strict") {
+							const violation = strictReadOnlyViolation(
+								this.policy.agentName,
+								this.policy.effectiveAgent.tools ?? this.policy.agent.tools,
+								this.policy.isIsolated === true,
+								this.policy.effectiveAgent.spawns ?? this.policy.agent.spawns,
+								this.customTools,
+							);
+							if (violation) throw new ToolError(violation);
+						}
 						const managedRoot = managedRootFor(this.session);
 						const managed =
 							managedRoot && !managedExemption(this.session, this.policy)
