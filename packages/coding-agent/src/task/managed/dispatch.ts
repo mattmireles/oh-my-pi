@@ -857,7 +857,7 @@ async function prepare(
 						rows,
 						call,
 						item: specs[index]!.item,
-						agent: specs[index]!.agent,
+						agent: policies[index]!.agentName,
 						authorization,
 					});
 					attempts[index] = attempt;
