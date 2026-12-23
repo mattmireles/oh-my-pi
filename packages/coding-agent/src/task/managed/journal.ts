@@ -57,6 +57,8 @@ export interface ManagedAttempt {
 	/** Parent tool call and item: the attempt's identity, never the reusable agent name. */
 	call: string;
 	item: string;
+	/** Managed role/agent name recorded for execution-root review recovery. */
+	agent?: string;
 	/** The child session, once known. */
 	child?: string;
 	/** Child transcript file path (when known), retained for host-driven review recovery. */
@@ -394,6 +396,7 @@ export class ManagedJournal {
 		rows: readonly number[];
 		call: string;
 		item: string;
+		agent?: string;
 		authorization: ManagedRouteAuthorization;
 	}): ManagedAttempt {
 		const { binding, rows, call, item, authorization } = args;
@@ -422,6 +425,7 @@ export class ManagedJournal {
 			generation: binding ? this.generationFor(binding, rows) : authorization.attempt,
 			call,
 			item,
+			...(args.agent ? { agent: args.agent } : {}),
 			...(authorization.harness ? { harness: authorization.harness } : {}),
 			route: authorization.route,
 			...(authorization.level === undefined ? {} : { level: authorization.level }),

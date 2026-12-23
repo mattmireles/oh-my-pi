@@ -459,10 +459,10 @@ async function putBack(
 	}
 	const finalMode = targetMode ?? DEFAULT_RESTORE_MODE;
 	await fs.mkdir(dir, { recursive: true });
-	await fs.writeFile(temp, before, { encoding: "utf8", mode: finalMode, flag: "wx" });
-	// Re-apply explicitly so process.umask() cannot strip execute or read bits (e.g. 0o755).
-	await fs.chmod(temp, finalMode);
 	try {
+		await fs.writeFile(temp, before, { encoding: "utf8", mode: finalMode, flag: "wx" });
+		// Re-apply explicitly so process.umask() cannot strip execute or read bits (e.g. 0o755).
+		await fs.chmod(temp, finalMode);
 		await revertHooks.beforeWrite?.(file);
 		if (!matches(await readDisk(file, checkout), after)) return false;
 		if (after === null) {
