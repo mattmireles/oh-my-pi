@@ -183,8 +183,8 @@ describe("write-policy parent lockdown and delegated writer", () => {
 		const sentinel = path.join(workDir, "sentinel.txt");
 		await fs.writeFile(sentinel, "original\n", "utf8");
 
-		registerMockApi("write-policy-mock", () => [{ type: "text", text: "ok" }]);
-		const model = createMockModel("write-policy-mock", "m1");
+		registerMockApi("write-policy-mock");
+		const model = createMockModel({ id: "m1", handler: () => ({ content: ["ok"] }) });
 		const authStorage = await AuthStorage.create(path.join(workDir, "auth.json"));
 		const modelRegistry = new ModelRegistry(authStorage);
 		const settings = Settings.isolated({ "computer.enabled": true, "browser.enabled": true });
@@ -526,8 +526,8 @@ describe("read-only-strict pre-spend refusals", () => {
 	it("preserves read-only-strict on children, blocks native invokeTool & settings reconcile, and locks stock spawns", async () => {
 		using dir = TempDir.createSync("omp-wp-strict-child-");
 		const workDir = dir.path();
-		registerMockApi("write-policy-mock", () => [{ type: "text", text: "ok" }]);
-		const model = createMockModel("write-policy-mock", "m1");
+		registerMockApi("write-policy-mock");
+		const model = createMockModel({ id: "m1", handler: () => ({ content: ["ok"] }) });
 		const authStorage = await AuthStorage.create(path.join(workDir, "auth.json"));
 		const modelRegistry = new ModelRegistry(authStorage);
 		const settings = Settings.isolated({
@@ -802,8 +802,8 @@ describe("RPC ready/get_state echoing and command refusals", () => {
 	async function runRpcCommands(writePolicy: WritePolicy, commands: object[]) {
 		using dir = TempDir.createSync("omp-wp-rpc-");
 		const workDir = dir.path();
-		registerMockApi("write-policy-mock", () => [{ type: "text", text: "ok" }]);
-		const model = createMockModel("write-policy-mock", "m1");
+		registerMockApi("write-policy-mock");
+		const model = createMockModel({ id: "m1", handler: () => ({ content: ["ok"] }) });
 		const authStorage = await AuthStorage.create(path.join(workDir, "auth.json"));
 		const modelRegistry = new ModelRegistry(authStorage);
 		const { session } = await createAgentSession({

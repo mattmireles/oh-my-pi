@@ -21,13 +21,13 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-function scratch(approval: "allow" | "prompt" = "allow") {
+function scratch(approval: "allow" | "prompt" = "allow", keyOnly = false) {
+	const workerRoute = keyOnly ? "lunaroute/deepseek-4.1-flash" : route;
 	const home = createShardHome(
 		"http://127.0.0.1:1",
 		[
 			"task:",
-			'  perCallModel: "on"',
-			`  perCallModelAllow: ["${route}"]`,
+			`  perCallModelAllow: ["${workerRoute}"]`,
 			"  structured: false",
 			"  batch: false",
 			"  maxRecursionDepth: 1",
@@ -57,7 +57,7 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 		JSON.stringify({
 			version: 2,
 			tasks: [
-				{ id: "software-engineering", tiers: { B: ["Claude Sonnet 5.5"] } },
+				{ id: "software-engineering", tiers: { B: [keyOnly ? "DeepSeek V4.1 Flash" : "Claude Sonnet 5.5"] } },
 				{ id: "reviews", boardRevision: "plan-088", tiers: { B: [route] }, efforts: { [route]: "medium" } },
 			],
 		}),
@@ -95,6 +95,7 @@ function scratch(approval: "allow" | "prompt" = "allow") {
 						"--no-env-file",
 						path.join(import.meta.dir, "../fixtures/managed-cross-engine-worker.ts"),
 						endpoint,
+						...(keyOnly ? ["--fixture-key-only"] : []),
 					]
 				: undefined,
 			extraArgs: [
@@ -298,7 +299,7 @@ function provider() {
 						id: `m${requests.length}`,
 						role: "assistant",
 						type: "message",
-						model: "claude-sonnet-5-5",
+						model: JSON.parse(body).model,
 						content: [],
 						usage: { input_tokens: 4, output_tokens: 0 },
 					},
@@ -330,6 +331,23 @@ function approval(frame: Frame) {
 }
 
 describe.skipIf(!checkout)("paired CLI and native worker", () => {
+	it("verifies a pinned flat-rate task without a subscription pool or a per-call config", async () => {
+		const { launch } = scratch("allow", true);
+		const http = provider();
+		const { request, bind, terminal } = await launch("rpc-ui", http.endpoint);
+		const model = "lunaroute/deepseek-4.1-flash";
+		const { start, handle } = bind("call_flat", {
+			context: work.context,
+			tasks: [{ ...work.tasks[0]!, model, effort: "low" }],
+		}, true);
+		expect((await request(start)).success).toBe(true);
+		expect(await terminal(handle)).toMatchObject({
+			status: "completed",
+			results: [{ managed: { state: "verified", served: { route: model, level: "low" } } }],
+		});
+		expect(http.requests).toHaveLength(1);
+	}, 90_000);
+
 	it("dispatches one batch, pages private reports, and reconciles an ACK lost across restart without a new send", async () => {
 		const { launch, store } = scratch();
 		const http = provider();
@@ -495,7 +513,11 @@ describe.skipIf(!checkout)("paired CLI and native worker", () => {
 			false,
 		);
 		expect((await request(pinnedOff.start)).success).toBe(true);
-		expect((await terminal(pinnedOff.handle)).status).toBe("failed");
+		const denied = await terminal(pinnedOff.handle);
+		expect(denied.status).toBe("failed");
+		expect(denied.error).toContain("Managed routing refused");
+		expect(denied.error).not.toContain(work.context);
+		expect(http.requests).toHaveLength(0);
 
 		const pinnedOn = bind(
 			"call_pin_on",
@@ -615,7 +637,7 @@ describe.skipIf(!checkout)("paired CLI and native worker", () => {
 			worker.request({ type: "managed_plan_phase", action: "begin", handle: planHandle, planPath: planRel, phase: 1 }),
 			worker.request({ type: "cancel_managed_task", toolCallId: "call_plan_cancel", handle: planHandle }),
 		]);
-		expect(cancelAck.success || cancelledPlan.error?.includes("cancelled")).toBe(true);
+		expect(cancelAck.success || (typeof cancelledPlan.error === "string" && cancelledPlan.error.includes("cancelled"))).toBe(true);
 		const begun = await worker.request({ type: "managed_plan_phase", action: "begin", handle: sha256(`${worker.root}\0${live.generation}\0call_plan_ok`), planPath: planRel, phase: 1 });
 		expect(begun.success, JSON.stringify(begun)).toBe(true);
 		expect(begun.data).toMatchObject({ action: "begin", path: planRel, phase: 1, generation: 1, outstanding: [1] });

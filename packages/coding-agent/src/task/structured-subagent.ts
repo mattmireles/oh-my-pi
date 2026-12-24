@@ -778,7 +778,10 @@ export async function prepareManagedSubagents(args: {
 			deps: { resolve: resolveEffectiveSubagentPolicy, runHook: applySpawnHook },
 		});
 	} catch (error) {
-		if (error instanceof ManagedRoutingError) throw new StructuredSubagentError("preflight", error.message);
+		if (error instanceof ManagedRoutingError) {
+			args.root.tasks.get(args.call)?.refused(error.category);
+			throw new StructuredSubagentError("preflight", error.message);
+		}
 		throw error;
 	}
 }

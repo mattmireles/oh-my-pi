@@ -79,7 +79,7 @@ function workerHostExecProxy(rootSessionId: string): HostExecClient | undefined 
 		},
 		async inventory(signal?: AbortSignal): Promise<RpcHostExecOfferedReply> {
 			if (signal?.aborted) throw new Error("Host exec inventory was aborted before dispatch.");
-			const res = (await link.call("hostExec", { kind: "inventory", rootSessionId })) as MainHostExecResponse;
+			const res = await link.call("hostExec", { kind: "inventory", rootSessionId });
 			if (res.kind !== "inventory") throw new Error("Invalid hostExec inventory response from main.");
 			return res.reply;
 		},
@@ -92,7 +92,7 @@ function workerHostExecProxy(rootSessionId: string): HostExecClient | undefined 
 			};
 			signal?.addEventListener("abort", onAbort, { once: true });
 			try {
-				const res = (await link.call("hostExec", { kind: "prepare", rootSessionId, params })) as MainHostExecResponse;
+				const res = await link.call("hostExec", { kind: "prepare", rootSessionId, params });
 				if (res.kind !== "prepare") throw new Error("Invalid hostExec prepare response from main.");
 				return res.reply;
 			} finally {
@@ -116,7 +116,7 @@ function workerHostExecProxy(rootSessionId: string): HostExecClient | undefined 
 			};
 			signal?.addEventListener("abort", onAbort, { once: true });
 			try {
-				const res = (await link.call("hostExec", { kind: "run", rootSessionId, params })) as MainHostExecResponse;
+				const res = await link.call("hostExec", { kind: "run", rootSessionId, params });
 				if (res.kind !== "run") throw new Error("Invalid hostExec run response from main.");
 				return res.reply;
 			} catch (error) {

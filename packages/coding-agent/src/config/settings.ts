@@ -197,6 +197,8 @@ type ConfigOverlayReadResult = {
 };
 
 export interface SettingsOptions {
+	/** Trusted protocol-2 RPC launch; not a writable project setting. */
+	managedRouting?: boolean;
 	/** Current working directory for project settings discovery */
 	cwd?: string;
 	/** Agent directory for config.yml/config.yaml storage */
@@ -356,6 +358,7 @@ export type OverlayLayers = Readonly<Pick<OwnLayers, "global" | "overrides"> & {
  * is built and kept current ({@link Settings.mirrorState}, {@link Settings.applyMirrorState}).
  */
 export interface SettingsMirrorState {
+	readonly managedRouting: boolean;
 	/** Bumped on every own-layer change of the source; a mirror ignores states not newer than its last. */
 	readonly generation: number;
 	readonly cwd: string;
@@ -849,6 +852,7 @@ export class Settings {
 	#storage: AgentStorageApi | null = null;
 
 	#configFiles: string[] = [];
+	#managedRouting: boolean;
 	/** Global settings from config.yml/config.yaml */
 	#global: RawSettings = {};
 	/** Project settings from .omp/config.yml etc */
@@ -958,6 +962,7 @@ export class Settings {
 	 * lookups never resolve to it.
 	 */
 	private constructor(options: SettingsOptions = {}, { projection = false }: { projection?: boolean } = {}) {
+		this.#managedRouting = options.managedRouting === true;
 		this.#cwd = path.normalize(options.cwd ?? getProjectDir());
 		this.#agentDir = path.normalize(options.agentDir ?? getAgentDir());
 		this.#configPath = options.inMemory ? null : path.join(this.#agentDir, MAIN_CONFIG_FILENAMES[0]);
@@ -1219,6 +1224,7 @@ export class Settings {
 	/** Main thread: copy of this instance's own layers and scope, for building or refreshing a worker {@link mirror}. */
 	mirrorState(): SettingsMirrorState {
 		return {
+			managedRouting: this.#managedRouting,
 			generation: this.#layerGeneration,
 			cwd: this.#cwd,
 			agentDir: this.#agentDir,
@@ -1246,6 +1252,7 @@ export class Settings {
 		if (state.generation <= this.#mirrorGeneration) return;
 		const previous = this.#mirrorGeneration < 0 ? undefined : this.#snapshot();
 		this.#mirrorGeneration = state.generation;
+		this.#managedRouting = state.managedRouting;
 		this.#cwd = state.cwd;
 		this.#agentDir = state.agentDir;
 		this.#configFiles = [...state.configFiles];
@@ -1803,6 +1810,7 @@ export class Settings {
 		} else {
 			cloned = new Settings({
 				cwd,
+				managedRouting: this.#managedRouting,
 				agentDir: this.#agentDir,
 				inMemory: !this.#persist,
 			});
@@ -4859,7 +4867,10 @@ export class Settings {
 	 * `operator` builds the grant view.
 	 */
 	#mergeOwnLayers(layers: OwnLayers, options: { preset?: SessionModelPreset; operator?: boolean } = {}): RawSettings {
-		let merged = this.#deepMerge(this.#deepMerge({}, layers.global), projectLayerForMerge(layers.project), {
+		// Both the operator grant view and the project view inherit this launch
+		// default. Neither a project “on” nor a reload can override operator “off”.
+		const defaults: RawSettings = this.#managedRouting ? { task: { perCallModel: "on" } } : {};
+		let merged = this.#deepMerge(this.#deepMerge(defaults, layers.global), projectLayerForMerge(layers.project), {
 			arrays: "layer",
 		});
 		const preset = "preset" in options ? options.preset : this.#sessionModelPreset;

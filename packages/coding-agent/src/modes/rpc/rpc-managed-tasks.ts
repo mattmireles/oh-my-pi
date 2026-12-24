@@ -15,7 +15,8 @@ import type { AgentSession } from "../../session/agent-session";
 import { executeBeginPlanPhase } from "../../task/managed/begin-plan-phase";
 import { assertNoRouteTrailer, commitManagedPhase } from "../../task/managed/commit-gate";
 import { executeEndPlanPhase } from "../../task/managed/end-plan-phase";
-import { ManagedRoutingError } from "../../task/managed/policy";
+import { servedPoolProven } from "../../task/managed/evidence";
+import { ManagedRoutingError, type ManagedRefusalCategory } from "../../task/managed/policy";
 import type { ManagedRoot } from "../../task/managed/roots";
 import { cfgTaskIsolationEnabled } from "../../task/settings";
 import { isTaskToolDetails, type SingleResult } from "../../task/task-details";
@@ -46,6 +47,17 @@ const MAX_INDEX_BYTES = 32 * 1024 * 1024;
 const MAX_ITEM_CHARS = 12 * 1024;
 const MAX_RESULT_BYTES = 768 * 1024;
 const RESULT_RECEIPT = "managed-task-result";
+/** The only refusal wording a host sees: never the policy's, provider's or filesystem's own text. */
+const REFUSAL_MESSAGES: Record<ManagedRefusalCategory, string> = {
+	"policy-refused":
+		"Managed routing refused: the routing policy declined this batch. Check task class, model tiers and subscription capacity.",
+	"no-eligible-route":
+		"Managed routing refused: no eligible route. Check sign-in, model permissions and the effort ceiling.",
+	"policy-unavailable": "Managed routing refused: the routing policy could not be run.",
+	"policy-answer-invalid": "Managed routing refused: the routing policy answer was invalid.",
+	blocked: "Managed routing refused: routing is blocked for this session.",
+	refused: "Managed routing refused this batch. Check approval, plan rows and available routes.",
+};
 const PLAN_ARMING_PROOF_SUFFIX = ".plan-phase.json";
 const sha256 = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
@@ -1407,6 +1419,7 @@ export class RpcManagedTasks {
 		};
 		let consumed = false;
 		const receipts = new Map<number, Receipt>();
+		let refusal: ManagedRefusalCategory | undefined;
 		this.#active.set(handle, { toolCallId, controller });
 		this.#root.tasks.set(handle, {
 			origin: call.origin,
@@ -1419,6 +1432,9 @@ export class RpcManagedTasks {
 				if (consumed || digestOf(actual) !== toolDigest) throw new Error("The admitted task changed or already ran.");
 				consumed = true;
 			},
+			refused: category => {
+				refusal = category;
+			},
 			settled: item => {
 				const receipt = this.#receipt(item, handle, digest);
 				if (receipt && agents[item.index] === item.agent) receipts.set(item.index, receipt);
@@ -1429,6 +1445,7 @@ export class RpcManagedTasks {
 				let result = await this.#execute(key, toolParams, controller.signal, receipts);
 				if (controller.signal.aborted) result.status = "cancelled";
 				else {
+					if (refusal && result.status === "failed") result.error = REFUSAL_MESSAGES[refusal];
 					try { checkScope(); } catch { result = interrupted; }
 				}
 				let encoded = JSON.stringify(result);
@@ -1461,7 +1478,7 @@ export class RpcManagedTasks {
 			attempt.item !== String(index) || (attempt.taskDigest ?? attempt.digest) !== digest || attempt.state !== managed.state ||
 			!managedEvidence?.sessionId || attempt.child !== managedEvidence.sessionId ||
 			(managed.state === "verified" && (
-				!attempt.spent || !grant.pool || !attempt.served || attempt.served.pool !== grant.pool ||
+				!attempt.spent || !attempt.served || !servedPoolProven(grant, attempt.served) ||
 				(isNativeAgy
 					? attempt.served.attestation !== "runtime-readback" || attempt.served.isFallback === true || attempt.served.rawStopReason !== "end_turn"
 					: attempt.served.isFallback !== false) ||

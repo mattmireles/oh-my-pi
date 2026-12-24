@@ -6,6 +6,8 @@
  * registered through `./services`.
  */
 import type { CpuProfile } from "../debug/profiler";
+import type { RpcHostExecStartedReply } from "../modes/rpc/host-exec";
+import type { MainHostExecRequest, MainHostExecResponse } from "./executor-routing";
 import type { SingleResult } from "../task/task-details";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
@@ -43,6 +45,8 @@ export interface SubagentWorkerWarmUp {
 
 /** Methods the main thread serves to workers. */
 export type SubagentMainApi = {
+	/** Forward native Antigravity work to the main thread's host bridge. */
+	hostExec: RpcMethod<[request: MainHostExecRequest], MainHostExecResponse>;
 	/** Liveness probe used by the smoke test and the pool's health check. */
 	ping: RpcMethod<[nonce: number], number>;
 	/** Route a follow-up turn of a session not homed on the calling worker to its home thread. */
@@ -51,6 +55,8 @@ export type SubagentMainApi = {
 
 /** Methods a subagent host worker serves to the main thread. */
 export type SubagentWorkerApi = {
+	/** Deliver start evidence before the terminal result reaches the worker. */
+	hostExecStarted: RpcMethod<[requestKey: string, frame: RpcHostExecStartedReply], void>;
 	/** Hand the worker every main-thread service hook's globals; resolves once worker hooks booted. */
 	boot: RpcMethod<[globals: Record<string, unknown>], void>;
 	/** Echo after a synchronous round trip to main; proves both directions work. */

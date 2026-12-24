@@ -18,7 +18,7 @@ import { spawnRootSessionId } from "../root-session";
 import type { SingleResult } from "../task-details";
 import { type JournalStore, ManagedJournal, phaseKey, REBIND_REMEDY } from "./journal";
 import { routingProtocol, type SubagentPolicy, subagentPolicyBlocked } from "./policy-argv";
-import { ManagedRoutingError } from "./policy";
+import { type ManagedRefusalCategory, ManagedRoutingError } from "./policy";
 import { type WritePolicy } from "../write-policy";
 import type { HeldRow, ManagedPhaseBinding, ManagedRouteAuthorization } from "./types";
 
@@ -42,6 +42,8 @@ export class ManagedRoot {
 		check(): void;
 		consume(params: unknown): void;
 		settled(result: SingleResult): void;
+		/** The batch was refused before any item ran; only the fixed category crosses to the host. */
+		refused(category: ManagedRefusalCategory): void;
 	}>();
 	/** The trusted launch value: the policy command's argv, or the host's managed-blocked reason. */
 	readonly policy: SubagentPolicy;

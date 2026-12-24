@@ -9,7 +9,6 @@
  * Cross-file callers: `task/executor.ts`.
  */
 import { buildOutputValidator, summarizeValidationFailure } from "../../tools/output-schema-validator";
-import { normalizeSchema } from "../../tools/jtd-to-json-schema";
 import type { ExecutorOptions } from "../executor";
 import type { SingleResult, StructuredSubagentSchemaMode, StructuredSubagentSchemaSource } from "../task-details";
 import { isAntigravityQuotaNotice } from "./evidence";
@@ -64,12 +63,12 @@ function composeHostExecPrompt(options: ExecutorOptions, readOnly: boolean, effe
 				].join("\n"),
 	);
 	if (options.outputSchema !== undefined) {
-		const { schema } = normalizeSchema(options.outputSchema);
+		const { jsonSchema, normalized } = buildOutputValidator(options.outputSchema);
 		parts.push(
 			[
 				"<output_schema>",
 				"Return ONLY valid JSON matching the schema below (no prose outside JSON):",
-				JSON.stringify(schema, null, 2),
+				JSON.stringify(jsonSchema ?? normalized, null, 2),
 				"</output_schema>",
 			].join("\n"),
 		);
@@ -126,7 +125,7 @@ export function validateNativeAgyStructuredOutput(
 	if (validator) {
 		const check = validator.validate(parsed);
 		if (!check.success) {
-			const detail = summarizeValidationFailure(check.errors);
+			const { message: detail } = summarizeValidationFailure(check, parsed, validator.requiredFields);
 			return {
 				structuredOutput: { source, mode, status: "invalid", data: parsed, error: detail },
 				...(mode === "strict" ? { error: detail } : {}),
@@ -147,7 +146,7 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 	}
 	const root = managedRootById(auth.root) ?? managedRootById(options.rootSessionId);
 	const hostExec = root?.hostExec;
-	if (!hostExec?.isEnabled) {
+	if (!root || !hostExec?.isEnabled) {
 		return baseFailure(options, startedAt, "Host execution is unavailable for this session.");
 	}
 	const hostMeta = auth.hostExec;

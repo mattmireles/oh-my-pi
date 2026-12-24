@@ -95,9 +95,13 @@ export function authorizationsFromAnswer(
 	answer: Record<string, unknown>,
 	context: DispatchContext,
 ): ManagedRouteAuthorization[] {
-	if (answer.refused !== undefined) throw new ManagedRoutingError(refusalMessage(answer.refused));
+	if (answer.refused !== undefined) {
+		throw new ManagedRoutingError(refusalMessage(answer.refused), { category: "policy-refused" });
+	}
 	function invalid(detail: string): never {
-		throw new ManagedRoutingError(`Managed routing is blocked: the routing policy answer is invalid (${detail}).`);
+		throw new ManagedRoutingError(`Managed routing is blocked: the routing policy answer is invalid (${detail}).`, {
+			category: "policy-answer-invalid",
+		});
 	}
 	const decisions = answer.decisions;
 	const reserved = new Set<string>();

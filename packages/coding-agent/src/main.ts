@@ -2218,9 +2218,14 @@ export async function runRootCommand(
 		let settingsInstance: Settings;
 		let authStorage: AuthStorage;
 		try {
+			const policy = parsedArgs.subagentPolicy;
 			settingsInstance =
 				deps.settings ??
-				(await logger.time("settings:init", Settings.init, { cwd, configFiles: parsedArgs.config }));
+				(await logger.time("settings:init", Settings.init, {
+					cwd,
+					configFiles: parsedArgs.config,
+					managedRouting: isRpcMode(mode) && !!policy && !("blocked" in policy) && routingProtocol(policy) === 2,
+				}));
 			authStorage = await logger.time(
 				"discoverAuthStorage",
 				deps.discoverAuthStorage ?? discoverAuthStorage,

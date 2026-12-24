@@ -413,7 +413,7 @@ export class RpcHostExecBridge implements HostExecClient {
 			if (op === "run" && requestKey) this.#preparedKeys.delete(requestKey);
 		} catch (error) {
 			clearTimer();
-			entryHandlers?.reject(error);
+			entryHandlers?.reject(error instanceof Error ? error : new Error("Host execution request could not be sent."));
 		}
 		return promise;
 	}

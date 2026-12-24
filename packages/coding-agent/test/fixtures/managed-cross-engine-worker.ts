@@ -9,6 +9,8 @@ import { AuthStorage } from "../../src/session/auth-storage";
 import { asGlobalFetch } from "../helpers/fetch-mock";
 
 const [endpoint, ...args] = process.argv.slice(2);
+const keyOnly = args[0] === "--fixture-key-only";
+if (keyOnly) args.shift();
 if (!endpoint || new URL(endpoint).hostname !== "127.0.0.1") throw new Error("Expected an isolated test endpoint.");
 const baseUrl = new URL(endpoint).origin;
 const nativeFetch = globalThis.fetch;
@@ -19,9 +21,9 @@ globalThis.fetch = asGlobalFetch(async (input, init) => {
 });
 
 const model = buildModel({
-	id: "claude-sonnet-5-5",
-	name: "Claude Sonnet 5.5",
-	provider: "anthropic",
+	id: keyOnly ? "deepseek-4.1-flash" : "claude-sonnet-5-5",
+	name: keyOnly ? "DeepSeek V4.1 Flash" : "Claude Sonnet 5.5",
+	provider: keyOnly ? "lunaroute" : "anthropic",
 	api: "anthropic-messages",
 	baseUrl,
 	input: ["text"],
@@ -32,7 +34,8 @@ const model = buildModel({
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 });
 const auth = await AuthStorage.create(":memory:", { usagePoolKeyPath: path.join(process.cwd(), "pool.key") });
-await auth.credentials.set(model.provider, [{
+if (keyOnly) auth.keys.setRuntime(model.provider, "loopback-only");
+else await auth.credentials.set(model.provider, [{
 	type: "oauth",
 	access: "loopback-only",
 	refresh: "unused",

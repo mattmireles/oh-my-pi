@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { perCallModelEnabled } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { cfgEditModelVariants } from "@oh-my-pi/pi-coding-agent/edit/settings";
 import { cfgCompactionEnabled } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { cfgProvidersMaxInFlightRequests, cfgTemperature } from "@oh-my-pi/pi-coding-agent/session/settings";
@@ -196,6 +197,26 @@ describe("Settings layer refresh", () => {
 			expect(settings.getCwd()).toBe(path.normalize(bareProject));
 			expect(cfgCompactionEnabled.get(settings)).toBe(true);
 		}
+	});
+
+	it("defaults managed RPC selection below operator and project restrictions across reloads", async () => {
+		const settings = await Settings.init({ cwd: bareProject, agentDir: box.agentDir, managedRouting: true });
+		expect(perCallModelEnabled(settings, "task")).toBe(true);
+		await writeProjectSettings(scopedProject, { task: { perCallModel: "on" } });
+		const clone = await settings.cloneForCwd(scopedProject);
+		expect(perCallModelEnabled(clone, "task")).toBe(true);
+		await writeProjectSettings(scopedProject, { task: { perCallModel: "off" } });
+		await clone.reloadFromDisk();
+		expect(perCallModelEnabled(clone, "task")).toBe(false);
+		await writeProjectSettings(scopedProject, { task: { perCallModel: "on" } });
+		await writeConfig({ task: { perCallModel: "eval" } });
+		await clone.reloadFromDisk();
+		expect(perCallModelEnabled(clone, "task")).toBe(false);
+		expect(perCallModelEnabled(clone, "eval")).toBe(true);
+		await writeConfig({ task: { perCallModel: "off" } });
+		await clone.reloadFromDisk();
+		expect(perCallModelEnabled(clone, "eval")).toBe(false);
+		expect(perCallModelEnabled(Settings.isolated(), "task")).toBe(false);
 	});
 
 	it("drops a pinned default once a reloaded or cloned scope configures the setting", async () => {

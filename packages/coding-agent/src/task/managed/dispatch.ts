@@ -24,6 +24,7 @@ import {
 import { judgeServing, managedResultBlock, type SettledResult } from "./evidence";
 import type { ManagedAttempt } from "./journal";
 import {
+	isHostTaskOffer,
 	buildAgentOffers,
 	filterHostOffersForAgent,
 	isNativeAgyReadOnlyCandidate,
@@ -622,7 +623,9 @@ async function prepare(
 			throw new ManagedRoutingError("Managed specialists require a bundled or trusted user definition.");
 		}
 		// Managed-blocked: the host's reason refuses every ordinary delegation before anything else.
-		if (root.blocked !== undefined) throw new ManagedRoutingError(`Managed routing is blocked: ${root.blocked}`);
+		if (root.blocked !== undefined) {
+			throw new ManagedRoutingError(`Managed routing is blocked: ${root.blocked}`, { category: "blocked" });
+		}
 		const problem = rowProblem(root, session, spec, policy, binding !== undefined);
 		if (problem) throw new ManagedRoutingError(problem);
 		if (!perCallModelEnabled(session.settings, spec.request.invocationKind)) {
@@ -689,7 +692,7 @@ async function prepare(
 						}
 						offers = [...offers, ...frozenHostOffers];
 					}
-					if (task) offers = offers.filter(offer => offer.pool && (offer.harness === "antigravity" || offer.credentials));
+					if (task) offers = offers.filter(isHostTaskOffer);
 					offersByAgent.set(policy.agentName, offers);
 				}
 				if (root.protocol === 2 && !retry) originals.set(spec.item, offers);
@@ -765,7 +768,8 @@ async function prepare(
 						}
 						frozenRowHostOffers = cached;
 					}
-					offersByAgent.set(ROW_AGENT, [...rowOffers, ...frozenRowHostOffers]);
+					const pendingOffers = [...rowOffers, ...frozenRowHostOffers];
+					offersByAgent.set(ROW_AGENT, task ? pendingOffers.filter(isHostTaskOffer) : pendingOffers);
 				}
 			}
 			const rootId = session.getRootSessionId?.() ?? session.getSessionId?.() ?? "";
@@ -816,7 +820,10 @@ async function prepare(
 			} catch (error) {
 				const unoffered = [...offersByAgent].filter(([, offers]) => offers.length === 0).map(([agent]) => agent);
 				if (error instanceof ManagedRoutingError && unoffered.length > 0) {
-					throw new ManagedRoutingError(`${error.message}\n${noOfferHint(unoffered)}`, { cause: error });
+					throw new ManagedRoutingError(`${error.message}\n${noOfferHint(unoffered)}`, {
+						cause: error,
+						category: error.category === "policy-refused" ? "no-eligible-route" : error.category,
+					});
 				}
 				throw error;
 			}

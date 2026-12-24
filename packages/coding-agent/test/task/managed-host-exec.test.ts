@@ -330,6 +330,9 @@ describe("offer filtering & runtime-readback verification", () => {
 		const prose = validateNativeAgyStructuredOutput("Looks good overall!", schema, "strict", "agent");
 		expect(prose.structuredOutput.status).toBe("invalid");
 		expect(prose.error).toBeDefined();
+		const incomplete = validateNativeAgyStructuredOutput("{}", schema, "strict", "agent");
+		expect(incomplete.structuredOutput.status).toBe("invalid");
+		expect(incomplete.error).toContain("verdict");
 
 		const fenced = validateNativeAgyStructuredOutput('```json\n{"verdict":"ok"}\n```', schema, "strict", "agent");
 		expect(fenced.structuredOutput.status).toBe("valid");
@@ -647,6 +650,7 @@ const fs = require("node:fs");
 		const rootId = "root-writer-" + crypto.randomUUID();
 		const root = new ManagedRoot([binScript, "--protocol", "2"]);
 		let observedCwd = "";
+		let observedPrompt = "";
 		let observedReadOnly: boolean | undefined;
 		root.hostExec = {
 			isEnabled: true,
@@ -659,6 +663,7 @@ const fs = require("node:fs");
 			},
 			async run(params, callbacks) {
 				observedCwd = params.cwd;
+				observedPrompt = params.prompt;
 				observedReadOnly = params.readOnly;
 				callbacks?.onStarted?.({
 					type: "host_exec_reply",
@@ -675,7 +680,7 @@ const fs = require("node:fs");
 					spendPossible: true,
 					nativeSessionId: "agy-writer-sess-1",
 					rawStopReason: "end_turn",
-					output: "Edited a.txt.",
+					output: '{"changed":true}',
 					diffs: [{ path: path.join(isoDir, "a.txt"), oldText: "old\n", newText: "new\n" }],
 					served: {
 						route: HELIUM,
@@ -702,6 +707,8 @@ const fs = require("node:fs");
 			worktree: isoDir,
 			agent: taskPolicy.agent,
 			task: "Edit a.txt",
+			outputSchema: { properties: { changed: { type: "boolean" } } },
+			outputSchemaMode: "strict",
 			index: 0,
 			id: "child-writer-1",
 			rootSessionId: rootId,
@@ -709,6 +716,12 @@ const fs = require("node:fs");
 			onFirstChatDispatch: () => root.journal.markSpent(attempt.id),
 		} as any);
 		expect(observedCwd).toBe(isoDir);
+		const schemaText = observedPrompt.split("<output_schema>")[1]!.split("</output_schema>")[0]!.trim();
+		expect(JSON.parse(schemaText.slice(schemaText.indexOf("{")))).toMatchObject({
+			required: ["changed"],
+			additionalProperties: false,
+		});
+		expect(result.structuredOutput).toMatchObject({ status: "valid", data: { changed: true } });
 		expect(observedReadOnly).toBe(false);
 		expect(result.hostExecDiffs).toEqual([{ path: path.join(isoDir, "a.txt"), oldText: "old\n", newText: "new\n" }]);
 		expect(root.journal.attempt(attempt.id)?.child).toBe("agy-writer-sess-1");

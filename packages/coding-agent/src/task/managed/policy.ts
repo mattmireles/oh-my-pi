@@ -15,11 +15,24 @@ import { routingProtocol } from "./policy-argv";
 
 /** A managed call the engine refuses: blocked policy, policy refusal or a violated authorization. */
 export class ManagedRoutingError extends Error {
-	constructor(message: string, options?: ErrorOptions) {
+	/** Fixed diagnostic class; safe to show a host where the message is not. */
+	readonly category: ManagedRefusalCategory;
+
+	constructor(message: string, options?: ErrorOptions & { category?: ManagedRefusalCategory }) {
 		super(message, options);
 		this.name = "ManagedRoutingError";
+		this.category = options?.category ?? "refused";
 	}
 }
+
+/** Why a managed batch was refused, without the policy's, provider's or filesystem's own words. */
+export type ManagedRefusalCategory =
+	| "policy-refused"
+	| "no-eligible-route"
+	| "policy-unavailable"
+	| "policy-answer-invalid"
+	| "blocked"
+	| "refused";
 
 /**
  * Whether `error` is a managed routing refusal, also after it crossed a worker link (which keeps the
@@ -35,7 +48,7 @@ export function isManagedRoutingError(error: unknown): boolean {
 /** The policy did not answer in time; the operation may still have committed on its side. */
 export class PolicyTimeoutError extends ManagedRoutingError {
 	constructor(message: string) {
-		super(message);
+		super(message, { category: "policy-unavailable" });
 		this.name = "PolicyTimeoutError";
 	}
 }
@@ -44,7 +57,7 @@ export class PolicyTimeoutError extends ManagedRoutingError {
 export class PolicyProtocolError extends ManagedRoutingError {
 	readonly answer: Record<string, unknown>;
 	constructor(message: string, answer: Record<string, unknown>) {
-		super(message);
+		super(message, { category: "policy-answer-invalid" });
 		this.name = "PolicyProtocolError";
 		this.answer = answer;
 	}
@@ -94,7 +107,7 @@ export async function runPolicyOperation(
 	signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
 	const problem = await policyExecutableProblem(argv);
-	if (problem) throw new ManagedRoutingError(`Managed routing is blocked: ${problem}.`);
+	if (problem) throw new ManagedRoutingError(`Managed routing is blocked: ${problem}.`, { category: "policy-unavailable" });
 	signal?.throwIfAborted();
 	const protocol = routingProtocol(argv);
 	const input = JSON.stringify({ ...payload, protocol });
@@ -109,6 +122,7 @@ export async function runPolicyOperation(
 	} catch (error) {
 		throw new ManagedRoutingError(
 			`Managed routing is blocked: the routing policy could not start (${error instanceof Error ? error.message : String(error)}).`,
+			{ category: "policy-unavailable" },
 		);
 	}
 	const { promise: timedOut, resolve: onTimeout } = Promise.withResolvers<"timeout">();
@@ -131,19 +145,20 @@ export async function runPolicyOperation(
 			const detail = (await stderr).trim().split("\n").slice(-3).join(" ").slice(0, 400);
 			throw new ManagedRoutingError(
 				`Managed routing is blocked: the routing policy exited with status ${outcome}${detail ? ` (${detail})` : ""}.`,
+				{ category: "policy-unavailable" },
 			);
 		}
 		if (text.length > managedPolicyLimits.maxOutputBytes) {
-			throw new ManagedRoutingError("Managed routing is blocked: the routing policy answer is too large.");
+			throw new ManagedRoutingError("Managed routing is blocked: the routing policy answer is too large.", { category: "policy-answer-invalid" });
 		}
 		let answer: unknown;
 		try {
 			answer = JSON.parse(text);
 		} catch {
-			throw new ManagedRoutingError("Managed routing is blocked: the routing policy answer is not JSON.");
+			throw new ManagedRoutingError("Managed routing is blocked: the routing policy answer is not JSON.", { category: "policy-answer-invalid" });
 		}
 		if (!isRecord(answer)) {
-			throw new ManagedRoutingError("Managed routing is blocked: the routing policy answer is not a JSON object.");
+			throw new ManagedRoutingError("Managed routing is blocked: the routing policy answer is not a JSON object.", { category: "policy-answer-invalid" });
 		}
 		// Every answer echoes the protocol (B4): a policy that does not is another version, never trusted.
 		if (answer.protocol !== protocol) {

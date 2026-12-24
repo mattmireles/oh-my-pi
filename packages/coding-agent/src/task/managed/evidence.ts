@@ -8,6 +8,7 @@
  */
 import { escapeHarnessTags } from "../../session/harness-tags";
 import type { SingleResult } from "../task-details";
+import { isFlatRateKeyOnly } from "./offers";
 import type {
 	ManagedLegacyCoverage,
 	ManagedResultBlock,
@@ -33,6 +34,22 @@ export function isAntigravityQuotaNotice(text: string): boolean {
 	return trimmed.length <= AGY_QUOTA_NOTICE_MAX_CHARS && AGY_QUOTA_NOTICE_PATTERN.test(trimmed);
 }
 
+/**
+ * Whether a host task receipt's pool evidence matches its grant. A scheduled subscription must have
+ * served. The key-only flat-rate gateway must show no stored login at all (`pool` absent; `null` is a
+ * login whose pool is unknown) on exactly the authorized route and level with no fallback.
+ */
+export function servedPoolProven(grant: ManagedRouteAuthorization, served: ServedRoute): boolean {
+	if (grant.pool) return served.pool === grant.pool;
+	return (
+		isFlatRateKeyOnly(grant) &&
+		served.pool === undefined &&
+		served.route === grant.route &&
+		served.level === grant.level &&
+		served.isFallback === false
+	);
+}
+
 export interface ServingVerdict {
 	state: Extract<SettlementState, "verified" | "unverified" | "failed" | "cancelled">;
 	reason?: string;
@@ -49,6 +66,10 @@ function servedAsAuthorized(
 	}
 	if (served.level !== authorization.level) {
 		return `it was served at level ${served.level ?? "none"}, not the authorized ${authorization.level ?? "none"}`;
+	}
+	// The journal credits rows before the host receives its RPC receipt.
+	if (isFlatRateKeyOnly(authorization) && !servedPoolProven(authorization, served)) {
+		return "the flat-rate turn did not prove direct service without a stored login";
 	}
 	// A scheduled subscription must be the one that served it; the reason never names a pool key.
 	if (authorization.pool !== null && served.pool !== authorization.pool) {

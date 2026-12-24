@@ -41,6 +41,7 @@ import type {
 	RpcExtensionUIRequest,
 	RpcExtensionUIResponse,
 	RpcHostToolCallRequest,
+	RpcHostExecReply,
 	RpcHostToolCancelRequest,
 	RpcHostToolDefinition,
 	RpcHostToolResult,
@@ -253,7 +254,7 @@ export type Frames = Assert<
 export type InboundSet = Assert<
 	Same<
 		Wire.RpcInbound["type"],
-		RpcExtensionUIResponse["type"] | RpcHostToolUpdate["type"] | RpcHostToolResult["type"] | RpcHostUriResult["type"]
+		RpcExtensionUIResponse["type"] | RpcHostToolUpdate["type"] | RpcHostToolResult["type"] | RpcHostUriResult["type"] | RpcHostExecReply["type"]
 	>
 >;
 

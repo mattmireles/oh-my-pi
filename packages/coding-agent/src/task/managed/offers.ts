@@ -19,7 +19,7 @@ import { assertPerCallModelApproved, parentModelGrantPattern, type PerCallModelG
 import { isReadOnlyAgent } from "../read-only-policy";
 import { taskEffortCeiling } from "../settings";
 import type { EffectiveSubagentPolicy, StructuredSubagentRequest } from "../structured-subagent";
-import { ACP_CHILD_APIS, type ManagedCredentials, type ManagedOffer, SPECIALIST_AGENTS } from "./types";
+import { ACP_CHILD_APIS, type ManagedCredentials, type ManagedOffer, type ManagedRouteAuthorization, SPECIALIST_AGENTS } from "./types";
 import { managedRootFor } from "./roots";
 
 /** Built-in/shared review roles that are immune to chat model pins and taskClass overrides. */
@@ -64,7 +64,7 @@ function offeredHostLevels(rawLevels: readonly string[], route: string, session:
 		typeof rawCeiling === "function"
 			? rawCeiling({ provider: "acp:antigravity", id: modelId } as Model<Api>)
 			: rawCeiling;
-	const maxIndex = ceiling === undefined ? STANDARD_EFFORTS.length - 1 : STANDARD_EFFORTS.indexOf(ceiling);
+	const maxIndex = ceiling === undefined ? STANDARD_EFFORTS.length - 1 : THINKING_EFFORTS.indexOf(ceiling);
 	return rawLevels.filter(level => {
 		const idx = STANDARD_EFFORTS.indexOf(level as (typeof STANDARD_EFFORTS)[number]);
 		if (idx === -1) return false;
@@ -152,6 +152,36 @@ export function offeredLevels(model: Model<Api>, session: Pick<ToolSession, "set
 		const index = THINKING_EFFORTS.indexOf(effort);
 		return index < STANDARD_EFFORTS.length && index <= maxIndex;
 	});
+}
+
+/**
+ * Gateway whose own key buys a flat-rate plan (no subscription pool exists to prove). The paired
+ * routing policy accepts a pool-less host task for exactly this shape.
+ */
+const FLAT_RATE_KEY_ROUTE = /^lunaroute\/[a-zA-Z0-9][\w.:-]*$/;
+
+/**
+ * An OMP route on the flat-rate gateway reached by its API key alone: no stored login, so no pool.
+ * An unproven login (`pool: null` with `credentials`) and every other key-billed provider are not this.
+ */
+export function isFlatRateKeyOnly(
+	offer: Pick<ManagedRouteAuthorization, "harness" | "route" | "pool" | "credentials">,
+): boolean {
+	return (
+		offer.harness === "omp" &&
+		FLAT_RATE_KEY_ROUTE.test(offer.route) &&
+		offer.pool === null &&
+		!offer.credentials
+	);
+}
+
+/**
+ * Whether a host execution task may be dispatched to `offer`: native Antigravity on a proven pool, an
+ * OMP subscription bound to its login on a proven pool, or the key-only flat-rate gateway.
+ */
+export function isHostTaskOffer(offer: ManagedOffer): boolean {
+	if (offer.pool) return offer.harness === "antigravity" || offer.credentials !== undefined;
+	return isFlatRateKeyOnly(offer);
 }
 
 /**
