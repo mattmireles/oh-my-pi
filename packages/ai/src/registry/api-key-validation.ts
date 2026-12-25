@@ -1,5 +1,5 @@
 import { resolveAnthropicApiVersion } from "@oh-my-pi/pi-catalog/compat/anthropic";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { isAmbientKeyLockEnv, isRecord } from "@oh-my-pi/pi-utils";
 import systemOneQuestionsFile from "../prompts/judge/systemone.json" with { type: "json" };
 import { judgeQuestions } from "../judgment/question-file";
 import { OpenAIHttpError, ProviderHttpError } from "../error/classes";
@@ -53,6 +53,19 @@ type ErrorEnvelope = {
 };
 
 const VALIDATION_TIMEOUT_MS = 15_000;
+
+/**
+ * Matches Fireworks' login key check endpoint by parsed origin and path so redirects stay manual,
+ * ambient-key-locked hosts bypass proxies, and any echoed submitted key is redacted from error details.
+ */
+function isFireworksKeyCheckUrl(rawUrl: string): boolean {
+	try {
+		const parsed = new URL(rawUrl);
+		return parsed.origin === "https://api.fireworks.ai" && parsed.pathname === "/v1/accounts/fireworks/models";
+	} catch {
+		return false;
+	}
+}
 
 function normalizeAnthropicCompatibleBaseUrl(baseUrl: string): string {
 	const trimmed = baseUrl.trim().replace(/\/+$/, "");
@@ -217,14 +230,29 @@ export async function validateApiKeyAgainstModelsEndpoint(options: ModelListVali
 	const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
 	const fetchImpl = options.fetch ?? fetch;
 
-	const response = await fetchImpl(options.modelsUrl, {
-		method: "GET",
-		headers: {
-			...resolveValidationHeaders(options.headers),
-			Authorization: `Bearer ${options.apiKey}`,
-		},
-		signal,
-	});
+	const sealed = isFireworksKeyCheckUrl(options.modelsUrl);
+	let response: Response;
+	try {
+		response = await fetchImpl(options.modelsUrl, {
+			method: "GET",
+			headers: {
+				...resolveValidationHeaders(options.headers),
+				Authorization: `Bearer ${options.apiKey}`,
+			},
+			signal,
+			...(sealed && { redirect: "manual" as const }),
+			// The host that locks ambient keys out also keeps the key off any proxy the environment names.
+			...(sealed && isAmbientKeyLockEnv() && { proxy: false }),
+		});
+	} catch (error) {
+		if (!sealed || options.signal?.aborted) throw error;
+		throw new ProviderHttpError(`${options.provider} could not be reached to check the API key`, 503);
+	}
+	if (sealed && !response.ok) {
+		const envelope = await readErrorEnvelope(response);
+		const details = options.apiKey ? envelope.details.replaceAll(options.apiKey, "[redacted]") : envelope.details;
+		throw await createApiKeyValidationError(options.provider, response, { ...envelope, details });
+	}
 
 	if (response.ok) {
 		if (options.model === undefined) return;

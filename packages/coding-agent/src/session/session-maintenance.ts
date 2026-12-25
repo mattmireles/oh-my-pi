@@ -12,6 +12,8 @@ import {
 	type ThinkingLevel,
 	Tokenizer,
 } from "@oh-my-pi/pi-agent-core";
+import type { FireworksUltraFastPermit } from "@oh-my-pi/pi-ai/fireworks-ultrafast";
+import { isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import {
 	AGGRESSIVE_SHAKE_CONFIG,
 	AUTO_HANDOFF_THRESHOLD_FOCUS,
@@ -587,6 +589,10 @@ export interface SessionMaintenanceHost {
 	modelFallbackDisabled?(): boolean;
 	/** The primary model an active retry fallback stands in for; compaction must stay readable by it. */
 	retryFallbackPrimary?(): Model | undefined;
+	/** Checks whether a single stored Fireworks login key is available for main-session compaction. */
+	hasFireworksKey?(): Promise<boolean>;
+	/** Opens a main-session compaction scope on the pinned Fireworks route, closing its turn only if it started one. */
+	beginFireworksCompaction?(): { permit: () => FireworksUltraFastPermit | undefined; finish: () => void } | undefined;
 	isStreaming(): boolean;
 	isSessionTransitioning(): boolean;
 	waitForIdle(): Promise<void>;
@@ -5092,16 +5098,28 @@ export class SessionMaintenance {
 					};
 
 		for (const candidate of candidates) {
-			const apiKey = await this.#host.modelRegistry.getApiKey(candidate, this.#host.sessionId());
-			if (!apiKey) continue;
+			const isFireworks = isFireworksUltraFastRoute(candidate);
+			const fwScope = isFireworks ? this.#host.beginFireworksCompaction?.() : undefined;
+			const apiKey = isFireworks
+				? fwScope && (await this.#host.hasFireworksKey?.())
+					? "fireworks-ultrafast"
+					: undefined
+				: await this.#host.modelRegistry.getApiKey(candidate, this.#host.sessionId());
+			if (!apiKey) {
+				fwScope?.finish();
+				continue;
+			}
 			throwIfNativeCompactionFailureBlocks(nativeCompactionFailure, candidate, preparation.settings);
 
 			try {
 				const convertToLlm = await this.#summaryConvertToLlm(preparation, candidate, signal);
+				const keyResolver = isFireworks
+					? () => Promise.resolve("fireworks-ultrafast")
+					: this.#host.modelRegistry.resolver(candidate, this.#host.sessionId());
 				return await compact(
 					this.#host.obfuscatePreparationForProvider(preparation),
 					candidate,
-					this.#host.modelRegistry.resolver(candidate, this.#host.sessionId()),
+					keyResolver,
 					this.#host.obfuscateTextForProvider(customInstructions),
 					signal,
 					{
@@ -5120,7 +5138,13 @@ export class SessionMaintenance {
 						// summary requests in parallel (chatgpt-codex review on
 						// #3751).
 						completeImpl: async (requestModel, requestContext, requestOptions) => {
-							const stream = await this.#host.sideStreamFn(requestModel, requestContext, requestOptions);
+							const fireworksUltraFast = isFireworksUltraFastRoute(requestModel)
+								? fwScope?.permit()
+								: undefined;
+							const stream = await this.#host.sideStreamFn(requestModel, requestContext, {
+								...requestOptions,
+								...(fireworksUltraFast ? { fireworksUltraFast } : {}),
+							});
 							const message = await stream.result();
 							// One call per provider attempt, so a retried or failed one is billed too.
 							journal?.(message);
@@ -5137,6 +5161,8 @@ export class SessionMaintenance {
 					continue;
 				}
 				throw error;
+			} finally {
+				fwScope?.finish();
 			}
 		}
 

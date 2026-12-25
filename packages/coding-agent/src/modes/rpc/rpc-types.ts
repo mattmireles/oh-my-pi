@@ -457,6 +457,11 @@ export interface RpcSessionState {
 	 */
 	ambientKeysBlocked: boolean;
 	/**
+	 * Pinned Fireworks Ultra-fast route version (`1`) when this session runs with `OMP_NO_AMBIENT_KEYS=1`
+	 * as a main non-task session. Absent without the ambient-key lock and on execution-only workers.
+	 */
+	fireworksUltraFast?: 1;
+	/**
 	 * Where the active model's next request takes its credential (`authStorage.keys.source`, the
 	 * cascade's own order): `runtime` (`--api-key`), `config` (a `models.yml` key), `oauth`,
 	 * `api_key` (stored), `env`. Absent when the active model has none. A host that allows only

@@ -239,6 +239,10 @@ export const stateDefs = {
 			"Enforced write posture from the trusted `--write-policy` launch flag.",
 		),
 		"managedTasks?": doc("number.integer", "Host-only execution protocol; absent on chat workers."),
+		"fireworksUltraFast?": doc(
+			"number.integer",
+			"Pinned Fireworks Ultra-fast route version; absent where the session cannot be confirmed for it.",
+		),
 		loop: absentAs(doc("LoopState | null", "Loop mode; null when off. `/loop` switches it."), null),
 		"hostExec?": doc(
 			"number.integer",

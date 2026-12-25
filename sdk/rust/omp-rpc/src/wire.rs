@@ -3534,6 +3534,9 @@ pub struct SessionState {
 	/// Host-only execution protocol; absent on chat workers.
 	#[serde(rename = "managedTasks", default, skip_serializing_if = "Option::is_none")]
 	pub managed_tasks: Option<i64>,
+	/// Pinned Fireworks Ultra-fast route version; absent where the session cannot be confirmed for it.
+	#[serde(rename = "fireworksUltraFast", default, skip_serializing_if = "Option::is_none")]
+	pub fireworks_ultra_fast: Option<i64>,
 	/// Loop mode; null when off. `/loop` switches it.
 	#[serde(default = "default_session_state_loop")]
 	pub r#loop: Option<LoopState>,

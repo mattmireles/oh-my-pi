@@ -39,6 +39,7 @@ import type { Effort } from "@oh-my-pi/pi-catalog/effort";
 import type { Api, FetchImpl, KnownApi, Model, Provider, ThinkingBudgets, Usage } from "@oh-my-pi/pi-catalog/types";
 import type { RichTextPart } from "@oh-my-pi/pi-wire";
 import type { ApiKey } from "./auth-retry";
+import type { FireworksUltraFastPermit } from "./fireworks-ultrafast";
 import type { OAuthRequestIdentity } from "./auth/types";
 import type { BedrockOptions } from "./providers/amazon-bedrock";
 import type { AnthropicOptions } from "./providers/anthropic";
@@ -727,6 +728,8 @@ export interface StreamOptions {
 	 * Set to one when the caller owns transient retries and model fallback.
 	 */
 	maxHttpAttempts?: number;
+	/** @internal One upstream request and a complete reply, or a failure; see {@link SingleAttempt}. */
+	singleAttempt?: SingleAttempt;
 	apiKey?: string;
 	/** @internal Stored credential row serving this request, when known. */
 	credentialId?: number;
@@ -1126,8 +1129,30 @@ export interface LiveSteerClaim {
 /** Reasoning summary detail level (Responses/Converse `reasoning.summary`); provider options use `null` to suppress it. */
 export type ReasoningSummary = "auto" | "concise" | "detailed";
 
+/**
+ * Chat-completions contract for a caller that pays per request: every adapter fallback (empty reply, provider
+ * error, reasoning effort, strict tools) is off, and the request is never written to a diagnostic dump. A reply
+ * without a `finish_reason` fails, and so does one with a tool call whose arguments did not arrive as valid JSON,
+ * a tool call under `finish_reason: "stop"`, several choices, or anything but usage after its finish.
+ */
+export interface SingleAttempt {
+	/** Model ids the reply may name; another one fails it. */
+	servedModels: readonly string[];
+	/**
+	 * What a failure says at this moment. The adapter writes nothing else about one: no vendor text, exception or
+	 * retry hint reaches the message it streams, whose partials and wrappers would carry it along.
+	 */
+	failure(): { message: string; status?: number };
+	/** Each frame as it arrives, before anything judges it. */
+	observe(frame: unknown): void;
+	/** What stopped the attempt, before {@link failure} is asked about it. */
+	stopped(cause: unknown): void;
+}
+
 // Unified options with reasoning passed to streamSimple() and completeSimple()
 export interface SimpleStreamOptions extends Omit<StreamOptions, "apiKey"> {
+	/** @internal Leave to send one request on the pinned Fireworks Ultra-fast route, refused without it. */
+	fireworksUltraFast?: FireworksUltraFastPermit;
 	/** @internal The managed send gate authorized one declared request, never capability discovery. */
 	declaredThinkingOnly?: boolean;
 	/**

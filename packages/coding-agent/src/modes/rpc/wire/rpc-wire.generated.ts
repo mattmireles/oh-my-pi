@@ -635,6 +635,8 @@ export interface SessionState {
 	writePolicy?: "read-write" | "read-only-delegate" | "read-only-strict";
 	/** Host-only execution protocol; absent on chat workers. */
 	managedTasks?: number;
+	/** Pinned Fireworks Ultra-fast route version; absent where the session cannot be confirmed for it. */
+	fireworksUltraFast?: number;
 	/** Loop mode; null when off. `/loop` switches it. */
 	loop?: LoopState | null;
 	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */

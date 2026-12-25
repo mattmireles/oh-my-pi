@@ -34,6 +34,11 @@ import { cascadeRulesRevision, catalogAxisProviders } from "@oh-my-pi/pi-catalog
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import { providerEntry } from "@oh-my-pi/pi-catalog/compat/providers";
 import { collapseVariantId, stripThinkingVariantSuffix } from "@oh-my-pi/pi-catalog/compat/taxonomy";
+import {
+	FIREWORKS_ULTRAFAST_MODEL_ID,
+	FIREWORKS_ULTRAFAST_PROVIDER,
+	fireworksUltraFastModel,
+} from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { modelMatchesHost } from "@oh-my-pi/pi-catalog/hosts";
 import { buildModelProviderPriorityRank } from "@oh-my-pi/pi-catalog/identity";
 import {
@@ -2021,6 +2026,21 @@ export function resolveSessionModelSelector(
 	modelRegistry: ModelRegistry,
 	selector: string,
 ): { model: Model<Api>; thinkingLevel?: ConfiguredThinkingLevel } | undefined {
+	// Keep a transcript that was on the pinned Fireworks Ultra-fast route on it, preserving any supported
+	// thinking suffix and dropping unsupported ones so restore neither falls back nor sends an invalid effort.
+	const fwRoute = `${FIREWORKS_ULTRAFAST_PROVIDER}/${FIREWORKS_ULTRAFAST_MODEL_ID}`;
+	const colon = selector.indexOf(":");
+	const base = colon === -1 ? selector : selector.slice(0, colon);
+	if (base === fwRoute) {
+		if (colon === -1 || colon === selector.length - 1) return { model: fireworksUltraFastModel() };
+		const rawLevel = selector.slice(colon + 1);
+		const parsedLevel = parseThinkingSuffix(rawLevel, MAX_THINKING_SUFFIX_OPTIONS);
+		const supportedEfforts = fireworksUltraFastModel().thinking?.efforts as readonly string[] | undefined;
+		if (parsedLevel === "inherit" || (parsedLevel !== undefined && supportedEfforts?.includes(parsedLevel))) {
+			return { model: fireworksUltraFastModel(), thinkingLevel: parsedLevel };
+		}
+		return { model: fireworksUltraFastModel() };
+	}
 	const resolved = resolveRoutedModelSelector(modelRegistry, selector);
 	if (!resolved) return undefined;
 	// A runner kind such as web/exa (`search`, api `web-search`) has no chat transport:

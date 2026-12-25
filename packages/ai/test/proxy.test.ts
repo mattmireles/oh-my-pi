@@ -342,6 +342,16 @@ describe("installGlobalProxyFetch", () => {
 		expect(calls[0].proxy).toBe("http://127.0.0.1:24561");
 	});
 
+	it("leaves a request alone that asks for a direct connection", async () => {
+		Bun.env.PI_PROXY = PROXY;
+		Bun.env.PI_PROXY_GLOBAL_DIRECT = "http://127.0.0.1:24561";
+		installGlobalProxyFetch();
+		const direct = { proxy: false } as RequestInit;
+		await fetch("https://api.fireworks.ai/inference/v1/chat/completions", direct);
+		await wrapFetchForProxy(globalThis.fetch, "global-direct")("https://api.fireworks.ai/v1/models", direct);
+		expect(calls.map(call => call.proxy)).toEqual([false, false]);
+	});
+
 	it("bypasses loopback targets so local model servers stay direct", async () => {
 		Bun.env.PI_PROXY = PROXY;
 		installGlobalProxyFetch();

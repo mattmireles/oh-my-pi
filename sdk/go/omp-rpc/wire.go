@@ -2940,6 +2940,8 @@ type SessionState struct {
 	WritePolicy *SessionStateWritePolicy `json:"writePolicy,omitempty"`
 	// Host-only execution protocol; absent on chat workers.
 	ManagedTasks *int64 `json:"managedTasks,omitempty"`
+	// Pinned Fireworks Ultra-fast route version; absent where the session cannot be confirmed for it.
+	FireworksUltraFast *int64 `json:"fireworksUltraFast,omitempty"`
 	// Loop mode; null when off. `/loop` switches it.
 	Loop *LoopState `json:"loop"`
 	// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
@@ -2997,6 +2999,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("managedRouting", &out.ManagedRouting)
 	d.optional("writePolicy", &out.WritePolicy)
 	d.optional("managedTasks", &out.ManagedTasks)
+	d.optional("fireworksUltraFast", &out.FireworksUltraFast)
 	d.defaulted("loop", &out.Loop, `null`)
 	d.optional("hostExec", &out.HostExec)
 	if d.err != nil {

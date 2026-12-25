@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { loginAttempt } from "./helpers/uai9";
+import { loginAttempt, loginWith } from "./helpers/uai9";
 
 it("uses the control-plane list to validate a key without serverless deployments (#3219)", async () => {
 	const { login, requests } = loginAttempt("fireworks", "fw_TESTKEY", () => Response.json({ models: [] }));
@@ -11,7 +11,52 @@ it("uses the control-plane list to validate a key without serverless deployments
 	expect(requests[0].headers.get("authorization")).toBe("Bearer fw_TESTKEY");
 });
 
-it("surfaces Fireworks authentication failures with status and body", async () => {
-	const { login } = loginAttempt("fireworks", "fw_TESTKEY", () => new Response("invalid api key", { status: 401 }));
-	await expect(login()).rejects.toThrow("Fireworks API key validation failed (401): invalid api key");
+it("keeps validation failure diagnostics while redacting the submitted key", async () => {
+	const { login } = loginAttempt(
+		"fireworks",
+		"fw_TESTKEY",
+		() => new Response("invalid api key fw_TESTKEY", { status: 401 }),
+	);
+	const failure: unknown = await login().catch(error => error);
+	expect(failure).toBeInstanceOf(Error);
+	expect(String(failure)).toContain("Fireworks API key validation failed (401): invalid api key [redacted]");
+	expect(String(failure)).not.toContain("fw_TESTKEY");
+});
+
+it("keeps the key off a proxy only for a host that locks ambient keys out", async () => {
+	const saved = process.env.OMP_NO_AMBIENT_KEYS;
+	const proxies: unknown[] = [];
+	try {
+		for (const lock of ["1", "0"]) {
+			process.env.OMP_NO_AMBIENT_KEYS = lock;
+			await loginWith("fireworks", {
+				onAuth: () => {},
+				onPrompt: async () => "fw_TESTKEY",
+				fetch: async (_input, init) => {
+					proxies.push((init as { proxy?: unknown } | undefined)?.proxy);
+					return Response.json({ models: [] });
+				},
+			});
+		}
+	} finally {
+		if (saved === undefined) delete process.env.OMP_NO_AMBIENT_KEYS;
+		else process.env.OMP_NO_AMBIENT_KEYS = saved;
+	}
+	expect(proxies).toEqual([false, undefined]);
+});
+
+it("does not carry the key to wherever a redirect points", async () => {
+	const urls: string[] = [];
+	const failure: unknown = await loginWith("fireworks", {
+		onAuth: () => {},
+		onPrompt: async () => "fw_TESTKEY",
+		fetch: async (input, init) => {
+			urls.push(String(input));
+			// As a runtime does it: only `redirect: "manual"` hands the 302 back.
+			if (init?.redirect !== "manual") return Response.json({ models: [] });
+			return new Response(null, { status: 302, headers: { location: "https://elsewhere.example/" } });
+		},
+	}).catch(error => error);
+	expect(failure).toBeInstanceOf(Error);
+	expect(urls).toHaveLength(1);
 });

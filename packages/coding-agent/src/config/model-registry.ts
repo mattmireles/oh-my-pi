@@ -49,6 +49,10 @@ import {
 	clampsContextOverride,
 	resolveMaxContextWindow,
 } from "@oh-my-pi/pi-catalog/compat/context-window";
+import {
+	isFireworksUltraFastRoute,
+	reachesFireworksUltraFast,
+} from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { hasVertexUrlTemplate, vertexUrlTemplateValues } from "@oh-my-pi/pi-catalog/hosts";
 import { getBundledModelReferenceIndex } from "@oh-my-pi/pi-catalog/identity/bundled";
 import { applyCatalogMetrics, CatalogMetricsIndex, catalogMetricsOf } from "@oh-my-pi/pi-catalog/identity/metrics";
@@ -852,6 +856,11 @@ export class ModelRegistry {
 	 * stays.
 	 */
 	#dropUnaddressableModels(models: Model<Api>[]): Model<Api>[] {
+		// The pinned Fireworks Ultra-fast route is never listed: automatic choices pick from this list. A row a
+		// config or a roster adds for it could send nothing anyway.
+		if (models.some(reachesFireworksUltraFast)) {
+			models = models.filter(model => !reachesFireworksUltraFast(model));
+		}
 		if (vertexUrlTemplateValues()) return models;
 		const kept = models.filter(model => model.api === "google-vertex" || !hasVertexUrlTemplate(model.baseUrl));
 		return kept.length === models.length ? models : kept;
@@ -5841,6 +5850,8 @@ export class ModelRegistry {
 		// A disabled provider gets no credential, so no request reaches it however
 		// its model was obtained.
 		if (this.#isProviderDisabled(model.provider)) return undefined;
+		// The pinned route's own request reads its key from the store; nobody else gets one for it.
+		if (isFireworksUltraFastRoute(model)) return undefined;
 		if (this.#isKeylessProvider(model.provider)) {
 			return kNoAuth;
 		}

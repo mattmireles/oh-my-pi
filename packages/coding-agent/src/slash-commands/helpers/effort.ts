@@ -1,6 +1,6 @@
 import type { AgentViewSession } from "../../session/agent-session-handle";
 import { type ConfiguredThinkingLevel } from "../../utils/render-utils";
-import { parseCliThinkingLevel } from "../../thinking/levels";
+import { parseConfiguredThinkingLevel } from "../../thinking/levels";
 
 /** Text shown when the active model has no thinking dial. */
 export function noThinkingMessage(session: AgentViewSession): string {
@@ -20,7 +20,7 @@ export function resolveThinkingArgument(
 	if (!session.model?.reasoning) return { error: noThinkingMessage(session) };
 	const choices = session.getAvailableEffortSelectors();
 	const selector = args.trim().toLowerCase();
-	const parsed = parseCliThinkingLevel(selector);
+	const parsed = parseConfiguredThinkingLevel(selector);
 	if (parsed === undefined || !choices.includes(parsed)) {
 		return { error: `Unknown thinking level: ${selector}. Available: ${choices.join(", ")}` };
 	}

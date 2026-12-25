@@ -20,6 +20,7 @@ import {
 } from "@oh-my-pi/pi-catalog/model-thinking";
 import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 import { isKimiCodeEndpoint } from "@oh-my-pi/pi-catalog/compat/kimi-code";
+import { isFireworksUltraFastRoute, reachesFireworksUltraFast } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { resolveSamplingParameters } from "@oh-my-pi/pi-catalog/compat/resolve";
 import { $env, isAmbientKeyLockEnv, logger } from "@oh-my-pi/pi-utils";
 import { getCustomApi } from "./api-registry";
@@ -36,6 +37,7 @@ import {
 } from "./auth-retry";
 import { withProbedThinking } from "./thinking-probe";
 import { getEnvApiKey } from "./env-api-key";
+import { streamFireworksUltraFast } from "./fireworks-ultrafast";
 import * as AIError from "./error";
 import { ProviderHttpError } from "./error";
 import { assertProviderEnabled } from "./registry/oauth";
@@ -537,7 +539,32 @@ export function stream<TApi extends Api>(
 	context: Context,
 	options?: OptionsForApi<TApi>,
 ): AssistantMessageEventStream {
+	if (reachesFireworksUltraFast(model)) return streamPinnedFireworks(model, context, undefined);
 	return withThinkingLoopGuard(model, context, options, (ctx, opts) => streamUnguarded(model, ctx, opts));
+}
+
+/**
+ * The pinned Fireworks Ultra-fast route, straight to the shared chat-completions adapter: no provider hook,
+ * custom API, gateway, thinking probe, loop-guard follow-up or credential rotation stands in between. A row
+ * that only points at the router is refused, whatever it was given.
+ */
+function streamPinnedFireworks(
+	model: Model<Api>,
+	context: Context,
+	options: SimpleStreamOptions | undefined,
+): AssistantMessageEventStream {
+	return streamFireworksUltraFast(
+		context,
+		isFireworksUltraFastRoute(model) ? options : { signal: options?.signal },
+		(route, request, singleAttempt) =>
+			withProviderInFlightLimit(route, context, request, limited =>
+				streamOpenAICompletions(route, context, {
+					...mapOptionsForApi(route, request),
+					singleAttempt,
+					waitForTerminalDrain: limited,
+				}),
+			),
+	);
 }
 
 /** {@link stream} without the loop guard; {@link streamSimple} guards the whole request itself. */
@@ -927,6 +954,7 @@ export function streamSimple<TApi extends Api>(
 	context: Context,
 	options?: SimpleStreamOptions,
 ): AssistantMessageEventStream {
+	if (reachesFireworksUltraFast(model)) return streamPinnedFireworks(model, context, options);
 	return withThinkingLoopGuard(model, context, withInferenceSessionId(options), (ctx, opts) =>
 		streamSimpleAttempt(model, ctx, opts),
 	);

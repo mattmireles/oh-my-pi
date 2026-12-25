@@ -154,16 +154,26 @@ describe("hostExec RPC bridge & capability gating", () => {
 		];
 
 		// 1. Ordinary v2 managed chat session -> hostExec: 1 on ready AND get_state.
-		const chatClient = new ShardClient(home, {
-			mode: "rpc-ui",
-			extraArgs: ["--no-lsp", "--no-extensions", "--no-skills", "--no-context-files", "--subagent-policy", JSON.stringify(policy)],
-		});
-		cleanups.push(() => (chatClient.proc.exitCode === null ? chatClient.stop() : undefined));
-		const chatReady = await chatClient.waitFor(frame => frame.type === "ready");
-		expect(chatReady.hostExec).toBe(1);
-		const chatState = await chatClient.request({ type: "get_state" });
-		expect((chatState.data as Record<string, unknown>).hostExec).toBe(1);
-		await chatClient.stop();
+		const savedAmbientLock = process.env.OMP_NO_AMBIENT_KEYS;
+		process.env.OMP_NO_AMBIENT_KEYS = "1";
+		let chatClient: ShardClient | undefined;
+		try {
+			chatClient = new ShardClient(home, {
+				mode: "rpc-ui",
+				extraArgs: ["--no-lsp", "--no-extensions", "--no-skills", "--no-context-files", "--subagent-policy", JSON.stringify(policy)],
+			});
+			const spawnedChat = chatClient;
+			cleanups.push(() => (spawnedChat.proc.exitCode === null ? spawnedChat.stop() : undefined));
+			const chatReady = await chatClient.waitFor(frame => frame.type === "ready");
+			expect(chatReady.hostExec).toBe(1);
+			const chatState = await chatClient.request({ type: "get_state" });
+			expect((chatState.data as Record<string, unknown>).hostExec).toBe(1);
+			expect(chatState.data).toHaveProperty("fireworksUltraFast", 1);
+			await chatClient.stop();
+		} finally {
+			if (savedAmbientLock === undefined) delete process.env.OMP_NO_AMBIENT_KEYS;
+			else process.env.OMP_NO_AMBIENT_KEYS = savedAmbientLock;
+		}
 
 		// 2. Execution-only root (--managed-tasks 2) -> hostExec: 1 on ready AND get_state.
 		const execClient = new ShardClient(home, {
@@ -186,6 +196,8 @@ describe("hostExec RPC bridge & capability gating", () => {
 		expect(execReady.hostExec).toBe(1);
 		const execState = await execClient.request({ type: "get_state" });
 		expect((execState.data as Record<string, unknown>).hostExec).toBe(1);
+		// An execution-only root takes no owner input, so it cannot be put on the paid Fireworks route.
+		expect(execState.data).not.toHaveProperty("fireworksUltraFast");
 		await execClient.stop();
 
 		// 3. Unmanaged session -> hostExec absent.
