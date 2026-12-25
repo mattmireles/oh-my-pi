@@ -1453,8 +1453,10 @@ export interface VideoReferenceContent {
 	sourcePath: string;
 	/** Container MIME type (e.g. `video/mp4`). */
 	mimeType: string;
-	/** Contact-sheet preview image used for UI display and fallback on models without native `video_read`. */
+	/** Contact-sheet preview image used for UI display and fallback on models that cannot take the video. */
 	preview?: ImageContent;
+	/** Base64 bytes, loaded only into a request to a model that takes inline video; never stored in history. */
+	data?: string;
 	/** Optional probed stream metadata. */
 	metadata?: {
 		durationSeconds?: number;
@@ -1462,6 +1464,8 @@ export interface VideoReferenceContent {
 		height?: number;
 		sourceFps?: number;
 		hasAudio?: boolean;
+		/** File size in bytes. */
+		fileSize?: number;
 	};
 }
 
