@@ -16,21 +16,16 @@ import {
 	type FireworksUltraFastPermit,
 	FireworksUltraFastRefusal,
 } from "@oh-my-pi/pi-ai/fireworks-ultrafast";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
 import {
 	FIREWORKS_ULTRAFAST_PROVIDER,
-	fireworksUltraFastModel,
 	isFireworksUltraFastRoute,
 } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { isAmbientKeyLockEnv, isRecord, logger } from "@oh-my-pi/pi-utils";
-import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { FireworksJournalRecord } from "./fireworks-journal";
 
 /** `get_state.fireworksUltraFast`: this engine supports the pinned Fireworks Ultra-fast route. */
 export const FIREWORKS_ULTRAFAST_CAPABILITY = 1;
 
-export const FIREWORKS_EFFORT_REASON =
-	"Fireworks Ultra-fast runs at its default or at high reasoning effort. Pick one of those, or another model.";
 const KEY_UNAVAILABLE =
 	"No single stored Fireworks login key is available for this request. Check Settings › Accounts. Nothing was sent.";
 const ROUTE_CHANGED =
@@ -43,8 +38,6 @@ export interface FireworksUltraFastHost {
 	/** The transcript id, as `get_state.sessionId` reports it. */
 	sessionId(): string;
 	authStorage(): Pick<AuthStorage, "credentials" | "keys">;
-	/** Whether this binding belongs to the owner main session (never a subagent/child). */
-	isMainSession(): boolean;
 	/** Whether settings turn the provider off. */
 	providerDisabled(): boolean;
 	/** Adds a record to the transcript; one that has a file holds it on return. */
@@ -57,17 +50,6 @@ interface Turn {
 	at: string;
 	startedAt: number;
 	steps: number;
-}
-
-/**
- * Whether the route takes `level` as it is: no level or `inherit` (Fireworks default), or an effort proven on it.
- */
-export function isFireworksEffort(level: ConfiguredThinkingLevel | undefined): boolean {
-	return (
-		level === undefined ||
-		level === "inherit" ||
-		fireworksUltraFastModel().thinking?.efforts.includes(level as Effort) === true
-	);
 }
 
 export class FireworksUltraFastBinding {
@@ -85,7 +67,7 @@ export class FireworksUltraFastBinding {
 
 	/** Whether `get_available_models` should list the pinned route (mirrors `readKey()` without reloading). */
 	canOffer(): boolean {
-		if (!this.#host.isMainSession() || !isAmbientKeyLockEnv() || this.#host.providerDisabled()) return false;
+		if (!isAmbientKeyLockEnv() || this.#host.providerDisabled()) return false;
 		const auth = this.#host.authStorage();
 		const rows = auth.credentials.list(FIREWORKS_ULTRAFAST_PROVIDER).filter(row => row.disabledCause === null);
 		const row = rows.length === 1 ? rows[0] : undefined;
@@ -130,12 +112,12 @@ export class FireworksUltraFastBinding {
 	 * right before the HTTP request leaves so a disconnect, model switch, or transcript change sends nothing.
 	 */
 	permit(): FireworksUltraFastPermit | undefined {
-		if (!this.#host.isMainSession() || !this.onRoute) return undefined;
+		if (!this.onRoute) return undefined;
 		const sessionId = this.#host.sessionId();
 		let credentialId: number | undefined;
 		let request: { v: 1; turn: string; step: number; attempt: number } | undefined;
 		const requireLive = (): void => {
-			if (!this.#host.isMainSession() || !this.onRoute || this.#host.sessionId() !== sessionId) {
+			if (!this.onRoute || this.#host.sessionId() !== sessionId) {
 				throw new FireworksUltraFastRefusal(ROUTE_CHANGED);
 			}
 		};
@@ -156,7 +138,7 @@ export class FireworksUltraFastBinding {
 				const createdTurn = !this.#turn || this.#turn.sessionId !== sessionId;
 				const turn = createdTurn ? this.#newTurn(sessionId) : this.#turn!;
 				const nextStep = turn.steps + 1;
-				const candidate = { v: 1, turn: turn.id, step: nextStep, attempt: 1 };
+				const candidate = { v: 1 as const, turn: turn.id, step: nextStep, attempt: 1 };
 				if (
 					!this.#journal(
 						sessionId,
@@ -234,7 +216,7 @@ export class FireworksUltraFastBinding {
 
 	/** Opens a compaction scope on the pinned route, closing its turn only if compaction started it. */
 	beginCompaction(): { permit: () => FireworksUltraFastPermit | undefined; finish: () => void } | undefined {
-		if (!this.#host.isMainSession() || !this.onRoute) return undefined;
+		if (!this.onRoute) return undefined;
 		const hadTurn = this.#turn !== undefined && this.#turn.sessionId === this.#host.sessionId();
 		return {
 			permit: () => this.permit(),

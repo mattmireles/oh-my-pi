@@ -15,6 +15,7 @@ import {
 import { stream, streamSimple } from "../src/stream";
 import type { AssistantMessage, AssistantMessageEvent, Context, FetchImpl, SimpleStreamOptions } from "../src/types";
 import { modelFixture, sseResponse, userContext } from "./helpers/uai9";
+import { assistantMessage, toolResult } from "./helpers/tai8";
 
 /**
  * The paid route's promise, on the wire: nothing goes out without a permit, a permitted request goes out
@@ -186,6 +187,21 @@ describe("a permitted request", () => {
 		expect(message.stopReason).toBe("stop");
 		expect(sent[0]?.body).not.toHaveProperty("reasoning_effort");
 		expect(sent[0]?.body).not.toHaveProperty("thinking");
+	});
+
+	it("sends the declared effort ladder, maps medium and xhigh to high, and disables with none", async () => {
+		for (const [options, wire] of [
+			[{ reasoning: Effort.Low }, "low"],
+			[{ reasoning: Effort.Medium }, "high"],
+			[{ reasoning: Effort.High }, "high"],
+			[{ reasoning: Effort.XHigh }, "high"],
+			[{ reasoning: Effort.Max }, "max"],
+			[{ disableReasoning: true }, "none"],
+		] as const) {
+			const { sent, message } = await attempt(answer, options);
+			expect(message.stopReason).toBe("stop");
+			expect(sent[0]?.body.reasoning_effort).toBe(wire);
+		}
 	});
 
 	it("still lets a payload hook redact text", async () => {
@@ -497,7 +513,7 @@ describe("what a request came to", () => {
 	});
 
 	it("is not reported for a request that never went out", async () => {
-		const unsupported = await attempt(answer, { reasoning: Effort.Low });
+		const unsupported = await attempt(answer, { toolChoice: "required" });
 		const cancelled = await attempt(answer, { signal: AbortSignal.abort() });
 		expect([...unsupported.attempts, ...cancelled.attempts]).toEqual([]);
 
@@ -682,12 +698,9 @@ describe("a request that must not go out", () => {
 		expect(sent).toEqual([]);
 	});
 
-	it("is refused rather than sent with another effort, tool choice or budget", async () => {
+	it("is refused rather than sent with a forced tool choice or an oversized budget", async () => {
 		const context: Context = { ...userContext(PROMPT), tools: TOOLS };
 		const asked: Array<[options: SimpleStreamOptions, context: Context]> = [
-			[{ reasoning: Effort.Low }, context],
-			[{ reasoning: Effort.Max }, context],
-			[{ disableReasoning: true }, context],
 			[{ toolChoice: "required" }, context],
 			[{ toolChoice: "any" }, context],
 			[{ toolChoice: { type: "function", name: "lookup" } }, context],
@@ -706,26 +719,27 @@ describe("a request that must not go out", () => {
 		expect(fits.sent).toHaveLength(1);
 	});
 
-	it("is refused for a chat that holds an image, also one a tool returned", async () => {
+	it("sends user and tool-returned images unchanged", async () => {
 		const image = { type: "image" as const, data: "aGk=", mimeType: "image/png" };
 		const histories: Array<Context["messages"]> = [
 			[{ role: "user", content: [image], timestamp: 0 }],
 			[
 				...userContext(PROMPT).messages,
-				{
-					role: "toolResult",
-					toolCallId: "call_1",
+				assistantMessage([{ type: "toolCall", id: "call_1", name: "lookup", arguments: { q: "x" } }], {
+					provider: "fireworks",
+					model: "deepseek-v4.1-flash-1214-ultrafast",
+				}),
+				toolResult("call_1", "Read image", {
 					toolName: "lookup",
 					content: [image],
-					isError: false,
-					timestamp: 1,
-				},
+				}),
 			],
 		];
 		for (const messages of histories) {
 			const { sent, message } = await attempt(answer, {}, { messages });
-			expect(sent).toEqual([]);
-			expect(message.errorMessage).toContain("text only");
+			expect(message.stopReason).toBe("stop");
+			expect(sent).toHaveLength(1);
+			expect(JSON.stringify(sent[0]?.body)).toContain("data:image/png;base64,aGk=");
 		}
 	});
 });

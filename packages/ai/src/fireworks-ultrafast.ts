@@ -93,8 +93,6 @@ export class FireworksUltraFastRefusal extends Error {
 
 const NOT_SELECTED =
 	"Fireworks Ultra-fast requires selecting the model in this chat before sending. Nothing was sent.";
-const TEXT_ONLY =
-	"Fireworks Ultra-fast takes text only, and this chat holds an image, a video or a recording. Nothing was sent. Pick another model or start a new chat.";
 const TOO_LONG =
 	"This chat and its reply do not fit Fireworks Ultra-fast. Nothing was sent. Pick another model or start a new chat.";
 const CHANGED_REQUEST = "Something changed the Fireworks Ultra-fast request before it was sent. Nothing was sent.";
@@ -172,33 +170,20 @@ function payloadShape(payload: unknown): string {
 	]);
 }
 
-function isTextOnly(context: Context): boolean {
-	return context.messages.every(
-		message =>
-			typeof message.content === "string" ||
-			message.content.every(block => block.type !== "image" && block.type !== "audio" && block.type !== "video"),
-	);
-}
-
 /**
  * Why the request cannot go out as asked, or undefined. The shared adapter would quietly send something else: a
- * placeholder for media, `auto` for a forced tool, its own ceiling for a larger output budget, another effort.
+ * placeholder for media, `auto` for a forced tool, its own ceiling for a larger output budget.
  */
 function unsupportedReason(
 	model: Model<"openai-completions">,
 	context: Context,
 	options: SimpleStreamOptions,
 ): string | undefined {
-	if (!isTextOnly(context)) return TEXT_ONLY;
-	const { maxTokens, reasoning, toolChoice } = options;
+	const { maxTokens, toolChoice } = options;
 	if (
 		// An in-band dialect moved the tools into the prompt, and would read calls out of the reply's text.
 		context.markupDefused ||
 		(toolChoice !== undefined && toolChoice !== "auto" && toolChoice !== "none") ||
-		// No effort is Fireworks' own default; "off" is another setting, and unproven.
-		(reasoning !== undefined && !model.thinking?.efforts.includes(reasoning)) ||
-		options.disableReasoning ||
-		options.forceReasoningOff ||
 		(maxTokens !== undefined && model.maxTokens !== null && maxTokens > model.maxTokens)
 	) {
 		return UNSUPPORTED;

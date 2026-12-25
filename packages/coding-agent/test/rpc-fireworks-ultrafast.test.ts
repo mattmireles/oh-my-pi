@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
 import { type } from "@oh-my-pi/omptype";
 import {
 	FIREWORKS_ULTRAFAST_BASE_MODEL,
@@ -9,7 +10,14 @@ import {
 } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resolveModelOverride, resolveSessionModelSelector } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import {
+	resolveCliModel,
+	resolveExactModelIdentity,
+	resolveModelOverride,
+	resolveModelOverrideWithAuthFallback,
+	resolveModelScope,
+	resolveSessionModelSelector,
+} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { serveRpcSession } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mode";
 import { type CreateAgentSessionOptions, type CustomTool, createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
@@ -39,6 +47,7 @@ interface Sent {
 		model?: string;
 		messages?: Array<Record<string, unknown>>;
 		tools?: Array<{ function?: { name?: string } }>;
+		reasoning_effort?: string;
 	};
 }
 
@@ -296,7 +305,24 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 			}),
 		]);
 		expect(registry.getAvailable().some(isFireworksUltraFastRoute)).toBe(false);
-		expect(isFireworksUltraFastRoute(resolveModelOverride([SELECTOR], registry).model)).toBe(false);
+		expect(registry.hasConfiguredAuth(fireworksUltraFastModel())).toBe(true);
+		expect(isFireworksUltraFastRoute(resolveModelOverride([SELECTOR], registry).model)).toBe(true);
+		expect(resolveModelOverride([`${SELECTOR}:max`], registry)).toMatchObject({
+			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
+			thinkingLevel: "max",
+		});
+		expect(resolveExactModelIdentity(SELECTOR, registry)).toMatchObject({
+			provider: "fireworks",
+			id: FIREWORKS_ULTRAFAST_MODEL_ID,
+		});
+		expect(
+			resolveCliModel({ cliModel: SELECTOR, modelRegistry: registry, settings: host.session.settings }).model,
+		).toMatchObject({ provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID });
+		expect(
+			(await resolveModelScope([SELECTOR], registry, undefined, host.session.settings)).map(
+				entry => entry.model.id,
+			),
+		).toEqual([FIREWORKS_ULTRAFAST_MODEL_ID]);
 
 		await auth.credentials.remove("fireworks");
 		const unkeyed = await host.command({ type: "get_available_models", waitForDiscovery: false });
@@ -316,6 +342,20 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 		expect(sent).toHaveLength(0);
 	});
 
+	it("resolves an explicit Fireworks task model without falling back to the parent model", async () => {
+		const host = await open();
+		const resolved = await resolveModelOverrideWithAuthFallback(
+			[SELECTOR],
+			"anthropic/claude-sonnet-4-5",
+			host.session.modelRegistry,
+			host.session.settings,
+			"s1",
+			{ exactOnly: true },
+		);
+		expect(isFireworksUltraFastRoute(resolved.model)).toBe(true);
+		expect(resolved.authFallbackUsed).toBe(false);
+	});
+
 	it("uses ordinary set_model with zero send-on-select, replays reasoning_content, journals credentialId, and allows follow_up after success", async () => {
 		const host = await open();
 		const selected = await host.selectFireworks("high");
@@ -323,7 +363,8 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 		expect(sent).toHaveLength(0);
 
 		const badEffort = await host.selectFireworks("low");
-		expect(badEffort.success).toBe(false);
+		expect(badEffort.success).toBe(true);
+		expect(sent).toHaveLength(0);
 		const withRole = await host.command({
 			type: "set_model",
 			provider: "fireworks",
@@ -409,21 +450,29 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 		expect(journal.filter(r => r.event === "sent").map(r => r.step)).toEqual([1]);
 	});
 
-	it("preserves supported thinking suffixes on restore and ignores unsupported ones without falling back", async () => {
+	it("preserves supported thinking suffixes on restore and uses the normal effort aliases", async () => {
 		const host = await open();
 		const registry = host.session.modelRegistry;
 		expect(resolveSessionModelSelector(registry, SELECTOR)).toMatchObject({
 			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
 		});
+		expect(resolveSessionModelSelector(registry, `${SELECTOR}:low`)).toMatchObject({
+			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
+			thinkingLevel: "low",
+		});
 		expect(resolveSessionModelSelector(registry, `${SELECTOR}:high`)).toMatchObject({
 			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
 			thinkingLevel: "high",
+		});
+		expect(resolveSessionModelSelector(registry, `${SELECTOR}:max`)).toMatchObject({
+			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
+			thinkingLevel: "max",
 		});
 		expect(resolveSessionModelSelector(registry, `${SELECTOR}:inherit`)).toMatchObject({
 			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
 			thinkingLevel: "inherit",
 		});
-		const unsupported = resolveSessionModelSelector(registry, `${SELECTOR}:low`);
+		const unsupported = resolveSessionModelSelector(registry, `${SELECTOR}:persistent`);
 		expect(unsupported).toMatchObject({
 			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
 		});
@@ -463,7 +512,13 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 		expect(await host.session.modelRegistry.getApiKey(host.session.model!, host.session.sessionId)).toBeUndefined();
 
 		const longChunk = "alpha beta gamma delta epsilon ".repeat(40);
-		replies.push(says(longChunk), says(longChunk), says("Summary of conversation"), says("Prefix summary"));
+		replies.push(
+			says(longChunk),
+			says(longChunk),
+			says("Summary of conversation"),
+			says("Prefix summary"),
+			says("Short summary"),
+		);
 		await host.prompt(`first ${longChunk}`);
 		await host.session.waitForIdle();
 		await host.prompt(`second ${longChunk}`);
@@ -516,18 +571,16 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 		},
 	);
 
-	it("refuses permits and sends 0 HTTP requests for a subagent session inheriting the pinned route", async () => {
+	it("allows a subagent session explicitly assigned the pinned route and journals its requests", async () => {
 		const child = await open({ taskDepth: 1 });
 		expect(child.session.agentKind).toBe("sub");
-		await expect(child.session.selectFireworksUltraFast()).rejects.toThrow(/main chat/i);
-		// Even if the pinned model object is assigned directly on the child, permit() stays undefined.
-		await child.session.setModel(fireworksUltraFastModel());
-		expect(child.session.fireworksUltraFast.permit()).toBeUndefined();
-		expect(child.session.fireworksUltraFast.beginCompaction()).toBeUndefined();
-		replies.push(says("must never send"));
+		await child.session.selectFireworksUltraFast(ThinkingLevel.Low);
+		replies.push(says("subagent reply"));
 		await child.prompt("subagent attempt");
 		await child.session.waitForIdle();
-		expect(sent).toHaveLength(0);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.body.reasoning_effort).toBe("low");
+		expect(sent[0]?.body.model).toBe(FIREWORKS_ULTRAFAST_ROUTER);
 	});
 
 	it("hides the pinned route from get_available_models when two active rows exist or the provider is disabled", async () => {

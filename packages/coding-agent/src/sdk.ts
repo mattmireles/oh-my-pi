@@ -50,7 +50,11 @@ import {
 	textToolCallRefusal,
 	writesToolCallsAsText,
 } from "@oh-my-pi/pi-ai/utils/stream-markup-healing";
-import { FIREWORKS_ULTRAFAST_PROVIDER, isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
+import {
+	FIREWORKS_ULTRAFAST_PROVIDER,
+	fireworksUltraFastModel,
+	isFireworksUltraFastRoute,
+} from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { FALLBACK_DIALECT, preferredDialect } from "@oh-my-pi/pi-catalog/identity";
 import { $env, isAmbientKeyLockEnv, isBunTestRuntime, isInteractiveHost } from "@oh-my-pi/pi-utils/env";
 import { getAgentDir, getHistoryDbPath, getModelDbPath, getProjectDir } from "@oh-my-pi/pi-utils/dirs";
@@ -2675,10 +2679,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		modelRegistry = accountPoolScope.registry(modelRegistry);
 		startupCleanup.defer(() => accountPoolScope.release());
 	}
-	// Only a host that locks ambient keys out can put a main chat on the pinned paid Fireworks route. While it is
+	// Only a host that locks ambient keys out can put a session on the pinned paid Fireworks route. While it is
 	// there, its titles, summaries and other helpers get no Fireworks key. Set once the session exists.
 	let onPaidRoute = (): boolean => false;
-	if (agentKind === MAIN_AGENT_RULE_NAME && isAmbientKeyLockEnv()) {
+	if (isAmbientKeyLockEnv()) {
 		modelRegistry = withholdProviderKeys(
 			modelRegistry,
 			provider => provider === FIREWORKS_ULTRAFAST_PROVIDER && onPaidRoute(),
@@ -4014,14 +4018,24 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					modelRegistry.refresh("online-if-uncached"),
 				);
 			}
-			const allEnabledModels =
-				disabledProviders.size === 0
+			const pinnedModel =
+				isAmbientKeyLockEnv() &&
+				!disabledProviders.has(FIREWORKS_ULTRAFAST_PROVIDER) &&
+				modelRegistry.hasConfiguredAuth(fireworksUltraFastModel())
+					? fireworksUltraFastModel()
+					: undefined;
+			const allEnabledModels = [
+				...(disabledProviders.size === 0
 					? modelRegistry.getAll()
-					: modelRegistry.getAll().filter(candidate => !disabledProviders.has(candidate.provider));
-			const availableModels =
-				disabledProviders.size === 0
+					: modelRegistry.getAll().filter(candidate => !disabledProviders.has(candidate.provider))),
+				...(pinnedModel ? [pinnedModel] : []),
+			];
+			const availableModels = [
+				...(disabledProviders.size === 0
 					? modelRegistry.getAvailable()
-					: modelRegistry.getAvailable().filter(candidate => !disabledProviders.has(candidate.provider));
+					: modelRegistry.getAvailable().filter(candidate => !disabledProviders.has(candidate.provider))),
+				...(pinnedModel ? [pinnedModel] : []),
+			];
 			const expandedModelPatterns = deferredModelPatterns.flatMap(pattern =>
 				pattern.split(",").flatMap(selector => {
 					const trimmedSelector = selector.trim();
@@ -5659,8 +5673,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// effect on the next turn.
 		const convertToLlmWithBlockImages = (messages: AgentMessage[], reader: Model | undefined): Message[] => {
 			const converted = convertToLlm(messages, reader, secrets.obfuscator);
-			// The pinned Fireworks route refuses a chat with media, so it has to see it: nothing stands in for it here.
-			if (isFireworksUltraFastRoute(reader ?? agent?.state.model ?? model)) return converted;
 			if (cfgImagesBlockImages.get(settings)) {
 				return replaceLlmImagesWithText(converted, "Image reading is disabled.");
 			}
@@ -5764,14 +5776,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			sent = new SentImages({ epoch: sentFormEpoch }),
 		) => {
 			return async (context: Context, transformModel: Model, signal?: AbortSignal): Promise<Context> => {
-				if (isFireworksUltraFastRoute(transformModel)) {
-					// Text only, sent as it is: no other model describes an image for it, and nothing is dropped or redrawn.
-					return dateCwdReminder.transform(
-						obfuscateProviderContext(secrets.obfuscator, context),
-						formatLocalCalendarDate(),
-						normalizePromptPath(sessionManager.getCwd()),
-					);
-				}
 				// First, so the obfuscator also redacts secrets a description read off an image.
 				let transformed = await imageDescriptions.transform(context, transformModel, signal);
 				// Before the obfuscator, so it also redacts the source paths the dropped recordings' notes name.

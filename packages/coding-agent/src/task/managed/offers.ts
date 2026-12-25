@@ -8,10 +8,13 @@
  */
 import type { RpcHostExecOffer } from "../../modes/rpc/host-exec";
 import { STANDARD_EFFORTS, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { fireworksUltraFastModel } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { modelKind } from "@oh-my-pi/pi-catalog/types";
 import type { Api, Model, UsageCredentialPool } from "@oh-my-pi/pi-ai";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
+import { isAmbientKeyLockEnv } from "@oh-my-pi/pi-utils/env";
+import { cfgDisabledProviders } from "../../config/model-settings";
 import { formatModelStringWithRouting, getModelMatchPreferences } from "../../config/model-resolver";
 import { effortCeilingFor } from "../../thinking/levels";
 import type { ToolSession } from "../../tools";
@@ -235,6 +238,19 @@ export async function buildAgentOffers(
 	if (available.length === 0 && registry.isBackgroundRefreshPending()) {
 		await registry.awaitBackgroundRefresh();
 		available = registry.getAvailable("all");
+	}
+	if (isAmbientKeyLockEnv() && !cfgDisabledProviders.get(session.settings).includes("fireworks")) {
+		const auth = registry.authStorage;
+		const rows = auth.credentials.list("fireworks").filter(row => row.disabledCause === null);
+		const row = rows.length === 1 ? rows[0] : undefined;
+		if (
+			row?.credential.type === "api_key" &&
+			row.credential.source === "login" &&
+			Boolean(row.credential.key) &&
+			auth.keys.source("fireworks")?.kind === "api_key"
+		) {
+			available = [...available, fireworksUltraFastModel()];
+		}
 	}
 	const grants = managedGrantsFor(session, policy);
 	const loginsByProvider = new Map<string, UsageCredentialPool[]>();

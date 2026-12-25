@@ -21,6 +21,7 @@ import { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
 import type { Api, AssistantMessageEvent, Model, ServiceTierByFamily, ToolCall, Usage } from "@oh-my-pi/pi-ai";
 import { SERVICE_TIER_FAMILIES } from "@oh-my-pi/pi-ai/types";
 import { isCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
+import { isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { isShellTrace, type ShellTrace, type TspTapeCommand } from "@oh-my-pi/pi-wire";
 import {
 	flattenLine,
@@ -6025,11 +6026,19 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				}
 				// A host that resolves credentials itself is the only judge of them.
 				if (!options.getApiKey) {
-					const key = await awaitAbortable(modelRegistry.getApiKey(model, id));
-					if (key !== kNoAuth && !isAuthenticated(key)) {
-						throw new Error(
-							`${pinned}, which has no usable credentials right now; \`/login ${model.provider}\` signs the provider in again. ${refused}`,
-						);
+					if (isFireworksUltraFastRoute(model)) {
+						if (!modelRegistry.hasConfiguredAuth(model)) {
+							throw new Error(
+								`${pinned}, which has no usable credentials right now; \`/login ${model.provider}\` signs the provider in again. ${refused}`,
+							);
+						}
+					} else {
+						const key = await awaitAbortable(modelRegistry.getApiKey(model, id));
+						if (key !== kNoAuth && !isAuthenticated(key)) {
+							throw new Error(
+								`${pinned}, which has no usable credentials right now; \`/login ${model.provider}\` signs the provider in again. ${refused}`,
+							);
+						}
 					}
 				}
 			}

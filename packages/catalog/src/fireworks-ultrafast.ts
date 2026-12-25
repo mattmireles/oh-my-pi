@@ -41,10 +41,10 @@ export function fireworksUltraFastModel(): Model<"openai-completions"> {
 		provider: FIREWORKS_ULTRAFAST_PROVIDER,
 		baseUrl: FIREWORKS_ULTRAFAST_BASE_URL,
 		reasoning: true,
-		// Besides no effort at all (Fireworks' default), the one effort proven on this router.
-		thinking: { mode: "effort", efforts: [Effort.High] },
-		// Only text is proven on this router.
-		input: ["text"],
+		// DeepSeek V4.1's declared ladder on Fireworks: low, high, and max (medium/xhigh map to high).
+		thinking: { mode: "effort", efforts: [Effort.Low, Effort.High, Effort.Max] },
+		// The 1214 model accepts image input on Fireworks.
+		input: ["text", "image"],
 		// USD per million tokens, Fireworks preview prices of 2026-12-23. Cache writes are not billed apart.
 		cost: { input: 0.375, output: 1.5, cacheRead: 0.0075, cacheWrite: 0 },
 		contextWindow: 1_048_576,

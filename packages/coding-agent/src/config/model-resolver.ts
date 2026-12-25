@@ -38,6 +38,7 @@ import {
 	FIREWORKS_ULTRAFAST_MODEL_ID,
 	FIREWORKS_ULTRAFAST_PROVIDER,
 	fireworksUltraFastModel,
+	isFireworksUltraFastRoute,
 } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { modelMatchesHost } from "@oh-my-pi/pi-catalog/hosts";
 import { buildModelProviderPriorityRank } from "@oh-my-pi/pi-catalog/identity";
@@ -223,6 +224,8 @@ export function resolveExactModelIdentity(
 	identity: string,
 	modelRegistry: ModelLookupRegistry,
 ): Model<Api> | undefined {
+	const pinned = resolvePinnedFireworksSelector(identity.trim());
+	if (pinned) return pinned.model;
 	const models = modelRegistry.getAvailable();
 	const literal = models.find(model => formatModelStringWithRouting(model) === identity);
 	if (literal) return literal;
@@ -1890,6 +1893,25 @@ export function resolveRoleChain(role: string, settings: Settings, pool: Model<A
 	return candidates;
 }
 
+/** Exact pinned Fireworks selector, including normal thinking suffixes; otherwise undefined. */
+function resolvePinnedFireworksSelector(selector: string): {
+	model: Model<Api>;
+	thinkingLevel?: ConfiguredThinkingLevel;
+	explicitThinkingLevel: boolean;
+} | undefined {
+	const fwRoute = `${FIREWORKS_ULTRAFAST_PROVIDER}/${FIREWORKS_ULTRAFAST_MODEL_ID}`;
+	if (selector !== fwRoute && !selector.startsWith(`${fwRoute}:`)) return undefined;
+	const model = fireworksUltraFastModel();
+	if (selector === fwRoute) return { model, explicitThinkingLevel: false };
+	const level = parseThinkingSuffix(selector.slice(fwRoute.length + 1), MAX_THINKING_SUFFIX_OPTIONS);
+	if (level === undefined) return { model, explicitThinkingLevel: false };
+	return {
+		model,
+		thinkingLevel: level === AUTO_THINKING ? AUTO_THINKING : resolveExplicitThinkingLevel(model, level),
+		explicitThinkingLevel: true,
+	};
+}
+
 /**
  * Resolve a list of override patterns to the first matching model.
  *
@@ -1928,6 +1950,8 @@ export function resolveModelOverride(
 			const selector = pattern.trim();
 			const direct = exact(selector);
 			if (direct) return direct;
+			const pinned = resolvePinnedFireworksSelector(selector);
+			if (pinned && !disabledProviderIds(settings).has(FIREWORKS_ULTRAFAST_PROVIDER)) return pinned;
 			// The pin is part of the selection: it rides the resolved model to dispatch.
 			const routing = splitUpstreamRouting(selector);
 			const routed = routing ? exact(routing.base) : undefined;
@@ -1940,6 +1964,8 @@ export function resolveModelOverride(
 	const matchPreferences = getModelMatchPreferences(settings);
 	let warning: string | undefined;
 	for (const pattern of modelPatterns) {
+		const pinned = resolvePinnedFireworksSelector(pattern.trim());
+		if (pinned && !disabledProviderIds(settings).has(FIREWORKS_ULTRAFAST_PROVIDER)) return pinned;
 		const {
 			model,
 			thinkingLevel,
@@ -2032,14 +2058,12 @@ export function resolveSessionModelSelector(
 	const colon = selector.indexOf(":");
 	const base = colon === -1 ? selector : selector.slice(0, colon);
 	if (base === fwRoute) {
-		if (colon === -1 || colon === selector.length - 1) return { model: fireworksUltraFastModel() };
-		const rawLevel = selector.slice(colon + 1);
-		const parsedLevel = parseThinkingSuffix(rawLevel, MAX_THINKING_SUFFIX_OPTIONS);
-		const supportedEfforts = fireworksUltraFastModel().thinking?.efforts as readonly string[] | undefined;
-		if (parsedLevel === "inherit" || (parsedLevel !== undefined && supportedEfforts?.includes(parsedLevel))) {
-			return { model: fireworksUltraFastModel(), thinkingLevel: parsedLevel };
-		}
-		return { model: fireworksUltraFastModel() };
+		const pinned = resolvePinnedFireworksSelector(selector);
+		if (pinned)
+			return {
+				model: pinned.model,
+				...(pinned.thinkingLevel !== undefined && { thinkingLevel: pinned.thinkingLevel }),
+			};
 	}
 	const resolved = resolveRoutedModelSelector(modelRegistry, selector);
 	if (!resolved) return undefined;
@@ -2152,6 +2176,13 @@ export async function resolveModelOverrideWithAuthFallback(
 		if (fallback.model) return { ...fallback, authFallbackUsed: true };
 	}
 	if (!primary.model || !parentActiveModelPattern || options?.exactOnly) {
+		return { ...primary, authFallbackUsed: false };
+	}
+	if (
+		isFireworksUltraFastRoute(primary.model) &&
+		(options?.allowedProvider === undefined || matchesAllowedProvider(primary.model.provider, options.allowedProvider))
+	) {
+		// The pinned route reads its own stored login key per request; modelRegistry.getApiKey is intentionally empty.
 		return { ...primary, authFallbackUsed: false };
 	}
 
@@ -2272,6 +2303,15 @@ export async function resolveModelScope(
 	};
 
 	for (const pattern of patterns) {
+		const pinned = resolvePinnedFireworksSelector(pattern.trim());
+		if (pinned && !(settings && disabledProviderIds(settings).has(FIREWORKS_ULTRAFAST_PROVIDER))) {
+			if (pinned.thinkingLevel === AUTO_THINKING) {
+				addScopedModel(pinned.model, undefined, false);
+			} else {
+				addScopedModel(pinned.model, pinned.thinkingLevel, pinned.explicitThinkingLevel);
+			}
+			continue;
+		}
 		// Check if pattern contains glob characters
 		if (pattern.includes("*") || pattern.includes("?") || pattern.includes("[")) {
 			// Extract optional thinking level suffix (e.g., "provider/*:high") only
@@ -2524,6 +2564,20 @@ export function resolveCliModel(options: CliModelOptions): ResolveCliModelResult
 	}
 
 	const disabled = disabledProviderIds(settings);
+	const pinned = resolvePinnedFireworksSelector(
+		(!cliProvider || cliProvider.trim().toLowerCase() === FIREWORKS_ULTRAFAST_PROVIDER
+			? cliModel.trim()
+			: ""),
+	);
+	if (pinned && !disabled.has(FIREWORKS_ULTRAFAST_PROVIDER)) {
+		return {
+			model: pinned.model,
+			selector: formatModelStringWithRouting(pinned.model),
+			thinkingLevel: pinned.thinkingLevel,
+			warning: undefined,
+			error: undefined,
+		};
+	}
 
 	// Fast path: an explicit `provider/model` (or `--provider` + `model`) lookup
 	// can resolve directly from that single provider's chat catalog without
@@ -2714,6 +2768,34 @@ export function tryResolveExplicitProviderCliModel(
 	if (!getProviderModels) return undefined;
 	const trimmedModel = cliModel.trim();
 	if (!trimmedModel) return undefined;
+	const pinnedSelector =
+		cliProvider && cliProvider.trim().toLowerCase() === FIREWORKS_ULTRAFAST_PROVIDER
+			? trimmedModel.startsWith(`${FIREWORKS_ULTRAFAST_PROVIDER}/`)
+				? trimmedModel
+				: `${FIREWORKS_ULTRAFAST_PROVIDER}/${trimmedModel}`
+			: !cliProvider
+				? trimmedModel
+				: "";
+	const pinned = resolvePinnedFireworksSelector(pinnedSelector);
+	if (pinned) {
+		if (disabled.has(FIREWORKS_ULTRAFAST_PROVIDER)) {
+			return {
+				model: undefined,
+				selector: undefined,
+				thinkingLevel: undefined,
+				warning: undefined,
+				error: `Provider "${FIREWORKS_ULTRAFAST_PROVIDER}" is disabled. Remove "${FIREWORKS_ULTRAFAST_PROVIDER}" from disabledProviders to use "${trimmedModel}".`,
+				disabledProvider: FIREWORKS_ULTRAFAST_PROVIDER,
+			};
+		}
+		return {
+			model: pinned.model,
+			selector: formatModelStringWithRouting(pinned.model),
+			thinkingLevel: pinned.thinkingLevel,
+			warning: undefined,
+			error: undefined,
+		};
+	}
 
 	if (cliProvider) {
 		const rawProvider = cliProvider.trim();

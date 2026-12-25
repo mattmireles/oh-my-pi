@@ -512,11 +512,7 @@ import { recordCredentialPin, seedCredentialPins } from "./credential-pin";
 import { isDateCwdReminderControl } from "./date-cwd-reminder";
 import type { SentImages } from "./sent-images";
 import { EvalRunner, type EvalRunnerHost, type PythonExecuteOptions } from "./eval-runner";
-import {
-	FIREWORKS_EFFORT_REASON,
-	FireworksUltraFastBinding,
-	isFireworksEffort,
-} from "./fireworks-ultrafast";
+import { FireworksUltraFastBinding } from "./fireworks-ultrafast";
 import { FIREWORKS_JOURNAL_TYPE } from "./fireworks-journal";
 import { FireworksUltraFastRefusal } from "@oh-my-pi/pi-ai/fireworks-ultrafast";
 import {
@@ -1612,7 +1608,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		model: () => this.model,
 		sessionId: () => this.sessionManager.getSessionId(),
 		authStorage: () => this.#modelRegistry.authStorage,
-		isMainSession: () => this.#agentKind === "main",
 		providerDisabled: () => cfgDisabledProviders.get(this.settings).includes(FIREWORKS_ULTRAFAST_PROVIDER),
 		journal: record => void this.sessionManager.appendCustomEntry(FIREWORKS_JOURNAL_TYPE, record),
 	});
@@ -16528,10 +16523,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Selects the pinned Fireworks Ultra-fast route after verifying a single stored login key and effort. */
 	async selectFireworksUltraFast(thinkingLevel?: ConfiguredThinkingLevel): Promise<void> {
-		if (this.#agentKind !== "main") {
-			throw new FireworksUltraFastRefusal("Fireworks Ultra-fast is only available in the main chat.");
-		}
-		if (!isFireworksEffort(thinkingLevel)) throw new FireworksUltraFastRefusal(FIREWORKS_EFFORT_REASON);
 		await this.#fireworks.readKey();
 		await this.#models.setModel(fireworksUltraFastModel());
 		if (thinkingLevel !== undefined) this.setThinkingLevel(thinkingLevel);

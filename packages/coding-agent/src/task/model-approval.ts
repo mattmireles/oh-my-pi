@@ -15,6 +15,7 @@
  * exact models it lists.
  */
 import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import type { AgentSource } from "./task-details";
 import { MAX_THINKING_SUFFIX_OPTIONS, parseModelString, splitThinkingSuffix } from "../config/model-selector";
 import type { ModelRegistry } from "../config/model-registry";
@@ -356,6 +357,7 @@ export function assertPerCallModelApproved(
 		// Unavailability is never cached: a login can make the model available without a settings change.
 		if (
 			!chat.some(candidate => candidate.provider === model.provider && candidate.id === model.id) &&
+			!isFireworksUltraFastRoute(model) &&
 			!findOpenRouterRouteVariant(formatModelString(model), chat)
 		) {
 			throw new PerCallModelUnavailableError(`Per-call model ${target} is not an available chat model.`);

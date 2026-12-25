@@ -12,7 +12,6 @@ import {
 	clearAnthropicFastModeFallback,
 	isAnthropicFastModeFallbackDisabled,
 } from "@oh-my-pi/pi-ai/providers/anthropic-state";
-import { FireworksUltraFastRefusal } from "@oh-my-pi/pi-ai/fireworks-ultrafast";
 import { isFireworksFastModelId } from "@oh-my-pi/pi-catalog/fireworks-model-id";
 import { isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
@@ -66,7 +65,6 @@ import { type ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { AgentSessionEvent } from "./agent-session-events";
 import type { AgentKindModelChange, TemporaryModelOptions } from "./agent-session-handle";
 import type { ModelCycleResult, ResolvedRoleModel, RoleModelCycle, RoleModelCycleResult } from "./agent-session-types";
-import { FIREWORKS_EFFORT_REASON, isFireworksEffort } from "./fireworks-ultrafast";
 import { formatRoleModelValue, resolveRoleModelFull } from "./role-models";
 import { EPHEMERAL_MODEL_CHANGE_ROLE, PREWALK_MODEL_CHANGE_ROLE, TEMPORARY_MODEL_CHANGE_ROLE } from "./session-entries";
 import type { SessionManager } from "./session-manager";
@@ -646,14 +644,8 @@ export class ModelControls {
 	 * auto writes its provisional level plus `configured: "auto"` immediately,
 	 * giving external readers an authoritative selection receipt before the next
 	 * user turn. Later classifications persist only changed concrete resolutions.
-	 *
-	 * @throws FireworksUltraFastRefusal for a level the pinned paid Fireworks route cannot run at: clamping it would
-	 *   confirm one effort and pay for another.
 	 */
 	setThinkingLevel(level: ConfiguredThinkingLevel | undefined, persist: boolean = false): void {
-		if (isFireworksUltraFastRoute(this.#model) && !isFireworksEffort(level)) {
-			throw new FireworksUltraFastRefusal(FIREWORKS_EFFORT_REASON);
-		}
 		this.#applyThinkingLevel(level, persist);
 	}
 
@@ -714,12 +706,10 @@ export class ModelControls {
 	 * (re-clamping the provisional level to the new model); otherwise carries the
 	 * current level, clamped to the nearest effort the new model supports.
 	 * `fallback` (the new model's own default) applies only when no level is set.
-	 * The pinned paid Fireworks route has no `auto`, whose classifier would be another request: its default replaces it.
 	 */
 	#reapplyThinkingLevel(fallback?: ThinkingLevel): void {
-		const auto = isFireworksUltraFastRoute(this.#model) ? undefined : AUTO_THINKING;
 		this.#applyThinkingLevel(
-			this.#autoThinking ? auto : automaticThinkingLevel(this.#model, this.#thinkingLevel ?? fallback),
+			this.#autoThinking ? AUTO_THINKING : automaticThinkingLevel(this.#model, this.#thinkingLevel ?? fallback),
 			false,
 		);
 	}
@@ -734,7 +724,6 @@ export class ModelControls {
 				? efforts
 				: efforts.filter(level => THINKING_EFFORTS.indexOf(level) <= THINKING_EFFORTS.indexOf(ceiling));
 		// The default comes last: a cycle that finds no level set starts at the first entry.
-		if (isFireworksUltraFastRoute(this.#model)) return [...selectable, ThinkingLevel.Inherit];
 		return canTurnThinkingOff(this.#model)
 			? [ThinkingLevel.Off, AUTO_THINKING, ...selectable]
 			: [AUTO_THINKING, ...selectable];

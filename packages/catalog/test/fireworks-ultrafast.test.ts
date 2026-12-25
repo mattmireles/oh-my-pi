@@ -24,12 +24,13 @@ function row(spec: Partial<ModelSpec<"openai-completions">> & { id: string; prov
 }
 
 describe("the pinned Fireworks Ultra-fast row", () => {
-	it("bills the published preview prices and claims only what is proven", () => {
+	it("bills the published preview prices and declares the model's full capabilities", () => {
 		const model = fireworksUltraFastModel();
 		expect(model.cost).toEqual({ input: 0.375, output: 1.5, cacheRead: 0.0075, cacheWrite: 0 });
 		expect(model.contextWindow).toBe(1_048_576);
-		expect(model.input).toEqual(["text"]);
-		expect(model.thinking?.efforts).toEqual([Effort.High]);
+		expect(model.input).toEqual(["text", "image"]);
+		expect(model.thinking?.efforts).toEqual([Effort.Low, Effort.High, Effort.Max]);
+		expect(model.thinking?.effortMap).toMatchObject({ medium: Effort.High, xhigh: Effort.High });
 	});
 
 	it("is in no bundled list, where automatic choices would find it", () => {
