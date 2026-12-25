@@ -11,7 +11,7 @@ it("uses the control-plane list to validate a key without serverless deployments
 	expect(requests[0].headers.get("authorization")).toBe("Bearer fw_TESTKEY");
 });
 
-it("reports a rejected key by status only: the vendor's text can repeat it", async () => {
+it("keeps validation failure diagnostics while redacting the submitted key", async () => {
 	const { login } = loginAttempt(
 		"fireworks",
 		"fw_TESTKEY",
@@ -19,9 +19,8 @@ it("reports a rejected key by status only: the vendor's text can repeat it", asy
 	);
 	const failure: unknown = await login().catch(error => error);
 	expect(failure).toBeInstanceOf(Error);
-	expect(String(failure)).toContain("Fireworks API key validation failed (401)");
+	expect(String(failure)).toContain("Fireworks API key validation failed (401): invalid api key [redacted]");
 	expect(String(failure)).not.toContain("fw_TESTKEY");
-	expect(String(failure)).not.toContain("invalid api key");
 });
 
 it("keeps the key off a proxy only for a host that locks ambient keys out", async () => {

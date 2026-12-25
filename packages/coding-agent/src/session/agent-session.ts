@@ -1611,6 +1611,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		model: () => this.model,
 		sessionId: () => this.sessionManager.getSessionId(),
 		authStorage: () => this.#modelRegistry.authStorage,
+		isMainSession: () => this.#agentKind === "main",
 		providerDisabled: () => cfgDisabledProviders.get(this.settings).includes(FIREWORKS_ULTRAFAST_PROVIDER),
 		journal: record => void this.sessionManager.appendCustomEntry(FIREWORKS_JOURNAL_TYPE, record),
 	});
@@ -16511,6 +16512,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Selects the pinned Fireworks Ultra-fast route after verifying a single stored login key and effort. */
 	async selectFireworksUltraFast(thinkingLevel?: ConfiguredThinkingLevel): Promise<void> {
+		if (this.#agentKind !== "main") {
+			throw new FireworksUltraFastRefusal("Fireworks Ultra-fast is only available in the main chat.");
+		}
 		if (!isFireworksEffort(thinkingLevel)) throw new FireworksUltraFastRefusal(FIREWORKS_EFFORT_REASON);
 		await this.#fireworks.readKey();
 		await this.#models.setModel(fireworksUltraFastModel());

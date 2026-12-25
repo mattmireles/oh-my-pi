@@ -55,10 +55,17 @@ type ErrorEnvelope = {
 const VALIDATION_TIMEOUT_MS = 15_000;
 
 /**
- * The Fireworks login's key check. That key also pays for the pinned Ultra-fast route, so the check never
- * follows a redirect with it, and its failure is a status only: a vendor's error text can repeat the key.
+ * Matches Fireworks' login key check endpoint by parsed origin and path so redirects stay manual,
+ * ambient-key-locked hosts bypass proxies, and any echoed submitted key is redacted from error details.
  */
-const FIREWORKS_KEY_CHECK_URL = "https://api.fireworks.ai/v1/accounts/fireworks/models?";
+function isFireworksKeyCheckUrl(rawUrl: string): boolean {
+	try {
+		const parsed = new URL(rawUrl);
+		return parsed.origin === "https://api.fireworks.ai" && parsed.pathname === "/v1/accounts/fireworks/models";
+	} catch {
+		return false;
+	}
+}
 
 function normalizeAnthropicCompatibleBaseUrl(baseUrl: string): string {
 	const trimmed = baseUrl.trim().replace(/\/+$/, "");
@@ -223,7 +230,7 @@ export async function validateApiKeyAgainstModelsEndpoint(options: ModelListVali
 	const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
 	const fetchImpl = options.fetch ?? fetch;
 
-	const sealed = options.modelsUrl.startsWith(FIREWORKS_KEY_CHECK_URL);
+	const sealed = isFireworksKeyCheckUrl(options.modelsUrl);
 	let response: Response;
 	try {
 		response = await fetchImpl(options.modelsUrl, {
@@ -242,10 +249,9 @@ export async function validateApiKeyAgainstModelsEndpoint(options: ModelListVali
 		throw new ProviderHttpError(`${options.provider} could not be reached to check the API key`, 503);
 	}
 	if (sealed && !response.ok) {
-		throw new ProviderHttpError(
-			`${options.provider} API key validation failed (${response.status})`,
-			response.status,
-		);
+		const envelope = await readErrorEnvelope(response);
+		const details = options.apiKey ? envelope.details.replaceAll(options.apiKey, "[redacted]") : envelope.details;
+		throw await createApiKeyValidationError(options.provider, response, { ...envelope, details });
 	}
 
 	if (response.ok) {

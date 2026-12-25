@@ -4,6 +4,7 @@ import {
 	FIREWORKS_ULTRAFAST_BASE_MODEL,
 	FIREWORKS_ULTRAFAST_MODEL_ID,
 	FIREWORKS_ULTRAFAST_ROUTER,
+	fireworksUltraFastModel,
 	isFireworksUltraFastRoute,
 } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
@@ -514,4 +515,18 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 			expect(sent).toHaveLength(0);
 		},
 	);
+
+	it("refuses permits and sends 0 HTTP requests for a subagent session inheriting the pinned route", async () => {
+		const child = await open({ taskDepth: 1 });
+		expect(child.session.agentKind).toBe("sub");
+		await expect(child.session.selectFireworksUltraFast()).rejects.toThrow(/main chat/i);
+		// Even if the pinned model object is assigned directly on the child, permit() stays undefined.
+		await child.session.setModel(fireworksUltraFastModel());
+		expect(child.session.fireworksUltraFast.permit()).toBeUndefined();
+		expect(child.session.fireworksUltraFast.beginCompaction()).toBeUndefined();
+		replies.push(says("must never send"));
+		await child.prompt("subagent attempt");
+		await child.session.waitForIdle();
+		expect(sent).toHaveLength(0);
+	});
 });

@@ -43,6 +43,8 @@ export interface FireworksUltraFastHost {
 	/** The transcript id, as `get_state.sessionId` reports it. */
 	sessionId(): string;
 	authStorage(): Pick<AuthStorage, "credentials" | "keys">;
+	/** Whether this binding belongs to the owner main session (never a subagent/child). */
+	isMainSession(): boolean;
 	/** Whether settings turn the provider off. */
 	providerDisabled(): boolean;
 	/** Adds a record to the transcript; one that has a file holds it on return. */
@@ -114,12 +116,12 @@ export class FireworksUltraFastBinding {
 	 * right before the HTTP request leaves so a disconnect, model switch, or transcript change sends nothing.
 	 */
 	permit(): FireworksUltraFastPermit | undefined {
-		if (!this.onRoute) return undefined;
+		if (!this.#host.isMainSession() || !this.onRoute) return undefined;
 		const sessionId = this.#host.sessionId();
 		let credentialId: number | undefined;
 		let request: { v: 1; turn: string; step: number; attempt: number } | undefined;
 		const requireLive = (): void => {
-			if (!this.onRoute || this.#host.sessionId() !== sessionId) {
+			if (!this.#host.isMainSession() || !this.onRoute || this.#host.sessionId() !== sessionId) {
 				throw new FireworksUltraFastRefusal(ROUTE_CHANGED);
 			}
 		};
@@ -218,7 +220,7 @@ export class FireworksUltraFastBinding {
 
 	/** Opens a compaction scope on the pinned route, closing its turn only if compaction started it. */
 	beginCompaction(): { permit: () => FireworksUltraFastPermit | undefined; finish: () => void } | undefined {
-		if (!this.onRoute) return undefined;
+		if (!this.#host.isMainSession() || !this.onRoute) return undefined;
 		const hadTurn = this.#turn !== undefined && this.#turn.sessionId === this.#host.sessionId();
 		return {
 			permit: () => this.permit(),

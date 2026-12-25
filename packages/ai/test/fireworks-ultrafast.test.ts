@@ -95,7 +95,7 @@ async function attempt(respond: RouteFetch, options: SimpleStreamOptions = {}, c
 }
 
 describe("a permitted request", () => {
-	it("goes once to the pinned router with the confirmed key and nothing that could move or repeat it", async () => {
+	it("goes once to the pinned router with the stored login key and nothing that could move or repeat it", async () => {
 		const { message, sent, terminal } = await attempt(
 			answer,
 			{ reasoning: Effort.High, sessionId: "chat-1", headers: { "x-extra": "1" }, apiKey: "fw_other" },
@@ -103,7 +103,7 @@ describe("a permitted request", () => {
 		);
 		expect(message.stopReason).toBe("stop");
 		expect(message.content).toEqual([expect.objectContaining({ type: "text", text: "Hello" })]);
-		// The echo names the weights; the transcript keeps the selector the owner confirmed.
+		// The echo names the weights; the transcript keeps the selector the owner selected.
 		expect([message.provider, message.model]).toEqual(["fireworks", "deepseek-v4.1-flash-1214-ultrafast"]);
 		expect(terminal).toHaveLength(1);
 
@@ -663,7 +663,7 @@ describe("a request that must not go out", () => {
 		}
 	});
 
-	it("is refused with the permit's own reason when the confirmation ended meanwhile", async () => {
+	it("is refused with the permit's own reason when the selection ended meanwhile", async () => {
 		const { fetch, sent } = wire(answer);
 		for (const gone of [
 			permit({ readKey: () => Promise.reject(new FireworksUltraFastRefusal("The key is gone.")) }),

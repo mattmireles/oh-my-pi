@@ -38,8 +38,8 @@ import { AssistantMessageEventStream } from "./utils/event-stream";
 /** Leave to send one request on the pinned route; selecting the route issues it per request. */
 export interface FireworksUltraFastPermit {
 	/**
-	 * Reads the confirmed key from the credential store again. Called once, right before the send.
-	 * Rejects with {@link FireworksUltraFastRefusal} when the confirmation, the input or the key no longer stands.
+	 * Reads the stored login key from the credential store again. Called once, right before the send.
+	 * Rejects with {@link FireworksUltraFastRefusal} when the selection, the input or the key no longer stands.
 	 */
 	readKey(): Promise<string>;
 	/** The last look, in the same tick as the send; throws {@link FireworksUltraFastRefusal}. Uses the permit up. */
@@ -91,7 +91,7 @@ export class FireworksUltraFastRefusal extends Error {
 	}
 }
 
-const NOT_CONFIRMED =
+const NOT_SELECTED =
 	"Fireworks Ultra-fast requires selecting the model in this chat before sending. Nothing was sent.";
 const TEXT_ONLY =
 	"Fireworks Ultra-fast takes text only, and this chat holds an image, a video or a recording. Nothing was sent. Pick another model or start a new chat.";
@@ -136,7 +136,7 @@ export function assertFireworksUltraFastPayload(
 	if (fetch !== undefined && permittedFetches.has(fetch)) {
 		if (params.model !== FIREWORKS_ULTRAFAST_ROUTER) throw new FireworksUltraFastRefusal(CHANGED_REQUEST);
 	} else if (model.provider !== "fireworks-nexus" && isFireworksUltraFastWireId(params.model)) {
-		throw new FireworksUltraFastRefusal(NOT_CONFIRMED);
+		throw new FireworksUltraFastRefusal(NOT_SELECTED);
 	}
 }
 
@@ -378,7 +378,7 @@ export function streamFireworksUltraFast(
 		return outer;
 	}
 	if (!options || !permit) {
-		fail(NOT_CONFIRMED);
+		fail(NOT_SELECTED);
 		return outer;
 	}
 	const unsupported = unsupportedReason(model, context, options);
