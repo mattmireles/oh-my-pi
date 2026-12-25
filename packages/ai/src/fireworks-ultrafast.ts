@@ -34,7 +34,7 @@ import type {
 import { hasVisibleAssistantContent } from "./utils/empty-completion-retry";
 import { AssistantMessageEventStream } from "./utils/event-stream";
 
-/** Leave to send one request on the pinned route; the owner's live confirmation issues it. */
+/** Leave to send one request on the pinned route; selecting the route issues it per request. */
 export interface FireworksUltraFastPermit {
 	/**
 	 * Reads the confirmed key from the credential store again. Called once, right before the send.
@@ -93,7 +93,7 @@ export class FireworksUltraFastRefusal extends Error {
 }
 
 const NOT_CONFIRMED =
-	"Fireworks Ultra-fast answers only a message you send in the chat you confirmed it for. Nothing was sent.";
+	"Fireworks Ultra-fast requires selecting the model in this chat before sending. Nothing was sent.";
 const TEXT_ONLY =
 	"Fireworks Ultra-fast takes text only, and this chat holds an image, a video or a recording. Nothing was sent. Pick another model or start a new chat.";
 const TOO_LONG =

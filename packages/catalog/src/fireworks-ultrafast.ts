@@ -1,6 +1,6 @@
 /**
  * DeepSeek V4.1 Flash 1214 on Fireworks' Ultra-fast router: one pinned route that bills per token and
- * is sent only after the owner confirmed it for one live chat.
+ * is selected explicitly in a chat model picker.
  *
  * It is deliberately absent from `models.json`, the KDL roster and `ModelRegistry.getAvailable()`:
  * every automatic choice (roles, defaults, cycling, retry fallbacks, subagents, helper requests) picks
@@ -8,7 +8,7 @@
  * headers, price or wire id.
  *
  * Callers: pi-ai's `fireworks-ultrafast.ts` (the only sender) and coding-agent's
- * `session/fireworks-ultrafast.ts` (the confirmation and its RPC surface).
+ * `session/fireworks-ultrafast.ts` (live key lookup, single-attempt permits, and usage journal).
  */
 import { buildModel } from "./build";
 import { Effort } from "./effort";

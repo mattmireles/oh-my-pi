@@ -380,6 +380,22 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 		expect(journal.filter(r => r.event === "sent" && r.credentialId === credentialId)).toHaveLength(2);
 		expect(journal.filter(r => r.event === "ended" && r.outcome === "completed")).toHaveLength(1);
 		expect(journal.filter(r => r.event === "ended" && r.outcome === "failed")).toHaveLength(1);
+		const terminalError = host.frames.find(f => f.type === "message_end" && f.message?.role === "assistant" && f.message?.stopReason === "error");
+		expect(terminalError?.message?.errorMessage).toBeTruthy();
+	});
+
+	it("fails closed before HTTP send when the sent journal write throws", async () => {
+		const host = await open();
+		expect(await host.selectFireworks()).toMatchObject({ success: true });
+		const orig = host.session.sessionManager.appendCustomEntry.bind(host.session.sessionManager);
+		vi.spyOn(host.session.sessionManager, "appendCustomEntry").mockImplementation((type, data) => {
+			if (type === "fireworks_ultrafast") throw new Error("disk full");
+			return orig(type, data);
+		});
+		replies.push(says("must never send"));
+		await host.prompt("blocked by journal");
+		await host.session.waitForIdle();
+		expect(sent).toHaveLength(0);
 	});
 
 	it.each(["disconnect", "switch-model"] as const)(

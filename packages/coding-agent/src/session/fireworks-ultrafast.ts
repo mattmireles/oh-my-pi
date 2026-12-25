@@ -35,6 +35,8 @@ const KEY_UNAVAILABLE =
 	"No single stored Fireworks login key is available for this request. Check Settings › Accounts. Nothing was sent.";
 const ROUTE_CHANGED =
 	"This chat left Fireworks Ultra-fast before the request was sent. Nothing was sent.";
+const JOURNAL_FAILED =
+	"Could not record this Fireworks Ultra-fast request before sending. Nothing was sent.";
 
 export interface FireworksUltraFastHost {
 	model(): Model | undefined;
@@ -137,13 +139,21 @@ export class FireworksUltraFastBinding {
 				if (credentialId === undefined) throw new FireworksUltraFastRefusal(KEY_UNAVAILABLE);
 				if (!this.#turn || this.#turn.sessionId !== sessionId) this.#turn = this.#newTurn(sessionId);
 				request = { v: 1, turn: this.#turn.id, step: ++this.#turn.steps, attempt: 1 };
-				this.#journal(sessionId, {
-					...request,
-					event: "sent",
-					at: new Date().toISOString(),
-					turnAt: this.#turn.at,
-					credentialId,
-				});
+				if (
+					!this.#journal(
+						sessionId,
+						{
+							...request,
+							event: "sent",
+							at: new Date().toISOString(),
+							turnAt: this.#turn.at,
+							credentialId,
+						},
+						true,
+					)
+				) {
+					throw new FireworksUltraFastRefusal(JOURNAL_FAILED);
+				}
 				try {
 					requireLive();
 				} catch (error) {
@@ -159,13 +169,17 @@ export class FireworksUltraFastBinding {
 		};
 	}
 
-	#journal(sessionId: string, record: FireworksJournalRecord): void {
-		if (this.#host.sessionId() !== sessionId) return;
+	#journal(sessionId: string, record: FireworksJournalRecord, required: boolean = false): boolean {
+		// Never write an entry into a different transcript after a branch or session switch.
+		if (this.#host.sessionId() !== sessionId) return false;
 		try {
 			this.#host.journal(record);
+			return true;
 		} catch (error) {
 			const code = isRecord(error) && typeof error.code === "string" ? error.code : undefined;
 			logger.warn("Fireworks request record failed", { event: record.event, code });
+			if (required) throw new FireworksUltraFastRefusal(JOURNAL_FAILED);
+			return false;
 		}
 	}
 

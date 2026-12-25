@@ -12687,6 +12687,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// below; re-running the full post-turn check on resume can synchronously
 			// rewrite/re-render old context before the new prompt starts.
 			const lastAssistant = this.#findLastAssistantMessage();
+			// Compaction summarizer reads modelRegistry.getApiKey, which returns undefined on the pinned route.
 			if (
 				lastAssistant &&
 				!startedOnFireworks &&
@@ -12696,7 +12697,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				await this.#maintenance.checkCompaction(lastAssistant, false, false);
 			}
 
-			if (!startedOnFireworks) await this.#prewalk.armPlanYoloIfNeeded();
+			await this.#prewalk.armPlanYoloIfNeeded();
 
 			// Build messages array (session context, eager todo prelude, then active prompt message)
 			const messages: AgentMessage[] = [];
