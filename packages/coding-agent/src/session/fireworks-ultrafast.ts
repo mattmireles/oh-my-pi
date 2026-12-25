@@ -83,6 +83,20 @@ export class FireworksUltraFastBinding {
 		return isFireworksUltraFastRoute(this.#host.model());
 	}
 
+	/** Whether `get_available_models` should list the pinned route (mirrors `readKey()` without reloading). */
+	canOffer(): boolean {
+		if (!this.#host.isMainSession() || !isAmbientKeyLockEnv() || this.#host.providerDisabled()) return false;
+		const auth = this.#host.authStorage();
+		const rows = auth.credentials.list(FIREWORKS_ULTRAFAST_PROVIDER).filter(row => row.disabledCause === null);
+		const row = rows.length === 1 ? rows[0] : undefined;
+		return (
+			row?.credential.type === "api_key" &&
+			row.credential.source === "login" &&
+			Boolean(row.credential.key) &&
+			auth.keys.source(FIREWORKS_ULTRAFAST_PROVIDER)?.kind === "api_key"
+		);
+	}
+
 	/**
 	 * Reads the single stored login key fresh from the credential store, rejecting ambient, runtime, `models.yml`,
 	 * disabled-provider, missing, or ambiguous multi-row credentials.

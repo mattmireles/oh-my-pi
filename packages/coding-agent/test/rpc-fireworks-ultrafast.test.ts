@@ -529,4 +529,40 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 		await child.session.waitForIdle();
 		expect(sent).toHaveLength(0);
 	});
+
+	it("hides the pinned route from get_available_models when two active rows exist or the provider is disabled", async () => {
+		const host = await open();
+		const origList = host.session.modelRegistry.authStorage.credentials.list.bind(
+			host.session.modelRegistry.authStorage.credentials,
+		);
+		const listSpy = vi.spyOn(host.session.modelRegistry.authStorage.credentials, "list").mockImplementation(provider => {
+			const rows = origList(provider);
+			if (provider !== "fireworks") return rows;
+			return [
+				...rows,
+				{
+					id: 999,
+					provider: "fireworks",
+					credential: { type: "api_key", source: "login", key: "fw_SECOND" },
+					disabledCause: null,
+				},
+			];
+		});
+		const twoRows = await host.command({ type: "get_available_models", waitForDiscovery: false });
+		expect(((twoRows.data?.models as Array<{ id: string }>) ?? []).some(m => m.id === FIREWORKS_ULTRAFAST_MODEL_ID)).toBe(false);
+		listSpy.mockRestore();
+
+		const disabledHost = await open({}, { disabledProviders: ["fireworks"] });
+		const disabled = await disabledHost.command({ type: "get_available_models", waitForDiscovery: false });
+		expect(((disabled.data?.models as Array<{ id: string }>) ?? []).some(m => m.id === FIREWORKS_ULTRAFAST_MODEL_ID)).toBe(false);
+	});
+
+	it("refuses direct unpermitted helper calls (e.g. auto-title) with 0 HTTP requests", async () => {
+		const { completeSimple } = await import("@oh-my-pi/pi-ai");
+		const result = await completeSimple(fireworksUltraFastModel(), {
+			messages: [{ role: "user", content: "Generate a short title", timestamp: Date.now() }],
+		});
+		expect(result.stopReason).toBe("error");
+		expect(sent).toHaveLength(0);
+	});
 });

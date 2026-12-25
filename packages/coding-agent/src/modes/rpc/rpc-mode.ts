@@ -3583,9 +3583,7 @@ async function serveRpcSessionFlow(
 			case "get_available_models": {
 				if (command.waitForDiscovery !== false) await session.modelRegistry.awaitBackgroundRefresh();
 				const models = session.getAvailableModels();
-				const offered =
-					fireworksUltraFast &&
-					session.modelRegistry.authStorage.keys.source(FIREWORKS_ULTRAFAST_PROVIDER)?.kind === "api_key";
+				const offered = fireworksUltraFast && session.fireworksUltraFast.canOffer();
 				return success(id, "get_available_models", {
 					models: offered ? [...models, fireworksUltraFastModel()] : models,
 				});
