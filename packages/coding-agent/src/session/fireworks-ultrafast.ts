@@ -92,7 +92,7 @@ export class FireworksUltraFastBinding {
 		} catch {
 			throw new FireworksUltraFastRefusal(KEY_UNAVAILABLE);
 		}
-		const rows = auth.credentials.list(FIREWORKS_ULTRAFAST_PROVIDER);
+		const rows = auth.credentials.list(FIREWORKS_ULTRAFAST_PROVIDER).filter(row => row.disabledCause === null);
 		const row = rows.length === 1 ? rows[0] : undefined;
 		const credential = row?.credential;
 		if (
@@ -137,16 +137,18 @@ export class FireworksUltraFastBinding {
 			spend: () => {
 				requireLive();
 				if (credentialId === undefined) throw new FireworksUltraFastRefusal(KEY_UNAVAILABLE);
-				if (!this.#turn || this.#turn.sessionId !== sessionId) this.#turn = this.#newTurn(sessionId);
-				request = { v: 1, turn: this.#turn.id, step: ++this.#turn.steps, attempt: 1 };
+				const createdTurn = !this.#turn || this.#turn.sessionId !== sessionId;
+				const turn = createdTurn ? this.#newTurn(sessionId) : this.#turn!;
+				const nextStep = turn.steps + 1;
+				const candidate = { v: 1, turn: turn.id, step: nextStep, attempt: 1 };
 				if (
 					!this.#journal(
 						sessionId,
 						{
-							...request,
+							...candidate,
 							event: "sent",
 							at: new Date().toISOString(),
-							turnAt: this.#turn.at,
+							turnAt: turn.at,
 							credentialId,
 						},
 						true,
@@ -154,6 +156,9 @@ export class FireworksUltraFastBinding {
 				) {
 					throw new FireworksUltraFastRefusal(JOURNAL_FAILED);
 				}
+				turn.steps = nextStep;
+				this.#turn = turn;
+				request = candidate;
 				try {
 					requireLive();
 				} catch (error) {
@@ -165,7 +170,6 @@ export class FireworksUltraFastBinding {
 			ended: (attempt: FireworksUltraFastAttempt) => {
 				if (request) this.#journal(sessionId, { ...request, event: "ended", ...attempt });
 			},
-			answered: () => {},
 		};
 	}
 
@@ -210,6 +214,18 @@ export class FireworksUltraFastBinding {
 			steps: turn.steps,
 			elapsedMs: Math.round(performance.now() - turn.startedAt),
 		});
+	}
+
+	/** Opens a compaction scope on the pinned route, closing its turn only if compaction started it. */
+	beginCompaction(): { permit: () => FireworksUltraFastPermit | undefined; finish: () => void } | undefined {
+		if (!this.onRoute) return undefined;
+		const hadTurn = this.#turn !== undefined && this.#turn.sessionId === this.#host.sessionId();
+		return {
+			permit: () => this.permit(),
+			finish: () => {
+				if (!hadTurn) this.closeTurn();
+			},
+		};
 	}
 
 	/** Closes the active turn when the agent run ends. */

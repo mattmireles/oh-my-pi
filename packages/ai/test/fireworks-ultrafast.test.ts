@@ -1,3 +1,4 @@
+import * as AIError from "@oh-my-pi/pi-ai/error";
 import { describe, expect, it } from "bun:test";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import {
@@ -66,7 +67,6 @@ function wire(respond: RouteFetch): { fetch: FetchImpl; sent: Sent[] } {
 }
 
 function permit(overrides: Partial<FireworksUltraFastPermit> = {}) {
-	const answered: AssistantMessage[] = [];
 	const attempts: FireworksUltraFastAttempt[] = [];
 	const value: FireworksUltraFastPermit = {
 		readKey: async () => KEY,
@@ -74,15 +74,14 @@ function permit(overrides: Partial<FireworksUltraFastPermit> = {}) {
 		unsent: () => {},
 		// As a transcript keeps it.
 		ended: ended => void attempts.push(JSON.parse(JSON.stringify(ended))),
-		answered: message => void answered.push(message),
 		...overrides,
 	};
-	return { value, answered, attempts };
+	return { value, attempts };
 }
 
 async function attempt(respond: RouteFetch, options: SimpleStreamOptions = {}, context: Context = userContext(PROMPT)) {
 	const { fetch, sent } = wire(respond);
-	const { value, answered, attempts } = permit();
+	const { value, attempts } = permit();
 	const events: AssistantMessageEvent[] = [];
 	const run = streamSimple(fireworksUltraFastModel(), context, { fetch, fireworksUltraFast: value, ...options });
 	// Partials are live objects: what a consumer copied when an event came may differ from what it holds later.
@@ -92,12 +91,12 @@ async function attempt(respond: RouteFetch, options: SimpleStreamOptions = {}, c
 		seen.push(JSON.stringify(event));
 	}
 	const terminal = events.filter(event => event.type === "done" || event.type === "error");
-	return { message: await run.result(), sent, events, seen, terminal, answered, attempts };
+	return { message: await run.result(), sent, events, seen, terminal, attempts };
 }
 
 describe("a permitted request", () => {
 	it("goes once to the pinned router with the confirmed key and nothing that could move or repeat it", async () => {
-		const { message, sent, terminal, answered } = await attempt(
+		const { message, sent, terminal } = await attempt(
 			answer,
 			{ reasoning: Effort.High, sessionId: "chat-1", headers: { "x-extra": "1" }, apiKey: "fw_other" },
 			{ ...userContext(PROMPT), tools: TOOLS },
@@ -107,7 +106,6 @@ describe("a permitted request", () => {
 		// The echo names the weights; the transcript keeps the selector the owner confirmed.
 		expect([message.provider, message.model]).toEqual(["fireworks", "deepseek-v4.1-flash-1214-ultrafast"]);
 		expect(terminal).toHaveLength(1);
-		expect(answered).toHaveLength(1);
 
 		expect(sent).toHaveLength(1);
 		const [{ url, init, body }] = sent;
@@ -351,7 +349,7 @@ describe("a request that fails", () => {
 	// Not `it.each`: it hands a callback `done` for each value a shorter row leaves out.
 	for (const [name, respond, code] of cases) {
 		it(`is sent once and ends once: ${name}`, async () => {
-			const { message, sent, events, seen, terminal, answered, attempts } = await attempt(
+			const { message, sent, events, seen, terminal, attempts } = await attempt(
 				respond,
 				{},
 				{ ...userContext(PROMPT), tools: TOOLS },
@@ -361,7 +359,6 @@ describe("a request that fails", () => {
 			expect(message.stopReason).toBe("error");
 			expect(message.errorStatus).toBe(code);
 			expect(message.content.some(block => block.type === "toolCall")).toBe(false);
-			expect(answered).toEqual([]);
 			expect(attempts).toEqual([
 				expect.objectContaining({ outcome: "failed", reason: expect.any(String), messageAt: message.timestamp }),
 			]);
@@ -580,7 +577,7 @@ describe("a cancelled request", () => {
 					{ headers: { "content-type": "text/event-stream" } },
 				),
 		);
-		const { value, answered, attempts } = permit();
+		const { value, attempts } = permit();
 		const events: AssistantMessageEvent[] = [];
 		const run = streamSimple(fireworksUltraFastModel(), userContext(PROMPT), {
 			fetch,
@@ -602,7 +599,6 @@ describe("a cancelled request", () => {
 		expect(message).toMatchObject({ stopReason: "aborted", errorMessage });
 		expect(events.filter(event => event.type === "done" || event.type === "error")).toHaveLength(1);
 		expect(JSON.stringify(message.content)).not.toContain("Hello");
-		expect(answered).toEqual([]);
 		expect(attempts).toEqual([expect.objectContaining(ended)]);
 		expect(sent).toHaveLength(1);
 	});
@@ -747,6 +743,25 @@ it("leaves other models a tool call whose host reports a plain stop", async () =
 	const context: Context = { ...userContext(PROMPT), tools: TOOLS };
 	const message = await streamSimple(row, context, { fetch, apiKey: "fw_plan" }).result();
 	expect(message.stopReason).toBe("toolUse");
+});
+
+it("reports the fixed timeout sentence on a local StreamTimeoutError after HTTP 200", async () => {
+	const { message, sent, attempts } = await attempt(() =>
+		new Response(
+			new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk({ content: "Hel" }))}\n\n`));
+					controller.error(new AIError.StreamTimeoutError("local stall"));
+				},
+			}),
+			{ status: 200, headers: { "content-type": "text/event-stream" } },
+		),
+	);
+	expect(sent).toHaveLength(1);
+	expect(message.stopReason).toBe("error");
+	expect(message.errorMessage).toBe("Fireworks Ultra-fast did not finish before the deadline. Nothing was retried.");
+	expect(AIError.classify(new Error(message.errorMessage!), "openai-completions")).toBe(0);
+	expect(attempts).toEqual([expect.objectContaining({ outcome: "failed", reason: "deadline", status: 200 })]);
 });
 
 it("leaves the other Fireworks models and Fireworks Nexus as they were", async () => {

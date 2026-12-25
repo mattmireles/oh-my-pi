@@ -1,11 +1,12 @@
 /**
  * The only sender for the pinned Fireworks Ultra-fast route (`@oh-my-pi/pi-catalog/fireworks-ultrafast`).
  *
- * The route bills per token to one key the owner confirmed for one live chat, so it is refused by default:
+ * The route bills per token to one stored login key once selected in a chat, so it is refused by default:
  * `stream`, `streamSimple` and the chat-completions adapter send nothing to it without a
- * {@link FireworksUltraFastPermit}, whoever asks (subagent, title, compaction, cache warmer, advisor,
- * extension). A permit is good for one request. The shared adapter still builds the payload and parses the
- * reply; this module owns the single send, the key that signs it and the single outcome.
+ * {@link FireworksUltraFastPermit}. Main-session requests (including compaction) receive a permit; unpermitted
+ * callers (subagent, title, cache warmer, advisor, extension) are refused. A permit is good for one request.
+ * The shared adapter still builds the payload and parses the reply; this module owns the single send, the key
+ * that signs it and the single outcome.
  *
  * Failures are fixed sentences: a vendor error can repeat the prompt or the key. They also must not match
  * the retry classifiers in `./error/flags`, which would otherwise read a transient failure into them.
@@ -47,8 +48,6 @@ export interface FireworksUltraFastPermit {
 	unsent(): void;
 	/** What the request that went out came to: once, whatever happened, before anyone reads the reply's end. */
 	ended(attempt: FireworksUltraFastAttempt): void;
-	/** The complete reply, before anyone reads its end. */
-	answered(message: AssistantMessage): void;
 }
 
 /**
@@ -101,6 +100,7 @@ const TOO_LONG =
 const CHANGED_REQUEST = "Something changed the Fireworks Ultra-fast request before it was sent. Nothing was sent.";
 const UNSUPPORTED = "Fireworks Ultra-fast does not support one of this request's settings. Nothing was sent.";
 const UNREACHABLE = "Fireworks could not be reached, or dropped the request. It was not sent again.";
+const TIMED_OUT = "Fireworks Ultra-fast did not finish before the deadline. Nothing was retried.";
 const BROKEN_REPLY = "Fireworks sent an incomplete or unusable reply. The request was not sent again.";
 const CANCELLED = "Request was aborted";
 const DEADLINE = "Deadline exceeded";
@@ -488,6 +488,7 @@ export function streamFireworksUltraFast(
 	const failure = (): { message: string; status?: number } => {
 		if (refusal !== undefined) return { message: refusal };
 		if (!attempted) return { message: UNSUPPORTED };
+		if (stoppedBy instanceof AIError.StreamTimeoutError) return { message: TIMED_OUT };
 		if (answeredStatus === undefined) return { message: UNREACHABLE };
 		if (answeredStatus === 200) return { message: BROKEN_REPLY };
 		return { message: httpFailure(answeredStatus), status: answeredStatus };
@@ -515,7 +516,6 @@ export function streamFireworksUltraFast(
 				if (event.type === "done") {
 					latest = event.message;
 					if (isUnusable(event.message)) break;
-					permit.answered(event.message);
 					settle("completed", event.message.stopReason === "length" ? "length" : undefined, event.message);
 					for (const waiting of held ?? []) outer.push(waiting);
 					outer.push(event);

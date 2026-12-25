@@ -8,7 +8,7 @@ import {
 } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resolveModelOverride } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { resolveModelOverride, resolveSessionModelSelector } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { serveRpcSession } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mode";
 import { type CreateAgentSessionOptions, type CustomTool, createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
@@ -388,7 +388,7 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 		const host = await open();
 		expect(await host.selectFireworks()).toMatchObject({ success: true });
 		const orig = host.session.sessionManager.appendCustomEntry.bind(host.session.sessionManager);
-		vi.spyOn(host.session.sessionManager, "appendCustomEntry").mockImplementation((type, data) => {
+		const journalSpy = vi.spyOn(host.session.sessionManager, "appendCustomEntry").mockImplementation((type, data) => {
 			if (type === "fireworks_ultrafast") throw new Error("disk full");
 			return orig(type, data);
 		});
@@ -396,6 +396,89 @@ describe("simplified Fireworks Ultra-fast RPC route", () => {
 		await host.prompt("blocked by journal");
 		await host.session.waitForIdle();
 		expect(sent).toHaveLength(0);
+
+		// A subsequent successful request must start at step 1 (the failed journal write did not burn a step).
+		journalSpy.mockRestore();
+		replies.push(says("ok after recovery"));
+		await host.prompt("succeeds");
+		await host.session.waitForIdle();
+		expect(sent).toHaveLength(1);
+		const file = (await host.state()).sessionFile as string | undefined;
+		const journal = await records(file);
+		expect(journal.filter(r => r.event === "sent").map(r => r.step)).toEqual([1]);
+	});
+
+	it("preserves supported thinking suffixes on restore and ignores unsupported ones without falling back", async () => {
+		const host = await open();
+		const registry = host.session.modelRegistry;
+		expect(resolveSessionModelSelector(registry, SELECTOR)).toMatchObject({
+			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
+		});
+		expect(resolveSessionModelSelector(registry, `${SELECTOR}:high`)).toMatchObject({
+			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
+			thinkingLevel: "high",
+		});
+		expect(resolveSessionModelSelector(registry, `${SELECTOR}:inherit`)).toMatchObject({
+			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
+			thinkingLevel: "inherit",
+		});
+		const unsupported = resolveSessionModelSelector(registry, `${SELECTOR}:low`);
+		expect(unsupported).toMatchObject({
+			model: { provider: "fireworks", id: FIREWORKS_ULTRAFAST_MODEL_ID },
+		});
+		expect(unsupported?.thinkingLevel).toBeUndefined();
+	});
+
+	it("ignores disabled Fireworks rows alongside one active login key", async () => {
+		const host = await open();
+		const origList = host.session.modelRegistry.authStorage.credentials.list.bind(
+			host.session.modelRegistry.authStorage.credentials,
+		);
+		vi.spyOn(host.session.modelRegistry.authStorage.credentials, "list").mockImplementation(provider => {
+			const rows = origList(provider);
+			if (provider !== "fireworks") return rows;
+			return [
+				...rows,
+				{
+					id: 999,
+					provider: "fireworks",
+					credential: { type: "api_key", source: "login", key: "fw_OLD" },
+					disabledCause: "deleted by user",
+				},
+			];
+		});
+		expect(await host.selectFireworks()).toMatchObject({ success: true });
+		replies.push(says("active row wins"));
+		await host.prompt("hello");
+		await host.session.waitForIdle();
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.authorization).toBe(`Bearer ${KEY}`);
+	});
+
+	it("compacts on the selected Fireworks route with one journaled request while unpermitted helpers get no key", async () => {
+		const host = await open({}, { "compaction.keepRecentTokens": 10 });
+		expect(await host.selectFireworks()).toMatchObject({ success: true });
+		// Unpermitted helper callers still get no Fireworks key through modelRegistry.
+		expect(await host.session.modelRegistry.getApiKey(host.session.model!, host.session.sessionId)).toBeUndefined();
+
+		const longChunk = "alpha beta gamma delta epsilon ".repeat(40);
+		replies.push(says(longChunk), says(longChunk), says("Summary of conversation"), says("Prefix summary"));
+		await host.prompt(`first ${longChunk}`);
+		await host.session.waitForIdle();
+		await host.prompt(`second ${longChunk}`);
+		await host.session.waitForIdle();
+		const before = sent.length;
+		expect(before).toBe(2);
+
+		await host.session.compact("summarize");
+		const compactionRequests = sent.slice(before);
+		expect(compactionRequests.length).toBeGreaterThanOrEqual(1);
+		expect(compactionRequests.every(r => r.body.model === FIREWORKS_ULTRAFAST_ROUTER)).toBe(true);
+		const file = (await host.state()).sessionFile as string | undefined;
+		const journal = await records(file);
+		expect(journal.filter(r => r.event === "sent")).toHaveLength(sent.length);
+		expect(journal.filter(r => r.event === "ended" && r.outcome === "completed")).toHaveLength(sent.length);
+		expect(journal.filter(r => r.event === "turn")).toHaveLength(3);
 	});
 
 	it.each(["disconnect", "switch-model"] as const)(

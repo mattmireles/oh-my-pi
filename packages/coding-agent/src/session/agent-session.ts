@@ -3904,6 +3904,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			isDisposed: () => this.#isDisposed,
 			modelFallbackDisabled: () => this.#disableModelFallback,
 			retryFallbackPrimary: () => this.#recovery.retryFallbackPrimary(),
+			hasFireworksKey: () =>
+				this.#fireworks.readKey().then(
+					() => true,
+					() => false,
+				),
+			beginFireworksCompaction: () => this.#fireworks.beginCompaction(),
 			isStreaming: () => this.isStreaming,
 			isSessionTransitioning: () => this.isSessionTransitioning,
 			waitForIdle: () => this.waitForIdle(),
@@ -12687,10 +12693,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// below; re-running the full post-turn check on resume can synchronously
 			// rewrite/re-render old context before the new prompt starts.
 			const lastAssistant = this.#findLastAssistantMessage();
-			// Compaction summarizer reads modelRegistry.getApiKey, which returns undefined on the pinned route.
 			if (
 				lastAssistant &&
-				!startedOnFireworks &&
 				!options?.skipCompactionCheck &&
 				(lastAssistant.stopReason === "error" || lastAssistant.stopReason === "length")
 			) {
