@@ -55,6 +55,63 @@ export function validateAgentAccountPools(value: unknown): Record<string, OAuthA
 const scopedRegistryTargets = new WeakMap<ModelRegistry, ModelRegistry>();
 
 /**
+ * `target` with `overrides` in place of its own members. ModelRegistry keeps its state in #private fields, so
+ * every other member runs against the target itself; bound methods are cached per name.
+ */
+function overrideRegistry(target: ModelRegistry, overrides: Partial<ModelRegistry>): ModelRegistry {
+	const bound = new Map<PropertyKey, unknown>();
+	return new Proxy(target, {
+		get(object, property) {
+			if (Object.hasOwn(overrides, property)) return overrides[property as keyof ModelRegistry];
+			const value: unknown = Reflect.get(object, property, object);
+			if (typeof value !== "function") return value;
+			let method = bound.get(property);
+			if (method === undefined) {
+				method = value.bind(object);
+				bound.set(property, method);
+			}
+			return method;
+		},
+	});
+}
+
+/**
+ * `registry` as one session sees it: while `withheld(provider)` holds, no key lookup of the session, its helpers
+ * or its extensions gets that provider's key. Other sessions sharing `registry` keep theirs. Caller: `sdk.ts`,
+ * for a chat on the pinned paid Fireworks route, whose own request reads its key from the store instead.
+ */
+export function withholdProviderKeys(registry: ModelRegistry, withheld: (provider: string) => boolean): ModelRegistry {
+	const getApiKeyWithCredentialForProvider: ModelRegistry["getApiKeyWithCredentialForProvider"] = async (
+		provider,
+		sessionId,
+		options,
+	) => (withheld(provider) ? undefined : registry.getApiKeyWithCredentialForProvider(provider, sessionId, options));
+	return overrideRegistry(registry, {
+		getApiKey: async (model, sessionId, options) =>
+			withheld(model.provider) ? undefined : registry.getApiKey(model, sessionId, options),
+		getApiKeyWithCredentialForProvider,
+		getApiKeyForProvider: async (provider, sessionId, options) =>
+			withheld(provider) ? undefined : registry.getApiKeyForProvider(provider, sessionId, options),
+		getApiKeyAndHeaders: async model =>
+			withheld(model.provider)
+				? { ok: false, error: `No API key found for "${model.provider}"` }
+				: registry.getApiKeyAndHeaders(model),
+		resolver: ((target: string | ApiKeyResolverModel, optionsOrSessionId?: ApiKeyResolverOptions | string) => {
+			const options =
+				typeof optionsOrSessionId === "string" ? { sessionId: optionsOrSessionId } : optionsOrSessionId;
+			const source = { getApiKeyWithCredentialForProvider, authStorage: registry.authStorage };
+			return typeof target === "string"
+				? createApiKeyResolver(source, target, options)
+				: createApiKeyResolver(source, target.provider, {
+						...options,
+						baseUrl: target.baseUrl,
+						modelId: target.id,
+					});
+		}) as ModelRegistry["resolver"],
+	});
+}
+
+/**
  * One agent session's OAuth account pools, enforced at its key lookups.
  *
  * The registry from {@link registry} restricts every provider session id that
@@ -190,22 +247,7 @@ export class SessionAccountPoolScope {
 				);
 			}) as ModelRegistry["resolver"],
 		};
-		// ModelRegistry keeps its state in #private fields, so every other member
-		// runs against the target itself; bound methods are cached per name.
-		const bound = new Map<PropertyKey, unknown>();
-		const proxy = new Proxy(target, {
-			get(object, property) {
-				if (Object.hasOwn(scoped, property)) return scoped[property as keyof ModelRegistry];
-				const value: unknown = Reflect.get(object, property, object);
-				if (typeof value !== "function") return value;
-				let method = bound.get(property);
-				if (method === undefined) {
-					method = value.bind(object);
-					bound.set(property, method);
-				}
-				return method;
-			},
-		});
+		const proxy = overrideRegistry(target, scoped);
 		scopedRegistryTargets.set(proxy, target);
 		return proxy;
 	}

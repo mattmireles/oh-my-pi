@@ -3213,6 +3213,10 @@
 					"type": "integer",
 					"description": "Host-only execution protocol; absent on chat workers."
 				},
+				"fireworksUltraFast": {
+					"type": "integer",
+					"description": "Pinned Fireworks Ultra-fast route version; absent where the session cannot be confirmed for it."
+				},
 				"loop": {
 					"anyOf": [
 						{

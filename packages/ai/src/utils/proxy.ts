@@ -169,7 +169,7 @@ export function getProxyForUrl(provider: string, url: URL): string | undefined {
  * Set `init.proxy` for a configured proxy, optionally falling back to standard
  * proxy environment variables for the request URL.
  * A caller-supplied `init.proxy` always wins (the innermost, most specific
- * decision); Unix sockets, local/metadata hosts, NO_PROXY matches, and
+ * decision), `false` for a direct connection included; Unix sockets, local/metadata hosts, NO_PROXY matches, and
  * unparseable URLs pass through unchanged.
  */
 export function withProxyInit(
@@ -179,7 +179,7 @@ export function withProxyInit(
 	fallback?: "standard",
 ): RequestInit | undefined {
 	if (!proxyUrl && !fallback) return init;
-	if (init && (("unix" in init && init.unix) || ("proxy" in init && init.proxy))) return init;
+	if (init && (("unix" in init && init.unix) || ("proxy" in init && init.proxy !== undefined))) return init;
 	let urlObj: URL;
 	try {
 		urlObj = input instanceof URL ? input : new URL(input instanceof Request ? input.url : input);

@@ -163,6 +163,7 @@ describe("hostExec RPC bridge & capability gating", () => {
 		expect(chatReady.hostExec).toBe(1);
 		const chatState = await chatClient.request({ type: "get_state" });
 		expect((chatState.data as Record<string, unknown>).hostExec).toBe(1);
+		expect(chatState.data).toHaveProperty("fireworksUltraFast", 1);
 		await chatClient.stop();
 
 		// 2. Execution-only root (--managed-tasks 2) -> hostExec: 1 on ready AND get_state.
@@ -186,6 +187,8 @@ describe("hostExec RPC bridge & capability gating", () => {
 		expect(execReady.hostExec).toBe(1);
 		const execState = await execClient.request({ type: "get_state" });
 		expect((execState.data as Record<string, unknown>).hostExec).toBe(1);
+		// An execution-only root takes no owner input, so it cannot be put on the paid Fireworks route.
+		expect(execState.data).not.toHaveProperty("fireworksUltraFast");
 		await execClient.stop();
 
 		// 3. Unmanaged session -> hostExec absent.

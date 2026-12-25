@@ -512,6 +512,18 @@ import { recordCredentialPin, seedCredentialPins } from "./credential-pin";
 import { isDateCwdReminderControl } from "./date-cwd-reminder";
 import { EvalRunner, type EvalRunnerHost, type PythonExecuteOptions } from "./eval-runner";
 import {
+	FIREWORKS_EFFORT_REASON,
+	FireworksUltraFastBinding,
+	isFireworksEffort,
+} from "./fireworks-ultrafast";
+import { FIREWORKS_JOURNAL_TYPE } from "./fireworks-journal";
+import { FireworksUltraFastRefusal } from "@oh-my-pi/pi-ai/fireworks-ultrafast";
+import {
+	FIREWORKS_ULTRAFAST_PROVIDER,
+	fireworksUltraFastModel,
+	isFireworksUltraFastSelector,
+} from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
+import {
 	collectPendingToolCalls,
 	createInterruptedToolResults,
 	createInterruptedTurnAbortMessage,
@@ -1594,6 +1606,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	readonly #scheduledPrompts: PromptScheduler;
 	/** Set while a collab guest mirrors this session ({@link setCollabReplica}). */
 	#collabReplica = false;
+	/** Live key lookup, single-attempt permits, and usage journal for the pinned Fireworks Ultra-fast route. */
+	readonly #fireworks = new FireworksUltraFastBinding({
+		model: () => this.model,
+		sessionId: () => this.sessionManager.getSessionId(),
+		authStorage: () => this.#modelRegistry.authStorage,
+		providerDisabled: () => cfgDisabledProviders.get(this.settings).includes(FIREWORKS_ULTRAFAST_PROVIDER),
+		journal: record => void this.sessionManager.appendCustomEntry(FIREWORKS_JOURNAL_TYPE, record),
+	});
+	readonly #unsubscribeFireworks: () => void;
 	readonly #leftoverProcesses: LeftoverProcessTracker;
 	readonly #autoParallel: AutoParallelCoordinator;
 	readonly #modelMentions: ModelMentionRegistry;
@@ -4080,6 +4101,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 		this.#rehydrateCheckpointRewindState();
 
+		// First and independent so transitions still close an active Fireworks turn in its original transcript.
+		this.#unsubscribeFireworks = this.agent.subscribe(event => this.#trackFireworksRun(event));
 		// Always subscribe to agent events for internal handling
 		// (session persistence, hooks, auto-compaction, retry logic)
 		this.#unsubscribeAgent = this.agent.subscribe(this.#handleAgentEvent);
@@ -4710,7 +4733,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * transcript it belonged to is being replaced, so it closes without `agent_end`.
 	 */
 	#cancelOwnAsyncJobs(reason?: unknown): void {
-		if (this.#runActive) this.#closeRun();
+		if (this.#runActive) {
+			this.#fireworks.closeTurn();
+			this.#closeRun();
+		}
 		this.#asyncJobManager?.tailCursors.forgetReader(this.#agentId ?? "");
 		if (!this.#agentId) return;
 		const manager = this.#asyncJobManager;
@@ -6237,6 +6263,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * Synchronous bookkeeping for an agent event, run by {@link #processAgentEvent} before its first await.
 	 * Returns the hidden thinking a user interrupt demoted off an assistant `message_end`, to persist.
 	 */
+	#trackFireworksRun(event: AgentEvent): void {
+		if (event.type === "agent_start") this.#fireworks.beginRun();
+		else if (event.type === "agent_end") this.#fireworks.endRun();
+	}
+
 	#trackAgentEvent(
 		event: AgentEvent,
 		eventPromptGeneration: number,
@@ -6503,9 +6534,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 		}
 
-		if (event.type === "tool_stream_update") this.#streamingEditGuard.maybeAbort(event);
+		// Both cut a reply short to send it again.
+		if (!this.#fireworks.onRoute) {
+			if (event.type === "tool_stream_update") this.#streamingEditGuard.maybeAbort(event);
 
-		if (await this.#ttsr.checkMessageUpdate(event)) return;
+			if (await this.#ttsr.checkMessageUpdate(event)) return;
+		}
 
 		// Handle session persistence
 		if (event.type === "message_end") {
@@ -6711,6 +6745,20 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// repeatedly on provider errors otherwise leaves no actionable trace
 			// outside the session transcript (issue #6177).
 			logTurnError(msg);
+
+			if (
+				(isFireworksUltraFastSelector(msg.provider, msg.model) || this.#fireworks.onRoute) &&
+				(msg.stopReason === "error" || msg.stopReason === "aborted")
+			) {
+				// Clear queued input before any await so follow-ups never drain past a failed Fireworks step.
+				this.agent.clearAllQueues();
+				if (msg.stopReason === "error") await this.#recovery.persistTerminalEmptyErrorTurn(msg);
+				this.#recovery.resolveRetry();
+				this.#recovery.resetPreciseCorrectionCount();
+				this.#resetSessionStopContinuationState();
+				endLoop();
+				return;
+			}
 
 			// Invalidate GitHub Copilot credentials on a hard auth failure (401, or an
 			// expired/revoked token) so stale tokens aren't reused on the next request.
@@ -7148,7 +7196,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// prompt or after the saga terminates.
 			const isAutomaticRetry = request.options.source === "automatic-retry";
 			let reverted = false;
-			if (!isAutomaticRetry) {
+			if (!isAutomaticRetry && !this.#fireworks.onRoute) {
 				try {
 					reverted = await this.#recovery.maybeRestoreRetryFallbackPrimary(signal);
 				} catch (error) {
@@ -9233,6 +9281,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// settles inside it still reaches subscribers (issue #18450); detach now
 		// so events past the deadline are neither forwarded nor persisted.
 		this.#disconnectFromAgent();
+		this.#unsubscribeFireworks();
+		this.#fireworks.closeTurn();
 		// beginDispose() drained the rest; this catches registrations made during teardown.
 		for (const dispose of this.#disposers.splice(0)) dispose();
 		this.#eventListeners = [];
@@ -9600,6 +9650,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	async #runUsageAwarePreflight(signal?: AbortSignal): Promise<boolean> {
 		if (signal?.aborted) return false;
+		if (this.#fireworks.onRoute) return true;
 		const generation = this.#promptGeneration;
 
 		const controller = new AbortController();
@@ -11989,7 +12040,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			});
 		} catch (error) {
 			turnError = error;
-			if (error instanceof AgentStartPolicyChangedError || error instanceof PromptPreflightError) {
+			if (
+				error instanceof AgentStartPolicyChangedError ||
+				error instanceof PromptPreflightError ||
+				error instanceof FireworksUltraFastRefusal
+			) {
 				this.#reportDroppedPrompt(typedText, options, followUps);
 			}
 			throw error;
@@ -12529,7 +12584,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		try {
 			admission?.signal.throwIfAborted();
 			options?.onPromptAdmitted?.();
-			await this.#recovery.maybeRestoreRetryFallbackPrimary(setupSignal);
+			const startedOnFireworks = this.#fireworks.onRoute;
+			if (!startedOnFireworks) await this.#recovery.maybeRestoreRetryFallbackPrimary(setupSignal);
 			// Auto-prewalk: return from the previous task's handoff before the usage preflight checks the model,
 			// then judge this task alongside the rest of setup; the decision is applied right before dispatch.
 			// When `escalate` can move the task to its planner, that settles first, so setup runs on the planner.
@@ -12596,10 +12652,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// never as "No API key found" for a login that was there all along.
 			let apiKey: string | undefined;
 			let refreshFailure: AIError.OAuthRefreshUnavailableError | undefined;
+			// The pinned Fireworks route reads its key from the store right before HTTP send.
 			try {
-				apiKey = await logger.time("prompt:apiKey", () =>
-					this.#modelRegistry.getApiKey(model, this.sessionId, { surfaceRefreshFailure: true }),
-				);
+				apiKey = startedOnFireworks
+					? undefined
+					: await logger.time("prompt:apiKey", () =>
+							this.#modelRegistry.getApiKey(model, this.sessionId, { surfaceRefreshFailure: true }),
+						);
 			} catch (error) {
 				if (!(error instanceof AIError.OAuthRefreshUnavailableError)) throw error;
 				refreshFailure = error;
@@ -12607,7 +12666,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const missingReason = refreshFailure
 				? `could not refresh the ${model.provider} login`
 				: `no credential for ${model.provider}`;
-			if (!apiKey && !(await this.#recovery.applyMissingCredentialFallback(setupSignal, missingReason))) {
+			if (!startedOnFireworks && !apiKey && !(await this.#recovery.applyMissingCredentialFallback(setupSignal, missingReason))) {
 				if (setupSignal.aborted) return false;
 				if (refreshFailure) {
 					const cause =
@@ -12630,13 +12689,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const lastAssistant = this.#findLastAssistantMessage();
 			if (
 				lastAssistant &&
+				!startedOnFireworks &&
 				!options?.skipCompactionCheck &&
 				(lastAssistant.stopReason === "error" || lastAssistant.stopReason === "length")
 			) {
 				await this.#maintenance.checkCompaction(lastAssistant, false, false);
 			}
 
-			await this.#prewalk.armPlanYoloIfNeeded();
+			if (!startedOnFireworks) await this.#prewalk.armPlanYoloIfNeeded();
 
 			// Build messages array (session context, eager todo prelude, then active prompt message)
 			const messages: AgentMessage[] = [];
@@ -12722,7 +12782,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const isUserTurn = message.role === "user" || (message.role === "custom" && isUserInvokedSkillPrompt(message));
 			// `chillax` settles the turn's effort itself, so classification is skipped.
 			const relaxed = isUserTurn && this.#models.applyChillax(expandedText);
-			if (this.isAutoThinking && isUserTurn && !relaxed) {
+			if (this.isAutoThinking && isUserTurn && !relaxed && !startedOnFireworks) {
 				await this.#models.applyAutoThinkingLevel(expandedText, generation, options?.solutionSpace);
 				if (this.#promptGeneration !== generation) {
 					return false;
@@ -12755,7 +12815,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// reaches this request as a notice instead of trailing it.
 			const imageDescriptions = this.#imageDescriptions;
 			const requestModel = this.model;
-			if (imageDescriptions?.describesFor(requestModel)) {
+			if (!startedOnFireworks && imageDescriptions?.describesFor(requestModel)) {
 				await imageDescriptions.prepare([...this.messages, ...messages], requestModel, setupAbort.signal);
 			}
 			if (this.#promptGeneration !== generation) {
@@ -12862,6 +12922,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				for (const prelude of options.prependMessages) {
 					this.#promptPreludes.set(prelude, true);
 				}
+			}
+			if (startedOnFireworks && !this.#fireworks.onRoute) {
+				// Switched away from Fireworks during prompt setup/hooks: send nothing to either model.
+				return false;
 			}
 			try {
 				const run = this.#recovery.promptAgentWithIdleRetry(
@@ -16433,6 +16497,19 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		},
 	): Promise<{ switched: boolean }> {
 		return this.#models.setModel(model, role, options);
+	}
+
+	/** Live Fireworks Ultra-fast permit and journaling helper for `sdk.ts` and `rpc-mode.ts`. */
+	get fireworksUltraFast(): FireworksUltraFastBinding {
+		return this.#fireworks;
+	}
+
+	/** Selects the pinned Fireworks Ultra-fast route after verifying a single stored login key and effort. */
+	async selectFireworksUltraFast(thinkingLevel?: ConfiguredThinkingLevel): Promise<void> {
+		if (!isFireworksEffort(thinkingLevel)) throw new FireworksUltraFastRefusal(FIREWORKS_EFFORT_REASON);
+		await this.#fireworks.readKey();
+		await this.#models.setModel(fireworksUltraFastModel());
+		if (thinkingLevel !== undefined) this.setThinkingLevel(thinkingLevel);
 	}
 
 	/** Selects a model for this session without updating persisted model settings. */

@@ -84,6 +84,8 @@ const OPTION_TIERS = {
 
 	signal: "server",
 	apiKey: "server",
+	singleAttempt: "server",
+	fireworksUltraFast: "server",
 	credentialId: "server",
 	oauthIdentity: "server",
 	estimatedPromptTokens: "server",

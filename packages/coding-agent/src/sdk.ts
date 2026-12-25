@@ -50,8 +50,9 @@ import {
 	textToolCallRefusal,
 	writesToolCallsAsText,
 } from "@oh-my-pi/pi-ai/utils/stream-markup-healing";
+import { FIREWORKS_ULTRAFAST_PROVIDER, isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { FALLBACK_DIALECT, preferredDialect } from "@oh-my-pi/pi-catalog/identity";
-import { $env, isBunTestRuntime, isInteractiveHost } from "@oh-my-pi/pi-utils/env";
+import { $env, isAmbientKeyLockEnv, isBunTestRuntime, isInteractiveHost } from "@oh-my-pi/pi-utils/env";
 import { getAgentDir, getHistoryDbPath, getModelDbPath, getProjectDir } from "@oh-my-pi/pi-utils/dirs";
 import * as logger from "@oh-my-pi/pi-utils/logger";
 import * as postmortem from "@oh-my-pi/pi-utils/postmortem";
@@ -80,7 +81,7 @@ import {
 } from "./capability/rule";
 import { bucketRules } from "./capability/rule-buckets";
 import type { EffectiveExtensionRoots } from "./capability/types";
-import { type OAuthAccountPools, SessionAccountPoolScope } from "./config/account-pools";
+import { type OAuthAccountPools, SessionAccountPoolScope, withholdProviderKeys } from "./config/account-pools";
 import { shouldInlineToolDescriptors } from "./config/inline-tool-descriptors-mode";
 import { type HydrateStartupModelCaches, isAuthenticated, kNoAuth, ModelRegistry } from "./config/model-registry";
 import { usableProviderRegistrations } from "./config/provider-trial";
@@ -358,10 +359,7 @@ import { createEndPlanPhaseTool } from "./task/managed/end-plan-phase";
 import { createSwitchWorktreeTool } from "./task/managed/worktree-switch";
 import type { SubagentPolicy } from "./task/managed/policy-argv";
 import { ManagedRoot, managedRootById } from "./task/managed/roots";
-import {
-	allowedToolsForWritePolicy,
-	type WritePolicy,
-} from "./task/write-policy";
+import { allowedToolsForWritePolicy, type WritePolicy } from "./task/write-policy";
 import { managedChildSessionOptions } from "./task/managed/session";
 import type { ManagedAuthorization } from "./task/managed/types";
 import { AgentOutputManager } from "./task/output-manager";
@@ -2679,6 +2677,15 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		modelRegistry = accountPoolScope.registry(modelRegistry);
 		startupCleanup.defer(() => accountPoolScope.release());
 	}
+	// Only a host that locks ambient keys out can put a main chat on the pinned paid Fireworks route. While it is
+	// there, its titles, summaries and other helpers get no Fireworks key. Set once the session exists.
+	let onPaidRoute = (): boolean => false;
+	if (agentKind === MAIN_AGENT_RULE_NAME && isAmbientKeyLockEnv()) {
+		modelRegistry = withholdProviderKeys(
+			modelRegistry,
+			provider => provider === FIREWORKS_ULTRAFAST_PROVIDER && onPaidRoute(),
+		);
+	}
 	const forkCacheShapeChanged =
 		options.model !== undefined ||
 		options.modelPattern !== undefined ||
@@ -3024,7 +3031,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 
 	let agent: Agent;
 	const effectiveGetApiKey =
-		options.getApiKey ?? (requestModel => modelRegistry.resolver(requestModel, agent.sessionId));
+		options.getApiKey ??
+		// The pinned Fireworks route's request reads its own key; see `session/fireworks-ultrafast`.
+		(requestModel =>
+			isFireworksUltraFastRoute(requestModel) ? undefined : modelRegistry.resolver(requestModel, agent.sessionId));
 	let session!: AgentSession;
 	let hasSession = false;
 	let hasRegistered = false;
@@ -3436,7 +3446,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		let mcpNamespaces: MCPEvalNamespaceCatalog | undefined;
 		let initialEvalBoundToolNames: readonly string[] = [];
 		const getEvalPreludes = (): readonly EvalPreludeDefinition[] => {
-			if (readOnlyParent || restrictToolNames || !toolRegistry.has("eval") || !activeToolNames.has("eval")) return [];
+			if (readOnlyParent || restrictToolNames || !toolRegistry.has("eval") || !activeToolNames.has("eval"))
+				return [];
 			const builtins: EvalPreludeDefinition[] = [];
 			if (cfgBrowserEnabled.get(settings)) {
 				browserPrelude ??= createBrowserPrelude(toolSession);
@@ -5630,6 +5641,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// effect on the next turn.
 		const convertToLlmWithBlockImages = (messages: AgentMessage[], reader: Model | undefined): Message[] => {
 			const converted = convertToLlm(messages, reader, secrets.obfuscator);
+			// The pinned Fireworks route refuses a chat with media, so it has to see it: nothing stands in for it here.
+			if (isFireworksUltraFastRoute(reader ?? agent?.state.model ?? model)) return converted;
 			if (cfgImagesBlockImages.get(settings)) {
 				return replaceLlmImagesWithText(converted, "Image reading is disabled.");
 			}
@@ -5730,6 +5743,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const createTransformProviderContext = (journal?: DateCwdReminderJournal) => {
 			const dateCwdReminder = new DateCwdReminderInjector(journal);
 			return async (context: Context, transformModel: Model, signal?: AbortSignal): Promise<Context> => {
+				if (isFireworksUltraFastRoute(transformModel)) {
+					// Text only, sent as it is: no other model describes an image for it, and nothing is dropped or redrawn.
+					return dateCwdReminder.transform(
+						obfuscateProviderContext(secrets.obfuscator, context),
+						formatLocalCalendarDate(),
+						normalizePromptPath(sessionManager.getCwd()),
+					);
+				}
 				// First, so the obfuscator also redacts secrets a description read off an image.
 				let transformed = await imageDescriptions.transform(context, transformModel, signal);
 				// Before the obfuscator, so it also redacts the source paths the dropped recordings' notes name.
@@ -6035,6 +6056,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				if (session.isCollabReplica) return Promise.reject(new CollabReplicaTurnError());
 				options.assertDispatchModel?.(streamModel);
 				managedGate?.checkRequest(streamModel, streamOptions);
+				const pinned = isFireworksUltraFastRoute(streamModel);
+				const fireworksUltraFast = pinned ? session.fireworksUltraFast.permit() : undefined;
 				// The loop checks the cap before each request, but a side request can finish
 				// in between: refuse here, as this run's refusal, before announcing a dispatch.
 				const refusal = currentCostGate()?.check();
@@ -6084,12 +6107,13 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						...(fallbackCreditRedemption !== undefined ? { fallbackCreditRedemption } : {}),
 						// A managed child sends exactly its authorized level: no provider-side effort downgrade.
 						...(managedGate && managedGate.grant?.kind !== "exempt" ? { pinReasoningEffort: true } : {}),
+						fireworksUltraFast,
 						onPayload: (payload, payloadModel, signal) => {
 							session.markPromptCacheDispatched(requestContext);
 							return onPayload?.(payload, payloadModel, signal);
 						},
 					});
-				const member = promptCacheMember;
+				const member = pinned ? undefined : promptCacheMember;
 				promptCacheMember = undefined;
 				const stream = member
 					? sendWithPromptCacheHead(
@@ -6113,7 +6137,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				// loop (side-channel, advisor, and maintenance requests use
 				// dedicated wrappers), so it owns the warmer. The replay omits the
 				// one-shot fallback-credit redemption.
-				if (!transport) session.startCacheWarming(streamModel, requestContext, merged);
+				if (!transport && !pinned) session.startCacheWarming(streamModel, requestContext, merged);
 				return stream;
 			},
 			cursorExecHandlers,
@@ -6672,6 +6696,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			showsTitle: options.showsTitle === true && !isSubagentSession,
 		});
 		hasSession = true;
+		onPaidRoute = () => session.fireworksUltraFast.onRoute;
 		if (managedGate) bindManagedGate(session, managedGate);
 		if (managedRoot) {
 			const rootSession = session;

@@ -21,6 +21,11 @@ import type { ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { OAuthError } from "@oh-my-pi/pi-ai/error";
 import { getOAuthProviders, isLoginListed } from "@oh-my-pi/pi-ai/oauth";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
+import {
+	FIREWORKS_ULTRAFAST_PROVIDER,
+	fireworksUltraFastModel,
+	isFireworksUltraFastSelector,
+} from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { $env, isAmbientKeyLockEnv, isRecord, logger, Snowflake, stringifyJsonLine, toError } from "@oh-my-pi/pi-utils";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
@@ -132,6 +137,7 @@ import {
 	type RpcPromptTicket,
 	watchAndReportPromptResult,
 } from "./rpc-prompt-results";
+import { FIREWORKS_ULTRAFAST_CAPABILITY } from "../../session/fireworks-ultrafast";
 import { rpcSessionMessage } from "../../session/message-identity";
 import { RpcSessionEventForwarder } from "./rpc-session-events";
 import { ManagedSkillArming, managedRootById } from "../../task/managed/roots";
@@ -2154,6 +2160,8 @@ async function serveRpcSessionFlow(
 		() => settleWatcher,
 	);
 	const settleWatcher = new RpcSessionSettleWatcher(session, output, scheduledTurn);
+	// Execution-only workers take no owner model-picker input.
+	const fireworksUltraFast = isAmbientKeyLockEnv() && !tasks && session.agentKind === "main";
 	const promptResults = new RpcPromptResults(session, output, scheduledTurn, {
 		costCapRefusal: () => session.costCapRefusal,
 		// A follow-up an IRC wake parks off the queue is put back after the wake turn, which never read it.
@@ -3237,6 +3245,7 @@ async function serveRpcSessionFlow(
 					// answer opens a stretch that `session_settled` closes.
 					isSettled: settleWatcher.isSettled(),
 					ambientKeysBlocked: isAmbientKeyLockEnv(),
+					...(fireworksUltraFast && { fireworksUltraFast: FIREWORKS_ULTRAFAST_CAPABILITY }),
 					credentialSource: credentialSourceOf(session, session.model?.provider),
 					queuedMessages: {
 						steering: [...queuedMessages.steering],
@@ -3540,6 +3549,20 @@ async function serveRpcSessionFlow(
 			// =================================================================
 
 			case "set_model": {
+				if (isFireworksUltraFastSelector(command.provider, command.modelId)) {
+					if (!fireworksUltraFast) {
+						return error(
+							id,
+							"set_model",
+							"This engine cannot use Fireworks Ultra-fast without OMP_NO_AMBIENT_KEYS=1.",
+						);
+					}
+					if (command.role !== undefined) {
+						return error(id, "set_model", "Fireworks Ultra-fast takes no role.");
+					}
+					await session.selectFireworksUltraFast(command.thinkingLevel);
+					return success(id, "set_model", fireworksUltraFastModel());
+				}
 				const model = await findRpcModel(session, command.provider, command.modelId);
 				if (!model) {
 					return error(id, "set_model", `Model not found: ${command.provider}/${command.modelId}`);
@@ -3560,7 +3583,12 @@ async function serveRpcSessionFlow(
 			case "get_available_models": {
 				if (command.waitForDiscovery !== false) await session.modelRegistry.awaitBackgroundRefresh();
 				const models = session.getAvailableModels();
-				return success(id, "get_available_models", { models });
+				const offered =
+					fireworksUltraFast &&
+					session.modelRegistry.authStorage.keys.source(FIREWORKS_ULTRAFAST_PROVIDER)?.kind === "api_key";
+				return success(id, "get_available_models", {
+					models: offered ? [...models, fireworksUltraFastModel()] : models,
+				});
 			}
 
 			case "get_model_picker": {

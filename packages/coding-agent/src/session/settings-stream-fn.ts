@@ -15,6 +15,7 @@
 import { fitOutputTokensToContextWindow, type StreamFn, Tokenizer } from "@oh-my-pi/pi-agent-core";
 import { type Model, providerHasInFlightLimit, type SimpleStreamOptions, streamSimple } from "@oh-my-pi/pi-ai";
 import { openAIResponsesReplaysNativeHistory } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
+import { isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { serverSideFallbackModels } from "@oh-my-pi/pi-catalog/compat/server-side-fallback";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { Settings } from "../config/settings";
@@ -209,12 +210,10 @@ export function createSettingsAwareStreamFn(
 			tokenizer = new Tokenizer(model, { nativeHistoryReplay });
 			tokenizers.set(tokenizerKey, tokenizer);
 		}
-		const { maxTokens, estimatedPromptTokens } = fitOutputTokensToContextWindow(
-			model,
-			context,
-			streamOptions?.maxTokens,
-			tokenizer,
-		);
+		const fitted = fitOutputTokensToContextWindow(model, context, streamOptions?.maxTokens, tokenizer);
+		const { estimatedPromptTokens } = fitted;
+		// The pinned Fireworks route refuses a request that does not fit rather than answer with a smaller budget.
+		const maxTokens = isFireworksUltraFastRoute(model) ? streamOptions?.maxTokens : fitted.maxTokens;
 		const merged: SimpleStreamOptions = {
 			...streamOptions,
 			maxTokens,

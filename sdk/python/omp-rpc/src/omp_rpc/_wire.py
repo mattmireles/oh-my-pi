@@ -808,6 +808,8 @@ class SessionState:
     """Enforced write posture from the trusted `--write-policy` launch flag."""
     managed_tasks: int | None = None
     """Host-only execution protocol; absent on chat workers."""
+    fireworks_ultra_fast: int | None = None
+    """Pinned Fireworks Ultra-fast route version; absent where the session cannot be confirmed for it."""
     loop: LoopState | None = None
     """Loop mode; null when off. `/loop` switches it."""
     host_exec: int | None = None
@@ -2606,6 +2608,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         managed_routing=optional(payload, "managedRouting", decode_int, path),
         write_policy=optional(payload, "writePolicy", cast('Decoder[Literal["read-write", "read-only-delegate", "read-only-strict"]]', literal(frozenset({"read-write", "read-only-delegate", "read-only-strict"}))), path),
         managed_tasks=optional(payload, "managedTasks", decode_int, path),
+        fireworks_ultra_fast=optional(payload, "fireworksUltraFast", decode_int, path),
         loop=defaulted(payload, "loop", nullable(parse_loop_state), path, None),
         host_exec=optional(payload, "hostExec", decode_int, path),
     )

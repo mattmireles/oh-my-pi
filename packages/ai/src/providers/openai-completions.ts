@@ -28,6 +28,7 @@ import { EncryptedTraceHold, type HeldReasoningRelease } from "../utils/encrypte
 import { StreamingReasoning } from "../utils/streaming-reasoning";
 import { getKimiCommonHeaders } from "../registry/oauth/kimi";
 import { getEnvApiKey } from "../env-api-key";
+import { assertFireworksUltraFastPayload } from "../fireworks-ultrafast";
 import type {
 	AssistantMessage,
 	AudioContent,
@@ -939,6 +940,51 @@ function createOpenAICompletionsStreamError(chunk: unknown, provider: string): E
 	return new AIError.ProviderHttpError(`${status} ${detail}`, status, { code: parsed.code });
 }
 
+/**
+ * Whether every call carries the arguments the wire sent, whole and as written. A call healed out of reply text
+ * has none, and broken JSON would be repaired into a guess. Asked before the blocks are finished, which drops them.
+ */
+function toolCallsArrivedIntact(content: AssistantMessage["content"]): boolean {
+	return content.every(block => {
+		if (block.type !== "toolCall") return true;
+		const raw: unknown = Reflect.get(block, "partialArgs");
+		if (typeof raw !== "string") return false;
+		try {
+			return isRecord(JSON.parse(raw));
+		} catch {
+			return false;
+		}
+	});
+}
+
+/**
+ * Whether a single attempt can take `chunk` at its word: one choice at most and, once the reply `finished`, nothing
+ * but usage. The parser below reads the first choice only and appends whatever comes after a finish, so a late tool
+ * call would turn a finished answer into one that runs a tool and pays for another request.
+ */
+function isSingleReplyChunk(chunk: ChatCompletionChunk, finished: StopReason | undefined): boolean {
+	const choices: unknown = chunk.choices ?? [];
+	if (!Array.isArray(choices) || choices.length > 1) return false;
+	if (choices.length === 0) return true;
+	const choice: unknown = choices[0];
+	if (!isRecord(choice) || (choice.index ?? 0) !== 0) return false;
+	if (finished === undefined) return true;
+	const { finish_reason: repeated, delta } = choice;
+	if (repeated && mapStopReason(repeated as string).stopReason !== finished) return false;
+	if (delta === undefined || delta === null) return true;
+	return (
+		isRecord(delta) &&
+		Object.entries(delta).every(
+			([field, value]) =>
+				field === "role" ||
+				value === undefined ||
+				value === null ||
+				value === "" ||
+				(Array.isArray(value) && value.length === 0),
+		)
+	);
+}
+
 const streamOpenAICompletionsOnce = (
 	model: Model<"openai-completions">,
 	context: Context,
@@ -958,6 +1004,7 @@ const streamOpenAICompletionsOnce = (
 		);
 		const { requestAbortController, requestSignal } = abortTracker;
 		const onSseEvent = options?.onSseEvent;
+		const singleAttempt = options?.singleAttempt;
 		// Track the OpenAI `[DONE]` sentinel independently of `onSseEvent`: it is
 		// the streaming protocol's terminal signal, so a stream that ends with it
 		// completed by server agreement even when no `finish_reason` chunk arrived.
@@ -1049,16 +1096,19 @@ const streamOpenAICompletionsOnce = (
 				const replacedParams = await options?.onPayload?.(params, model);
 				if (replacedParams !== undefined) params = replacedParams as typeof params;
 				if (model.provider === "stencil") stripStencilBodySpeed(params);
+				assertFireworksUltraFastPayload(model, params, options?.fetch);
 				activeRequestParams = params;
-				rawRequestDump = {
-					provider: model.provider,
-					api: output.api,
-					model: model.id,
-					method: "POST",
-					url: completionsUrl,
-					headers: requestHeaders,
-					body: params,
-				};
+				if (!singleAttempt) {
+					rawRequestDump = {
+						provider: model.provider,
+						api: output.api,
+						model: model.id,
+						method: "POST",
+						url: completionsUrl,
+						headers: requestHeaders,
+						body: params,
+					};
+				}
 				let requestTimeout: NodeJS.Timeout | undefined;
 				if (requestTimeoutMs !== undefined) {
 					requestTimeout = setTimeout(
@@ -1116,6 +1166,7 @@ const streamOpenAICompletionsOnce = (
 			try {
 				openaiStream = await createCompletionsStream();
 			} catch (error) {
+				if (singleAttempt) throw error;
 				const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
 				// A caller disable with a retained effort preference is still an
 				// explicit disable: without this, a fieldless rejection of the
@@ -1560,6 +1611,7 @@ const streamOpenAICompletionsOnce = (
 			};
 			for await (const chunk of billingWaitAwareStream) {
 				if (!chunk || typeof chunk !== "object") continue;
+				singleAttempt?.observe(chunk);
 				// Rate-limit/overload bodies sent inside an HTTP 200 stream (Azure,
 				// LiteLLM-style aggregators, some gates) arrive as an `error` member or
 				// a bare `{ code, status }` chunk. This probe runs first: the legacy
@@ -1596,6 +1648,19 @@ const streamOpenAICompletionsOnce = (
 					const upstreamProvider = (chunk as ProviderAttributedChatCompletionChunk).provider;
 					output.upstreamProvider =
 						typeof upstreamProvider === "string" && upstreamProvider.length > 0 ? upstreamProvider : undefined;
+				}
+
+				if (singleAttempt && chunk.model && !singleAttempt.servedModels.includes(chunk.model)) {
+					throw new AIError.ProviderResponseError("Another model answered the request", {
+						provider: model.provider,
+						kind: "runtime",
+					});
+				}
+				if (singleAttempt && !isSingleReplyChunk(chunk, sawFinishReason ? output.stopReason : undefined)) {
+					throw new AIError.ProviderResponseError("The reply went on after its finish, or was not one reply", {
+						provider: model.provider,
+						kind: "runtime",
+					});
 				}
 
 				servedServiceTier = chunk.service_tier ?? servedServiceTier;
@@ -1654,13 +1719,14 @@ const streamOpenAICompletionsOnce = (
 				);
 				if (nativeFinishError) {
 					output.stopReason = "error";
-					output.errorMessage = nativeFinishError;
+					// Partials are `output` itself: a single attempt never writes vendor text to it.
+					output.errorMessage = singleAttempt?.failure().message ?? nativeFinishError;
 					streamFinishedAt ??= Date.now();
 				} else if (choice.finish_reason) {
 					const finishReasonResult = mapStopReason(choice.finish_reason);
 					output.stopReason = finishReasonResult.stopReason;
 					if (finishReasonResult.errorMessage) {
-						output.errorMessage = finishReasonResult.errorMessage;
+						output.errorMessage = singleAttempt?.failure().message ?? finishReasonResult.errorMessage;
 					}
 					streamFinishedAt ??= Date.now();
 				}
@@ -1994,14 +2060,27 @@ const streamOpenAICompletionsOnce = (
 			// (mapStopReason(null)) instead of surfacing a false incomplete-stream
 			// error and retrying every turn.
 			if (
-				streamFinishedAt === undefined &&
-				!sawDoneSentinel &&
-				(output.content.length > 0 || encryptedTraceHold.holding)
+				singleAttempt
+					? !sawFinishReason
+					: streamFinishedAt === undefined &&
+						!sawDoneSentinel &&
+						(output.content.length > 0 || encryptedTraceHold.holding)
 			) {
 				throw new AIError.ProviderResponseError(
 					"OpenAI completions stream closed before a finish_reason was received",
 					{ provider: model.provider, kind: "incomplete-stream" },
 				);
+			}
+			// `stop` with a tool call contradicts itself. Other callers run the call; one that pays per request does not guess.
+			if (
+				singleAttempt &&
+				(!toolCallsArrivedIntact(output.content) ||
+					(output.stopReason === "stop" && output.content.some(block => block.type === "toolCall")))
+			) {
+				throw new AIError.ProviderResponseError("A tool call arrived damaged or after a plain stop", {
+					provider: model.provider,
+					kind: "runtime",
+				});
 			}
 
 			// Store message-level reasoning replay data on the first thinking block
@@ -2116,6 +2195,20 @@ const streamOpenAICompletionsOnce = (
 			try {
 				finishOpenBlocksOnError();
 			} catch {}
+			if (singleAttempt) {
+				// No finalizer: it formats the raw error, its response body and the request into the message.
+				singleAttempt.stopped(abortTracker.getLocalAbortReason() ?? error);
+				const { message, status } = singleAttempt.failure();
+				const stopReason = abortTracker.wasCallerAbort() ? "aborted" : "error";
+				failStream(
+					stream,
+					output,
+					{ id: AIError.create(), status, stopReason, message, modelScoped: false },
+					startTime,
+					firstTokenTime,
+				);
+				return;
+			}
 			const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
 			const result = await AIError.finalize(error, {
 				api: model.api,
@@ -2165,8 +2258,8 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions"> = (mo
 	// Defused here, where the healing scanner is built: no caller gets one without the other.
 	return withDefusedToolMarkup(resolvedModel, context, wire =>
 		withReplaySafeStreamRetry(resolvedModel, wire, options, streamOpenAICompletionsOnce, {
-			retryEmptyCompletion: true,
-			retryProviderErrors: options?.maxHttpAttempts === undefined,
+			retryEmptyCompletion: options?.singleAttempt === undefined,
+			retryProviderErrors: options?.maxHttpAttempts === undefined && options?.singleAttempt === undefined,
 			maxProviderErrorRetries: 1,
 		}),
 	);

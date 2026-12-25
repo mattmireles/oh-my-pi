@@ -49,6 +49,12 @@ import {
 	clampsContextOverride,
 	resolveMaxContextWindow,
 } from "@oh-my-pi/pi-catalog/compat/context-window";
+import {
+	FIREWORKS_ULTRAFAST_BASE_URL,
+	FIREWORKS_ULTRAFAST_PROVIDER,
+	isFireworksUltraFastRoute,
+	reachesFireworksUltraFast,
+} from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { hasVertexUrlTemplate, vertexUrlTemplateValues } from "@oh-my-pi/pi-catalog/hosts";
 import { getBundledModelReferenceIndex } from "@oh-my-pi/pi-catalog/identity/bundled";
 import { applyCatalogMetrics, CatalogMetricsIndex, catalogMetricsOf } from "@oh-my-pi/pi-catalog/identity/metrics";
@@ -99,7 +105,7 @@ import { withThinkingCapability } from "@oh-my-pi/pi-catalog/thinking-capability
 import { apiServesKind, modelKind, type ModelKind } from "@oh-my-pi/pi-catalog/types";
 import { isOfficialCodexApiUrl } from "@oh-my-pi/pi-catalog/wire/codex";
 import { STENCIL_PROVIDER, stencilCloudOriginOverride } from "@oh-my-pi/pi-catalog/wire/stencil-cloud";
-import { getAgentDir, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@oh-my-pi/pi-utils";
+import { getAgentDir, isAmbientKeyLockEnv, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@oh-my-pi/pi-utils";
 import { groupModelCandidates, resolveProviderModelReference } from "../config/model-resolver";
 import { generateCodexAttestation } from "../live/attestation";
 import type { AuthStorage } from "../session/auth-storage";
@@ -852,6 +858,11 @@ export class ModelRegistry {
 	 * stays.
 	 */
 	#dropUnaddressableModels(models: Model<Api>[]): Model<Api>[] {
+		// The pinned Fireworks Ultra-fast route is never listed: automatic choices pick from this list. A row a
+		// config or a roster adds for it could send nothing anyway.
+		if (models.some(reachesFireworksUltraFast)) {
+			models = models.filter(model => !reachesFireworksUltraFast(model));
+		}
 		if (vertexUrlTemplateValues()) return models;
 		const kept = models.filter(model => model.api === "google-vertex" || !hasVertexUrlTemplate(model.baseUrl));
 		return kept.length === models.length ? models : kept;
@@ -4100,9 +4111,26 @@ export class ModelRegistry {
 	/**
 	 * Fetch for one provider's discovery requests: honors `PI_PROXY_<PROVIDER>` (then
 	 * `PI_PROXY`) the same way the provider's inference transport does.
+	 *
+	 * Under the ambient-key lock the saved Fireworks login pays for the pinned Ultra-fast route, so no discovery
+	 * path takes it anywhere but Fireworks' own origin: not to a configured `baseUrl`, a redirect or a proxy. A key
+	 * configured for such a `baseUrl` is not that login and goes where it was meant to.
 	 */
 	#discoveryFetch(provider: string): FetchImpl {
-		return wrapFetchForProxy(this.#fetch, provider);
+		const proxied = wrapFetchForProxy(this.#fetch, provider);
+		if (provider !== FIREWORKS_ULTRAFAST_PROVIDER || !isAmbientKeyLockEnv()) return proxied;
+		return async (input, init) => {
+			const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+			if (!headers.has("authorization") || this.authStorage.keys.source(provider)?.kind !== "api_key") {
+				return proxied(input, init);
+			}
+			const { origin } = new URL(input instanceof Request ? input.url : input);
+			if (origin !== new URL(FIREWORKS_ULTRAFAST_BASE_URL).origin) {
+				throw new Error(`The saved Fireworks login is not sent to ${origin}`);
+			}
+			const direct: RequestInit & { proxy: false } = { ...init, redirect: "manual", proxy: false };
+			return this.#fetch(input, direct);
+		};
 	}
 
 	#discoveryContext(provider: string): DiscoveryContext {
@@ -5841,6 +5869,8 @@ export class ModelRegistry {
 		// A disabled provider gets no credential, so no request reaches it however
 		// its model was obtained.
 		if (this.#isProviderDisabled(model.provider)) return undefined;
+		// The pinned route's own request reads its key from the store; nobody else gets one for it.
+		if (isFireworksUltraFastRoute(model)) return undefined;
 		if (this.#isKeylessProvider(model.provider)) {
 			return kNoAuth;
 		}

@@ -2,6 +2,7 @@ import type { ResolvedThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
 import { Effort, STANDARD_EFFORTS, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import {
 	clampThinkingLevelForModel,
 	getSupportedEfforts,
@@ -145,13 +146,16 @@ export function takesPerMessageEffort(model: Model): boolean {
 
 /** Whether `model` can run with thinking off; the others think at their lowest effort instead. */
 export function canTurnThinkingOff(model: Model | undefined): boolean {
+	// The pinned paid Fireworks route runs at its own default or at high; "off" is unproven there and refused.
+	if (isFireworksUltraFastRoute(model)) return false;
 	const thinking = model?.thinking;
 	return !thinking?.requiresEffort || thinking.suppressWhenOff === true;
 }
 
 /**
  * Resolves a selector against the current model while preserving explicit "off",
- * which becomes the lowest effort on a model that cannot turn thinking off.
+ * which becomes the lowest effort on a model that cannot turn thinking off, and
+ * no effort at all (its own default) on the pinned paid Fireworks route.
  */
 export function resolveThinkingLevelForModel(
 	model: Model | undefined,
@@ -162,6 +166,7 @@ export function resolveThinkingLevelForModel(
 	}
 	if (level === ThinkingLevel.Off) {
 		if (!model || canTurnThinkingOff(model)) return ThinkingLevel.Off;
+		if (isFireworksUltraFastRoute(model)) return undefined;
 		return getSupportedEfforts(model)[0] ?? ThinkingLevel.Off;
 	}
 	return clampThinkingLevelForModel(model, level);

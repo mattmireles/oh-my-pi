@@ -146,6 +146,7 @@ import {
 	type SessionLoadResult,
 	visitEntriesFromFile,
 } from "./session-loader";
+import { isFireworksJournalEntry } from "./fireworks-journal";
 import { generateId, migrateToCurrentVersion } from "./session-migrations";
 import {
 	computeDefaultSessionDir,
@@ -2242,7 +2243,13 @@ export class SessionManager {
 	}
 
 	#shouldHaveSessionFile(): boolean {
-		return this.#forceFileCreation || this.#fileIsCurrent || this.#historyContainsAssistantMessage();
+		return (
+			this.#forceFileCreation ||
+			this.#fileIsCurrent ||
+			this.#historyContainsAssistantMessage() ||
+			// A paid request may fail before any message; what it was must outlive the process all the same.
+			this.#entries.some(isFireworksJournalEntry)
+		);
 	}
 
 	/**

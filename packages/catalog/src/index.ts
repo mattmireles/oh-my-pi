@@ -3,6 +3,7 @@ export * from "./compat/openai";
 export * from "./discovery";
 export * from "./effort";
 export * from "./fireworks-model-id";
+export * from "./fireworks-ultrafast";
 export * from "./identity";
 export * from "./model-cache";
 export * from "./model-manager";

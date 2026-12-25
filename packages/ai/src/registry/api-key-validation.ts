@@ -1,5 +1,5 @@
 import { resolveAnthropicApiVersion } from "@oh-my-pi/pi-catalog/compat/anthropic";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { isAmbientKeyLockEnv, isRecord } from "@oh-my-pi/pi-utils";
 import systemOneQuestionsFile from "../prompts/judge/systemone.json" with { type: "json" };
 import { judgeQuestions } from "../judgment/question-file";
 import { OpenAIHttpError, ProviderHttpError } from "../error/classes";
@@ -53,6 +53,12 @@ type ErrorEnvelope = {
 };
 
 const VALIDATION_TIMEOUT_MS = 15_000;
+
+/**
+ * The Fireworks login's key check. That key also pays for the pinned Ultra-fast route, so the check never
+ * follows a redirect with it, and its failure is a status only: a vendor's error text can repeat the key.
+ */
+const FIREWORKS_KEY_CHECK_URL = "https://api.fireworks.ai/v1/accounts/fireworks/models?";
 
 function normalizeAnthropicCompatibleBaseUrl(baseUrl: string): string {
 	const trimmed = baseUrl.trim().replace(/\/+$/, "");
@@ -217,14 +223,30 @@ export async function validateApiKeyAgainstModelsEndpoint(options: ModelListVali
 	const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
 	const fetchImpl = options.fetch ?? fetch;
 
-	const response = await fetchImpl(options.modelsUrl, {
-		method: "GET",
-		headers: {
-			...resolveValidationHeaders(options.headers),
-			Authorization: `Bearer ${options.apiKey}`,
-		},
-		signal,
-	});
+	const sealed = options.modelsUrl.startsWith(FIREWORKS_KEY_CHECK_URL);
+	let response: Response;
+	try {
+		response = await fetchImpl(options.modelsUrl, {
+			method: "GET",
+			headers: {
+				...resolveValidationHeaders(options.headers),
+				Authorization: `Bearer ${options.apiKey}`,
+			},
+			signal,
+			...(sealed && { redirect: "manual" as const }),
+			// The host that locks ambient keys out also keeps the key off any proxy the environment names.
+			...(sealed && isAmbientKeyLockEnv() && { proxy: false }),
+		});
+	} catch (error) {
+		if (!sealed || options.signal?.aborted) throw error;
+		throw new ProviderHttpError(`${options.provider} could not be reached to check the API key`, 503);
+	}
+	if (sealed && !response.ok) {
+		throw new ProviderHttpError(
+			`${options.provider} API key validation failed (${response.status})`,
+			response.status,
+		);
+	}
 
 	if (response.ok) {
 		if (options.model === undefined) return;

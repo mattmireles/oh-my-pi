@@ -34,6 +34,11 @@ import { cascadeRulesRevision, catalogAxisProviders } from "@oh-my-pi/pi-catalog
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import { providerEntry } from "@oh-my-pi/pi-catalog/compat/providers";
 import { collapseVariantId, stripThinkingVariantSuffix } from "@oh-my-pi/pi-catalog/compat/taxonomy";
+import {
+	FIREWORKS_ULTRAFAST_MODEL_ID,
+	FIREWORKS_ULTRAFAST_PROVIDER,
+	fireworksUltraFastModel,
+} from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { modelMatchesHost } from "@oh-my-pi/pi-catalog/hosts";
 import { buildModelProviderPriorityRank } from "@oh-my-pi/pi-catalog/identity";
 import {
@@ -2021,6 +2026,11 @@ export function resolveSessionModelSelector(
 	modelRegistry: ModelRegistry,
 	selector: string,
 ): { model: Model<Api>; thinkingLevel?: ConfiguredThinkingLevel } | undefined {
+	// A transcript that was on the pinned Fireworks Ultra-fast route stays on it, signed in or not: the session
+	// then refuses every send until the owner confirms again, where a fallback would answer on another model.
+	if (selector.split(":", 1)[0] === `${FIREWORKS_ULTRAFAST_PROVIDER}/${FIREWORKS_ULTRAFAST_MODEL_ID}`) {
+		return { model: fireworksUltraFastModel() };
+	}
 	const resolved = resolveRoutedModelSelector(modelRegistry, selector);
 	if (!resolved) return undefined;
 	// A runner kind such as web/exa (`search`, api `web-search`) has no chat transport:
