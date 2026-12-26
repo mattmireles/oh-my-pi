@@ -3232,6 +3232,16 @@
 				"hostExec": {
 					"type": "integer",
 					"description": "Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers."
+				},
+				"remoteChild": {
+					"type": "integer",
+					"description": "Managed children on another Mac; idle until the host's `enabled` reply names it."
+				},
+				"delegation": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {},
+					"description": "Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries."
 				}
 			},
 			"required": [
@@ -5701,6 +5711,16 @@
 					"type": "integer",
 					"description": "Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers."
 				},
+				"remoteChild": {
+					"type": "integer",
+					"description": "Managed children on another Mac; idle until the host's `enabled` reply names it."
+				},
+				"delegation": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {},
+					"description": "Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries."
+				},
 				"sessionId": {
 					"type": "string",
 					"description": "The execution root's native id, not the shard envelope id."
@@ -7224,7 +7244,10 @@
 						"inventory",
 						"prepare",
 						"run",
-						"cancel"
+						"cancel",
+						"place",
+						"child",
+						"reconcile"
 					],
 					"type": "string"
 				},
@@ -7232,7 +7255,11 @@
 					"type": "string"
 				},
 				"harness": {
-					"const": "antigravity"
+					"enum": [
+						"antigravity",
+						"omp"
+					],
+					"type": "string"
 				},
 				"targetId": {
 					"type": "string"
@@ -7297,6 +7324,30 @@
 				},
 				"maxRuntimeMs": {
 					"type": "integer"
+				},
+				"base": {
+					"type": "string",
+					"description": "`place`: commit the child would start from."
+				},
+				"subdir": {
+					"type": "string"
+				},
+				"images": {
+					"type": "boolean"
+				},
+				"grant": {
+					"type": "string",
+					"description": "`child`: exact JSON grant; `digest` is the SHA-256 of these bytes."
+				},
+				"digest": {
+					"type": "string"
+				},
+				"payload": {
+					"type": "string"
+				},
+				"attachments": {
+					"type": "array",
+					"items": {}
 				}
 			},
 			"required": [
@@ -7304,7 +7355,7 @@
 				"id",
 				"op"
 			],
-			"description": "Host-executed cross-engine subagent request (Plan 094)."
+			"description": "Host-executed or host-placed subagent request (Plans 094 and 080G)."
 		},
 		"HostExecReply": {
 			"type": "object",
@@ -7321,12 +7372,50 @@
 						"offered",
 						"prepared",
 						"started",
-						"terminal"
+						"terminal",
+						"placed",
+						"child_admitted",
+						"child_started",
+						"child_ended"
 					],
 					"type": "string"
 				},
 				"hostExec": {
 					"type": "integer"
+				},
+				"remoteChild": {
+					"type": "integer",
+					"description": "`enabled`: the host can place children on another Mac."
+				},
+				"placement": {
+					"enum": [
+						"local",
+						"remote",
+						"refused"
+					],
+					"type": "string"
+				},
+				"host": {
+					"type": "string"
+				},
+				"repository": {
+					"type": "string"
+				},
+				"digest": {
+					"type": "string"
+				},
+				"admission": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {}
+				},
+				"sessionId": {
+					"type": "string"
+				},
+				"outcome": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {}
 				},
 				"capToken": {
 					"type": "string"
@@ -7389,7 +7478,7 @@
 				"id",
 				"state"
 			],
-			"description": "Host reply for a host-executed cross-engine subagent request (Plan 094)."
+			"description": "Host reply for a host-executed or host-placed subagent request (Plans 094 and 080G)."
 		},
 		"RpcHostRequest": {
 			"anyOf": [

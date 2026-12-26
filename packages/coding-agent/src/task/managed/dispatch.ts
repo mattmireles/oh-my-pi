@@ -38,6 +38,7 @@ import {
 	PolicyProtocolError,
 	runReconciledPolicyOperation,
 } from "./policy";
+import { authorizeGrantedChild, type PlaceableChild, placeManagedChildren, retireLateRemote } from "./remote-child";
 import { type ManagedRoot, managedRootFor } from "./roots";
 import { strictReadOnlyViolation } from "../write-policy";
 import {
@@ -240,9 +241,9 @@ export async function settleHolds(
 
 /** A released item that will never run: its holds settle `refused-pre-spend` and its row claims go back. */
 export async function discardPreparedSpawn(prepared: PreparedManagedSpawn): Promise<void> {
-	if (prepared.authorization.kind === "route" && prepared.authorization.hostExec) {
-		const key = prepared.authorization.hostExec.requestKey;
-		prepared.root.hostExec?.cancel(key, key);
+	if (prepared.authorization.kind === "route") {
+		const key = (prepared.authorization.remote ?? prepared.authorization.hostExec)?.requestKey;
+		if (key) prepared.root.hostExec?.cancel(key, key);
 	}
 	// The journal decides whether this attempt is still the live one: a phase that already ended it owns its holds.
 	const attempt = prepared.attempt;
@@ -271,6 +272,19 @@ export async function finishManagedSpawn(
 	const { authorization, attempt, root } = prepared;
 	if (authorization.kind !== "route") return undefined;
 	const { result } = outcome;
+	if (result?.unconfirmed) {
+		// The child may still run elsewhere: the reservation is spent, and the attempt keeps its rows until
+		// the host proves its end (`./remote-child`) or the owner rebinds the phase.
+		if (attempt) {
+			root.journal.abandonRemote(attempt.id);
+			// The journal alone claims the rows from here, so ending the attempt there is all that frees them.
+			prepared.releaseRows();
+		}
+		await settleHolds(root, authorization, "spent");
+		// After the one charge: an end already in hand must not free the rows before it.
+		if (attempt) void retireLateRemote(root, attempt.id);
+		return managedResultBlock(authorization, "unverified", result, true);
+	}
 	const verdict = result
 		? judgeServing(authorization, result)
 		: { state: "failed" as const, reason: outcome.failure ?? "the attempt ended without a result" };
@@ -437,6 +451,10 @@ async function dispatchDecisions(
 	signal: AbortSignal | undefined,
 ): Promise<ManagedRouteAuthorization[]> {
 	const task = root.tasks.get(context.call);
+	if (task?.grant) {
+		task.check();
+		return authorizeGrantedChild(task.grant, context);
+	}
 	const policy = root.argv();
 	// Preserve the v2 body. An older CLI cannot parse the paired launch flags,
 	// even if the installed binary changed after the host capability probe.
@@ -676,8 +694,14 @@ async function prepare(
 				const policy = policies[index]!;
 				let offers = offersByAgent.get(policy.agentName);
 				if (!offers) {
-					offers = await buildAgentOffers(session, policy, root.protocol === 2);
+					// One inventory answers every item of an agent, so one item with images narrows it for all of them.
+					const images = routeIndexes.some(
+						i => policies[i]!.agentName === policy.agentName && specs[i]!.request.images?.length,
+					);
+					offers = await buildAgentOffers(session, policy, root.protocol === 2, images);
 					const allEligibleForHost =
+						// The native Antigravity bridge carries text only.
+						!images &&
 						hostInventory !== undefined &&
 						hostInventory.offers.length > 0 &&
 						routeIndexes
@@ -902,7 +926,8 @@ async function prepare(
 			const hasPinnedOverride =
 				request.perCallModel !== undefined ||
 				root.tasks.get(call)?.itemOverrides?.[Number(item)]?.model !== undefined;
-			if (previous.kind !== "route" || !previous.retry || hasPinnedOverride) continue;
+			// A target settles each grant once; a refused remote child starts over as new work.
+			if (previous.kind !== "route" || !previous.retry || previous.remote || hasPinnedOverride) continue;
 			const approved = retry?.approved ?? approval(ready.policy);
 			ready.replace = async signal => {
 				if (root.bindings.get(cwd) !== binding || cwd !== session.cwd)
@@ -946,7 +971,8 @@ async function releaseSpawns(args: {
 	specs: readonly ManagedSpawnSpec[];
 	policies: EffectiveSubagentPolicy[];
 	authorizations: ManagedAuthorization[];
-	attempts: ReadonlyArray<ManagedAttempt | undefined>;
+	/** Placement adds an attempt for each child that leaves this Mac without one. */
+	attempts: Array<ManagedAttempt | undefined>;
 	rowRelease: (index: number) => () => void;
 	deps: ManagedPreparationDeps;
 	retry?: Replacement;
@@ -1024,13 +1050,14 @@ async function releaseSpawns(args: {
 			...(attempts[index] ? { attempt: attempts[index] } : {}),
 		});
 	}
+	await placeChildren(root, session, resolved, prepared, attempts, signal);
 	// Prepare-all-before-spend barrier: every native Antigravity target must prepare cleanly before
 	// any item in the batch (OMP or Gemini) is released to spend.
 	const preparedHostKeys: string[] = [];
 	try {
 		for (const item of prepared) {
 			const auth = item.authorization;
-			if (auth.kind !== "route" || auth.harness !== "antigravity" || !auth.hostExec) continue;
+			if (auth.kind !== "route" || auth.harness !== "antigravity" || auth.remote || !auth.hostExec) continue;
 			if (!root.hostExec?.isEnabled) {
 				throw new ManagedRoutingError("Host execution disconnected before native target preparation.");
 			}
@@ -1059,12 +1086,74 @@ async function releaseSpawns(args: {
 			preparedHostKeys.push(auth.hostExec.requestKey);
 		}
 	} catch (error) {
+		for (const { authorization } of prepared) {
+			if (authorization.kind === "route" && authorization.remote) preparedHostKeys.push(authorization.remote.requestKey);
+		}
 		for (const key of preparedHostKeys) {
 			root.hostExec?.cancel(key, key);
 		}
 		throw error;
 	}
 	return prepared;
+}
+
+/**
+ * Offer every authorized child to the host for another Mac and bind what it accepts. Runs once all
+ * routes, rows and hooks are settled and before anything local is prepared. A child that leaves is
+ * always a journaled attempt, so a lost reply survives a restart even outside a plan phase.
+ */
+async function placeChildren(
+	root: ManagedRoot,
+	session: ToolSession,
+	resolved: ReadonlyArray<{ request: StructuredSubagentRequest }>,
+	prepared: PreparedManagedSpawn[],
+	attempts: Array<ManagedAttempt | undefined>,
+	signal: AbortSignal | undefined,
+): Promise<void> {
+	if (root.protocol !== 2 || !root.hostExec?.remote) return;
+	const indexes: number[] = [];
+	const children: PlaceableChild[] = [];
+	for (const [index, { authorization, policy }] of prepared.entries()) {
+		// A granted child is already on its Mac.
+		if (authorization.kind !== "route" || root.tasks.get(authorization.call)?.grant) continue;
+		indexes.push(index);
+		children.push({ request: resolved[index]!.request, policy, authorization });
+	}
+	const placements = await placeManagedChildren(root, session, children, signal);
+	for (const [position, remote] of placements.entries()) {
+		if (!remote) continue;
+		const index = indexes[position]!;
+		const item = prepared[index]!;
+		const { hostExec: _local, ...authorization } = item.authorization as ManagedRouteAuthorization;
+		let attempt = attempts[index];
+		if (!attempt) {
+			attempt = root.journal.beginAttempt({
+				taskDigest: remote.requestKey,
+				rows: [],
+				call: authorization.call,
+				item: authorization.item,
+				agent: authorization.agent,
+				authorization,
+			});
+			attempts[index] = attempt;
+		}
+		item.attempt = attempt;
+		item.authorization = { ...authorization, journalAttempt: attempt.id, remote };
+	}
+}
+
+/** Reservation settlement for a remote child whose end was read back later. */
+export async function settleRecoveredHolds(
+	root: ManagedRoot,
+	attempt: Pick<ManagedAttempt, "holds">,
+	spendPossible: boolean,
+): Promise<void> {
+	await settleHoldIds(
+		root,
+		attempt.holds,
+		spendPossible ? "spent" : "refused-pre-spend",
+		spendPossible ? undefined : { notLaunched: true },
+	);
 }
 
 /**
@@ -1106,6 +1195,7 @@ export async function reauthorizeManagedChild(args: {
 			candidate.pool === prior.pool &&
 			(prior.level === undefined ? candidate.levels.length === 0 : candidate.levels.includes(prior.level)),
 	);
+	// The new turn runs on the same Mac, whose offer the target proves again itself.
 	if (!offer) {
 		throw new ManagedRoutingError(
 			`Subagent ${childId}'s route ${authorizedSelector(prior)} no longer qualifies (grants, effort ceiling or account changed); start a fresh task.`,
@@ -1143,6 +1233,7 @@ export async function reauthorizeManagedChild(args: {
 		await settleHolds(root, authorization!, "refused-pre-spend", { notLaunched: true });
 		throw new ManagedRoutingError("A continuation requires the unchanged model and effort, without retry.");
 	}
-	root.children.set(childId, authorization!);
-	return authorization!;
+	const next = prior.remote ? { ...authorization!, remote: prior.remote } : authorization!;
+	root.children.set(childId, next);
+	return next;
 }

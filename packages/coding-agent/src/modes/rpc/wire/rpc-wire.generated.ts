@@ -641,6 +641,10 @@ export interface SessionState {
 	loop?: LoopState | null;
 	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */
 	hostExec?: number;
+	/** Managed children on another Mac; idle until the host's `enabled` reply names it. */
+	remoteChild?: number;
+	/** Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries. */
+	delegation?: Record<string, unknown>;
 }
 
 export interface PublishedShellJob {
@@ -1420,6 +1424,10 @@ export interface ReadyEvent {
 	managedTasks?: number;
 	/** Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers. */
 	hostExec?: number;
+	/** Managed children on another Mac; idle until the host's `enabled` reply names it. */
+	remoteChild?: number;
+	/** Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries. */
+	delegation?: Record<string, unknown>;
 	/** The execution root's native id, not the shard envelope id. */
 	sessionId?: string;
 	/** Private journal of the execution root. */
@@ -1904,13 +1912,13 @@ export interface HostUriResult {
 	error?: string;
 }
 
-/** Host-executed cross-engine subagent request (Plan 094). */
+/** Host-executed or host-placed subagent request (Plans 094 and 080G). */
 export interface HostExecRequest {
 	type: "host_exec_request";
 	id: string;
-	op: "inventory" | "prepare" | "run" | "cancel";
+	op: "inventory" | "prepare" | "run" | "cancel" | "place" | "child" | "reconcile";
 	capToken?: string;
-	harness?: "antigravity";
+	harness?: "antigravity" | "omp";
 	targetId?: string;
 	requestKey?: string;
 	childId?: string;
@@ -1929,14 +1937,32 @@ export interface HostExecRequest {
 	reviewPaths?: string[];
 	prompt?: string;
 	maxRuntimeMs?: number;
+	/** `place`: commit the child would start from. */
+	base?: string;
+	subdir?: string;
+	images?: boolean;
+	/** `child`: exact JSON grant; `digest` is the SHA-256 of these bytes. */
+	grant?: string;
+	digest?: string;
+	payload?: string;
+	attachments?: unknown[];
 }
 
-/** Host reply for a host-executed cross-engine subagent request (Plan 094). */
+/** Host reply for a host-executed or host-placed subagent request (Plans 094 and 080G). */
 export interface HostExecReply {
 	type: "host_exec_reply";
 	id: string;
-	state: "enabled" | "offered" | "prepared" | "started" | "terminal";
+	state: "enabled" | "offered" | "prepared" | "started" | "terminal" | "placed" | "child_admitted" | "child_started" | "child_ended";
 	hostExec?: number;
+	/** `enabled`: the host can place children on another Mac. */
+	remoteChild?: number;
+	placement?: "local" | "remote" | "refused";
+	host?: string;
+	repository?: string;
+	digest?: string;
+	admission?: Record<string, unknown>;
+	sessionId?: string;
+	outcome?: Record<string, unknown>;
 	capToken?: string;
 	offers?: unknown[];
 	ok?: boolean;

@@ -77,7 +77,8 @@ function composeHostExecPrompt(options: ExecutorOptions, readOnly: boolean, effe
 	return parts.join("\n\n");
 }
 
-function baseFailure(options: ExecutorOptions, startedAt: number, error: string, aborted = false): SingleResult {
+/** The result of a child that never produced one. */
+export function baseFailure(options: ExecutorOptions, startedAt: number, error: string, aborted = false): SingleResult {
 	return {
 		index: options.index,
 		id: options.id,

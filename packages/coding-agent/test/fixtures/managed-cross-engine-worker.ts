@@ -11,6 +11,9 @@ import { asGlobalFetch } from "../helpers/fetch-mock";
 const [endpoint, ...args] = process.argv.slice(2);
 const keyOnly = args[0] === "--fixture-key-only";
 if (keyOnly) args.shift();
+/** The vision-capable variant, for children that receive images. */
+const vision = args[0] === "--fixture-vision";
+if (vision) args.shift();
 if (!endpoint || new URL(endpoint).hostname !== "127.0.0.1") throw new Error("Expected an isolated test endpoint.");
 const baseUrl = new URL(endpoint).origin;
 const nativeFetch = globalThis.fetch;
@@ -26,7 +29,7 @@ const model = buildModel({
 	provider: keyOnly ? "lunaroute" : "anthropic",
 	api: "anthropic-messages",
 	baseUrl,
-	input: ["text"],
+	input: vision ? ["text", "image"] : ["text"],
 	reasoning: true,
 	thinking: { mode: "effort", efforts: [Effort.Low, Effort.Medium] },
 	contextWindow: 128000,

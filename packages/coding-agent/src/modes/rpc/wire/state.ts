@@ -248,6 +248,11 @@ export const stateDefs = {
 			"number.integer",
 			"Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.",
 		),
+		"remoteChild?": doc(
+			"number.integer",
+			"Managed children on another Mac; idle until the host's `enabled` reply names it.",
+		),
+		"delegation?": doc(JSON_OBJECT, "Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries."),
 	},
 
 	PublishedShellJob: {

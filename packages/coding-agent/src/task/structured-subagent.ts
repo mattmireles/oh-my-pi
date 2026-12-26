@@ -7,6 +7,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import path from "node:path";
+import type { ImageContent } from "@oh-my-pi/pi-ai";
 import { prompt, Snowflake } from "@oh-my-pi/pi-utils";
 import { shortenPath } from "../utils/render-utils";
 import { modelKind } from "@oh-my-pi/pi-catalog/types";
@@ -116,7 +117,9 @@ import { ManagedRoutingError } from "./managed/policy";
 import { managedResultBlock } from "./managed/evidence";
 import { type ManagedRoot, managedRootFor } from "./managed/roots";
 import { validateNativeAgyStructuredOutput } from "./managed/host-exec-runner";
+import { withReferencedImages } from "./managed/remote-child";
 import { type ManagedHarness, type ManagedRouteAuthorization, SPECIALIST_AGENTS } from "./managed/types";
+import { runRemoteAgent } from "./remote-agent";
 import { strictReadOnlyViolation } from "./write-policy";
 
 /** A selected schema paired with its source and enforcement mode. */
@@ -209,6 +212,23 @@ export interface StructuredSubagentRequest {
 	enableIrc?: boolean;
 	/** `0` disables executor wall-clock timeout. Undefined inherits settings. */
 	maxRuntimeMs?: number;
+	/**
+	 * The child needs only the last commit: this checkout's uncommitted changes do not keep it on this Mac.
+	 * A waiver of that one dependency, never permission (`./managed/remote-child`).
+	 */
+	independent?: boolean;
+	/** Set on a preflight whose {@link customTools} are built only when the child runs. */
+	usesSessionTools?: boolean;
+	/** Original images of the initial prompt; `$$IMG1$$` references in the assignment fill it when absent. */
+	images?: ImageContent[];
+	/** A child another Mac's parent granted (`modes/rpc/rpc-remote-child`): runs here exactly as resolved there. */
+	granted?: {
+		/** The parent's role definition, in place of whatever this Mac has under that name. */
+		agent: AgentDefinition;
+		plan?: { path: string; content: string };
+		/** Cleanup that may still write files after the result; the caller captures changes only once it ends. */
+		onCleanupDeferred: (completion: Promise<void>) => void;
+	};
 	/** Kernel-defined tools explicitly exposed to this child. */
 	customTools?: CustomTool[];
 	/** Workpool items accepted by the child yield tool during this turn. */
@@ -553,7 +573,7 @@ export async function resolveEffectiveSubagentPolicy(
 	const discovery = await discoverAgentsShared(request.session.cwd, request.session.effectiveExtensionRoots?.());
 	const sessionAgents = request.session.getSessionAgents?.() ?? [];
 	const agents = [...discovery.agents, ...sessionAgents];
-	const agent = getAgent(agents, agentName);
+	const agent = request.granted?.agent ?? getAgent(agents, agentName);
 	if (!agent) {
 		const available = agents.map(candidate => candidate.name).join(", ") || "none";
 		const searched = discovery.searchedDirs?.map(dir => shortenPath(dir)).join(", ") || "none";
@@ -761,6 +781,15 @@ async function applySpawnHook(
 	return { ...policy, modelOverride: replacement, modelRoute: spawnResult.note };
 }
 
+/** The request with the images its host or its own text attached to it. */
+function boundImages(request: StructuredSubagentRequest): StructuredSubagentRequest {
+	const images =
+		request.parentToolCallId === undefined
+			? undefined
+			: managedRootFor(request.session)?.tasks.get(request.parentToolCallId)?.images;
+	return images?.length ? { ...request, images } : withReferencedImages(request);
+}
+
 /**
  * Run the managed batch barrier for one call (see `./managed/dispatch`). Throws a
  * {@link StructuredSubagentError} of kind `preflight` when the call is refused; nothing was released.
@@ -775,6 +804,7 @@ export async function prepareManagedSubagents(args: {
 	try {
 		return await prepareManagedSpawns({
 			...args,
+			specs: args.specs.map(spec => ({ ...spec, request: boundImages(spec.request) })),
 			deps: { resolve: resolveEffectiveSubagentPolicy, runHook: applySpawnHook },
 		});
 	} catch (error) {
@@ -962,6 +992,7 @@ export function buildExecutorOptions(
 		parentThinkingLevel: policy.userTaggedEffort ? undefined : session.getThinkingLevel?.(),
 		effort: policy.effort,
 		solutionSpace: request.solutionSpace?.trim() || undefined,
+		images: request.images,
 		...(policy.schema.source === "none"
 			? {}
 			: {
@@ -1201,8 +1232,9 @@ function describeSalvagedWork(result: SingleResult): string {
  * lease or child dispatch; callers keep responsibility for their result text.
  */
 export async function runStructuredSubagent(
-	spawnRequest: StructuredSubagentRequest,
+	callerRequest: StructuredSubagentRequest,
 ): Promise<StructuredSubagentResult> {
+	const spawnRequest = boundImages(callerRequest);
 	// In a managed tree every child runs on an authorization: the caller's batch barrier
 	// prepared it, or this call dispatches alone before anything is leased.
 	const managedRoot = managedRootFor(spawnRequest.session);
@@ -1253,6 +1285,7 @@ export async function runStructuredSubagent(
 			throw new ManagedRoutingError("This attempt cannot be replaced.");
 		ended = true;
 		stopRenewal?.();
+		stopRenewal = undefined;
 		if (managed.attempt) managed.root.forgetRevocation(managed.attempt.id);
 		managed.root.children.delete(id);
 		managed = await replaceRejectedSpawn(managed, child, reason, signal);
@@ -1284,6 +1317,9 @@ export async function runStructuredSubagent(
 		if (managed?.attempt) managed.root.forgetRevocation(managed.attempt.id);
 		return finishManagedSpawn(managed, { spendPossible, result, failure });
 	};
+	// Another Mac may clone and wait for memory first: its reservation must not look abandoned meanwhile.
+	if (managed?.authorization.kind === "route" && managed.authorization.remote)
+		stopRenewal = renewHoldsWhileLive(managed.root, managed.authorization);
 	try {
 		const done = await runPreparedSubagent(request, managed, {
 			...(managed?.replace
@@ -1293,8 +1329,11 @@ export async function runStructuredSubagent(
 				if (spendPossible) return;
 				spendPossible = true;
 				if (!managed) return;
-				if (managed.attempt) managed.root.journal.markSpent(managed.attempt.id);
-				stopRenewal = renewHoldsWhileLive(managed.root, managed.authorization);
+				if (managed.attempt) {
+					managed.root.journal.markSpent(managed.attempt.id);
+					managed.root.tasks.get(managed.attempt.call)?.dispatched?.();
+				}
+				stopRenewal ??= renewHoldsWhileLive(managed.root, managed.authorization);
 			},
 		});
 		const block = await finish(done.result);
@@ -1376,13 +1415,14 @@ async function runPreparedSubagent(
 		}
 		baseOptions.onCleanupDeferred = completion => {
 			deferredCleanup = completion;
+			request.granted?.onCleanupDeferred(completion);
 		};
 		promptCacheMember = request.session.promptCacheFanout?.join();
 		baseOptions.promptCacheMember = promptCacheMember;
 		// A kept-alive agent's lifecycle calls this when it finally releases the agent (or at once when it
 		// does not keep it), so its transcript outlives the delivered result for as long as it can be revived.
 		if (temporaryHolds) baseOptions.onRelease = temporaryHolds.releaseAgent;
-		baseOptions.planReference = await loadPlanReference(request, policy);
+		baseOptions.planReference = request.granted ? request.granted.plan : await loadPlanReference(request, policy);
 		if (managed?.root.executionOnly) request.signal?.throwIfAborted();
 		let isolationContext: IsolationContext | null = null;
 		if (policy.isIsolated) {
@@ -1409,7 +1449,14 @@ async function runPreparedSubagent(
 				: undefined;
 		let result: SingleResult;
 		try {
-			if (!isolationContext) {
+			if (managed?.authorization.kind === "route" && managed.authorization.remote) {
+				// Placed on another Mac: no local copy, worktree or worker is ever opened for it.
+				result = await runRemoteAgent({
+					turn: { root: managed.root, authorization: managed.authorization, options: baseOptions, request, policy },
+					reauthorize: reauthorizeManagedSubagent,
+				});
+				onSubprocessResult?.(result);
+			} else if (!isolationContext) {
 				result = await runSubprocess(baseOptions);
 				onSubprocessResult?.(result);
 			} else {

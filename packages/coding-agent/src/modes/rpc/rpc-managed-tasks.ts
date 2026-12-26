@@ -11,6 +11,7 @@ import { ChangeJournal, type ChangeRecord } from "../../commit/selective/journal
 import { draftFor } from "../../commit/selective/prelude-definition";
 import { cfgOffline } from "../../config/auxiliary-model-policy";
 import { MAIN_AGENT_ID } from "../../registry/agent-registry";
+import type { ImageContent } from "@oh-my-pi/pi-ai";
 import type { AgentSession } from "../../session/agent-session";
 import { executeBeginPlanPhase } from "../../task/managed/begin-plan-phase";
 import { assertNoRouteTrailer, commitManagedPhase } from "../../task/managed/commit-gate";
@@ -28,6 +29,7 @@ import {
 	writePolicyRefusal,
 	type WritePolicy,
 } from "../../task/write-policy";
+import { REMOTE_CHILD_IMAGE_MIMES, REMOTE_CHILD_LIMITS } from "./remote-child";
 import type {
 	RpcImportExternalFileChangesResult,
 	RpcManagedPlanArmingProof,
@@ -70,7 +72,7 @@ const isPositiveSafeInt = (value: unknown): value is number =>
 const isSha256Hex = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
 // Never expose `replaces`, `continuation`, or `rebind` to the caller/model.
-const ALLOWED_ITEM_KEYS = new Set(["agent", "effort", "isolated", "model", "rows", "solutionSpace", "task", "taskClass"]);
+const ALLOWED_ITEM_KEYS = new Set(["agent", "effort", "independent", "isolated", "model", "rows", "solutionSpace", "task", "taskClass"]);
 const ALLOWED_EFFORTS = new Set(["low", "medium", "high", "max"]);
 const ALLOWED_PROOF_KEYS = new Set([
 	"canonicalCheckout",
@@ -260,6 +262,7 @@ function digestOf(params: unknown): string {
 			!nonempty(item.agent) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(item.agent) ||
 			!nonempty(item.solutionSpace) || !nonempty(item.task) ||
 			(item.isolated !== undefined && typeof item.isolated !== "boolean") ||
+			(item.independent !== undefined && typeof item.independent !== "boolean") ||
 			(item.rows !== undefined && !isStrictlyAscendingRows(item.rows)) ||
 			(item.taskClass !== undefined && !nonempty(item.taskClass)) ||
 			(item.model !== undefined && !nonempty(item.model)) ||
@@ -272,6 +275,7 @@ function digestOf(params: unknown): string {
 		"agent",
 		"context",
 		"effort",
+		"independent",
 		"isolated",
 		"model",
 		"rows",
@@ -296,8 +300,9 @@ function readPrivateBytes(file: string, maxBytes: number): Buffer {
 	}
 }
 
-function readPrivate(file: string): string {
-	return readPrivateBytes(file, MAX_RESULT_BYTES).toString("utf8");
+/** A host- or root-written record only this user can read. */
+export function readPrivate(file: string, maxBytes = MAX_RESULT_BYTES): string {
+	return readPrivateBytes(file, maxBytes).toString("utf8");
 }
 
 function readPlanBytes(checkoutRoot: string, planPath: string): Buffer {
@@ -317,8 +322,30 @@ function readPlanBytes(checkoutRoot: string, planPath: string): Buffer {
 	}
 }
 
+/**
+ * Original images the host attached to a batch, in the order its binding lists their hashes. The binding is the
+ * authority: extra, missing or altered bytes refuse the batch.
+ */
+function boundAttachments(attachments: unknown, bound: unknown): ImageContent[] {
+	if (attachments === undefined && bound === undefined) return [];
+	const { attachments: maxImages, attachmentBytes } = REMOTE_CHILD_LIMITS;
+	if (
+		!Array.isArray(attachments) || !Array.isArray(bound) || attachments.length !== bound.length ||
+		attachments.length > maxImages
+	) throw new Error("Managed task images do not match their binding.");
+	return attachments.map((image, index) => {
+		if (
+			!isRecord(image) || !exact(image, ["mimeType", "data"]) || typeof image.data !== "string" ||
+			typeof image.mimeType !== "string" || !REMOTE_CHILD_IMAGE_MIMES.has(image.mimeType) ||
+			image.data.length > Math.ceil(attachmentBytes / 3) * 4 ||
+			sha256(Buffer.from(image.data, "base64")) !== bound[index]
+		) throw new Error("Managed task images do not match their binding.");
+		return { type: "image", mimeType: image.mimeType, data: image.data };
+	});
+}
+
 /** Exclusive creation is the no-replay boundary across processes. A torn write blocks reuse. */
-function record(file: string, bytes: string): boolean {
+export function record(file: string, bytes: string): boolean {
 	let fd: number;
 	try {
 		fd = fs.openSync(file, "wx", 0o600);
@@ -503,7 +530,12 @@ export class RpcManagedTasks {
 			const start = frame.type === "start_managed_task";
 			if (
 				this.#closed || !this.#reported || (!start && frame.type !== "cancel_managed_task") ||
-				!exact(frame, start ? ["type", "id", "handle", "toolCallId", "params"] : ["type", "id", "handle", "toolCallId"]) ||
+				!exact(
+					frame,
+					start
+						? ["type", "id", "handle", "toolCallId", "params", ...("attachments" in frame ? ["attachments"] : [])]
+						: ["type", "id", "handle", "toolCallId"],
+				) ||
 				!nonempty(frame.id) || typeof frame.handle !== "string" || !/^[a-f0-9]{64}$/.test(frame.handle) ||
 				typeof frame.toolCallId !== "string" || !/^call_[A-Za-z0-9_-]{1,256}$/.test(frame.toolCallId)
 			) throw new Error("Invalid host request.");
@@ -1365,6 +1397,7 @@ export class RpcManagedTasks {
 			return;
 		}
 		const { params } = command;
+		const images = boundAttachments(command.attachments, call.attachments);
 		const digest = digestOf(params);
 		if (digest !== call.digest) throw new Error("Conflicting managed task.");
 		if (this.#root.writePolicy === "read-only-strict") {
@@ -1376,12 +1409,13 @@ export class RpcManagedTasks {
 		}
 		const toolParams: RpcManagedTaskParams = {
 			context: params.context,
-			tasks: params.tasks.map(({ agent, task, solutionSpace, rows, isolated }) => ({
+			tasks: params.tasks.map(({ agent, task, solutionSpace, rows, isolated, independent }) => ({
 				agent,
 				task,
 				solutionSpace,
 				...(rows !== undefined ? { rows } : {}),
 				...(isolated !== undefined ? { isolated } : {}),
+				...(independent !== undefined ? { independent } : {}),
 			})),
 		};
 		const toolDigest = digestOf(toolParams);
@@ -1426,6 +1460,7 @@ export class RpcManagedTasks {
 			digest,
 			allowChatModelPins: call.allowChatModelPins,
 			itemOverrides,
+			...(images.length > 0 ? { images } : {}),
 			check,
 			consume: actual => {
 				check();
@@ -1507,9 +1542,12 @@ export class RpcManagedTasks {
 			if (!tool || this.#session.getToolByName("task") !== this.#root.nativeTask) return frame;
 			const result = await tool.execute(key.handle, params, signal);
 			const details = result.details;
+			// A child on another Mac that never proved its end is unknown, not failed: nothing may rerun it.
+			const unconfirmed = isTaskToolDetails(details) && details.results.some(item => item.unconfirmed);
 			frame.results = [...receipts.values()].sort((a, b) => a.index - b.index);
 			if (frame.results.some(item => item.managed.state === "cancelled") ||
 				(isTaskToolDetails(details) && details.results.some(item => item.aborted))) frame.status = "cancelled";
+			else if (unconfirmed) frame.status = "interrupted";
 			else if (
 				!result.isError && isTaskToolDetails(details) && details.results.length === count && receipts.size === count &&
 				frame.results.every((item, i) => item.index === i && item.managed.state === "verified" && details.results[i]?.id === item.id)

@@ -42,6 +42,30 @@ export interface ManagedHostExecBinding {
 }
 
 /**
+ * One child the host placed on another Mac (`remoteChild: 1`, `./remote-child`). Attached by the engine
+ * after the policy decided; the policy never sees it.
+ */
+export interface ManagedRemoteBinding {
+	requestKey: string;
+	host: string;
+	repository: string;
+	/** Commit and directory the child starts from. */
+	base: string;
+	subdir: string;
+	/** Spellings of the parent's repository root its assignment may use; the target maps each to its own. */
+	repoRoots: string[];
+	/** Last grant sent for this child, once one was. */
+	grant?: { digest: string; generation: number };
+	/** Native session its first turn started; every later frame and revival must name the same one. */
+	sessionId?: string;
+	/**
+	 * Subscription pool the target proved for this route (`null` = it proved none). Pool tokens are
+	 * local to one installation, so the parent's own `pool` can never match what a target served.
+	 */
+	pool?: string | null;
+}
+
+/**
  * The engine's record of one route a policy decision selected. The policy
  * names it only by the opaque `offer` id; every other field is the engine's
  * own offer, so a policy answer can never widen what the child may use.
@@ -77,6 +101,8 @@ export interface ManagedRouteAuthorization {
 	credentials?: ManagedCredentials;
 	/** Host-execution metadata for `harness: "antigravity"` items; never serialized to policy. */
 	hostExec?: ManagedHostExecBinding;
+	/** Set when the host placed this child on another Mac. */
+	remote?: ManagedRemoteBinding;
 	/**
 	 * Journal attempt of an item that claims plan rows. The send gate asks the journal whether that
 	 * attempt is still live, so a phase that ended (or replaced it) stops the child before a byte is sent.

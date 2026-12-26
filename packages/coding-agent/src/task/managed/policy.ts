@@ -10,7 +10,7 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
+import { currentShardSession, isRecord, logger } from "@oh-my-pi/pi-utils";
 import { routingProtocol } from "./policy-argv";
 
 /** A managed call the engine refuses: blocked policy, policy refusal or a violated authorization. */
@@ -72,12 +72,45 @@ export const managedPolicyLimits = { timeoutMs: 20_000, maxOutputBytes: 1 << 20,
 /** The only environment variables a policy process inherits: enough to find `$HOME` and run. */
 const POLICY_ENV_KEYS = ["HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME"] as const;
 
+/**
+ * The delegated plan scope a host launched this session with (`borg delegate-plan`, Plan 080G). Every
+ * policy operation carries all of it: the policy verifies the claim against the server and refuses a
+ * partial or forged one, so dropping a variable here would silently lift the scope.
+ */
+const DELEGATION_ENV = {
+	id: "BORG_DELEGATION_ID",
+	digest: "BORG_DELEGATION_DIGEST",
+	host: "BORG_DELEGATION_HOST",
+	reviewMode: "BORG_DELEGATION_REVIEW_MODE",
+} as const;
+
+/** Delegation scope read back in `ready` and `get_state`. */
+export type SessionDelegation = Partial<Record<keyof typeof DELEGATION_ENV, string>>;
+
+/** The calling session's delegation scope: its own shard environment, else the process's; undefined when none. */
+export function sessionDelegation(): SessionDelegation | undefined {
+	const own = currentShardSession()?.env;
+	const scope: SessionDelegation = {};
+	let present = false;
+	for (const [field, key] of Object.entries(DELEGATION_ENV) as [keyof SessionDelegation, string][]) {
+		const value = own?.[key] ?? Bun.env[key];
+		if (value === undefined) continue;
+		scope[field] = value;
+		present = true;
+	}
+	return present ? scope : undefined;
+}
+
 function policyEnv(): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const key of POLICY_ENV_KEYS) {
 		const value = Bun.env[key];
 		if (value !== undefined) env[key] = value;
 	}
+	const delegation = sessionDelegation();
+	if (delegation)
+		for (const [field, value] of Object.entries(delegation))
+			env[DELEGATION_ENV[field as keyof typeof DELEGATION_ENV]] = value;
 	return env;
 }
 

@@ -231,6 +231,8 @@ export async function buildAgentOffers(
 	session: ToolSession,
 	policy: EffectiveSubagentPolicy,
 	paired = managedRootFor(session)?.protocol === 2,
+	/** The child receives original images, which only a model that takes them on the wire can read. */
+	images = false,
 ): Promise<ManagedOffer[]> {
 	const registry = session.modelRegistry;
 	if (!registry) return [];
@@ -258,6 +260,7 @@ export async function buildAgentOffers(
 	const seen = new Set<string>();
 	for (const model of available) {
 		// An unknown dialect may use its declared ladder. A provisional ladder would require probing.
+		if (images && !sendsImageInputOnWire(model)) continue;
 		if (paired && (model.thinking?.unverified || !supportsManagedRole(policy.agentName, model))) continue;
 		if (modelKind(model) !== "chat" || Object.hasOwn(ACP_CHILD_APIS, model.api)) continue;
 		try {

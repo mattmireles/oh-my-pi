@@ -43,6 +43,8 @@ import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
 import type { RpcLoopState } from "./rpc-loop";
 import type { BtwHistoryRecord } from "../../session/btw-history";
 import type { WritePolicy } from "../../task/write-policy";
+import type { SessionDelegation } from "../../task/managed/policy";
+import type { RemoteChildImage } from "./remote-child";
 
 // ============================================================================
 // RPC Commands (stdin)
@@ -63,6 +65,7 @@ export interface RpcManagedTaskParams {
 		solutionSpace: string;
 		rows?: number[];
 		isolated?: boolean;
+		independent?: boolean;
 		taskClass?: string;
 		model?: string;
 		effort?: "low" | "medium" | "high" | "max";
@@ -202,7 +205,12 @@ export interface RpcManagedTaskKey {
 
 /** Only the host may send these on the dedicated worker's authenticated channel. */
 export type RpcManagedTaskCommand = RpcManagedTaskKey & { id: string } & (
-		| { type: "start_managed_task"; params: RpcManagedTaskParams }
+		| {
+				type: "start_managed_task";
+				params: RpcManagedTaskParams;
+				/** Original images for every item; the host's binding lists their SHA-256 in the same order. */
+				attachments?: RemoteChildImage[];
+		  }
 		| { type: "cancel_managed_task" }
 	);
 
@@ -494,6 +502,10 @@ export interface RpcSessionState {
 	loop: RpcLoopState | null;
 	/** Host-executed cross-engine subagent protocol; enabled on paired protocol 2 workers (including execution roots). */
 	hostExec?: 1;
+	/** Managed children on another Mac (`./remote-child`), on the same workers; idle until the host enables it. */
+	remoteChild?: 1;
+	/** Delegated plan scope this session was launched with; every policy operation carries it. */
+	delegation?: SessionDelegation;
 }
 
 export interface RpcAvailableSlashCommand {
@@ -1329,10 +1341,15 @@ export interface RpcHostUriResult {
 }
 
 export type {
+	RpcHostExecChildEndReply,
+	RpcHostExecChildEventReply,
+	RpcHostExecChildParams,
 	RpcHostExecDiff,
 	RpcHostExecEnabledReply,
 	RpcHostExecOffer,
 	RpcHostExecOfferedReply,
+	RpcHostExecPlacedReply,
+	RpcHostExecPlaceParams,
 	RpcHostExecPrepareParams,
 	RpcHostExecPreparedReply,
 	RpcHostExecReply,

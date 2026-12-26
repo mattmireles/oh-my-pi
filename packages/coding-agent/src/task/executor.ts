@@ -18,7 +18,7 @@ import {
 	telemetrySessionId,
 } from "@oh-my-pi/pi-agent-core";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
-import type { Api, AssistantMessageEvent, Model, ServiceTierByFamily, ToolCall, Usage } from "@oh-my-pi/pi-ai";
+import type { Api, AssistantMessageEvent, ImageContent, Model, ServiceTierByFamily, ToolCall, Usage } from "@oh-my-pi/pi-ai";
 import { SERVICE_TIER_FAMILIES } from "@oh-my-pi/pi-ai/types";
 import { isCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
@@ -613,6 +613,8 @@ export interface ExecutorOptions {
 	effort?: TaskEffort;
 	/** Caller's description of how open-ended the work is; rides the initial prompt into the child's `auto` thinking classifier. */
 	solutionSpace?: string;
+	/** Original images sent with the initial prompt. */
+	images?: ImageContent[];
 	/**
 	 * Schema used to validate the final structured completion. Its presence is
 	 * what gives the child a `yield` tool (see {@link usesYield}); without one the
@@ -3254,6 +3256,8 @@ async function driveSessionToResult(
 	options: {
 		/** Open-endedness description forwarded to the session's `auto` thinking classifier. */
 		solutionSpace?: string;
+		/** Original images of the initial prompt. */
+		images?: ImageContent[];
 		/** `false` = no `yield` tool; the final assistant message is the result. Default `true`. */
 		structured?: boolean;
 		/**
@@ -3282,7 +3286,7 @@ async function driveSessionToResult(
 		pendingJobs?: PendingJobsPolicy;
 	} = {},
 ): Promise<DriveOutcome> {
-	const { solutionSpace, onPromptBusy, restore, continuing, steps, stepReports, pendingJobs } = options;
+	const { solutionSpace, images, onPromptBusy, restore, continuing, steps, stepReports, pendingJobs } = options;
 	const handedOffJobs: HandedOffJob[] = [];
 	const structured = options.structured !== false;
 	const abortSignal = monitor.abortSignal;
@@ -3381,7 +3385,13 @@ async function driveSessionToResult(
 			for (;;) {
 				try {
 					if (restore) await awaitAbortable(session.restoreInterruptedTurn(continuing));
-					else await dispatchPrompt(task, { attribution: "agent", solutionSpace }, "initial prompt");
+					else {
+						await dispatchPrompt(
+							task,
+							{ attribution: "agent", solutionSpace, ...(images?.length ? { images } : {}) },
+							"initial prompt",
+						);
+					}
 					return;
 				} catch (error) {
 					promptAttempts++;
@@ -6790,6 +6800,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			}
 			const outcome = await driveSessionToResult(session, monitor, task, {
 				solutionSpace: options.solutionSpace,
+				images: options.images,
 				structured,
 				steps: options.steps?.length ? { prompts: options.steps, sent: 1 } : undefined,
 				stepReports: options.parentAgentId ? { from: id, to: options.parentAgentId } : undefined,

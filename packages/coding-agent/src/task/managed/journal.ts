@@ -75,6 +75,15 @@ export interface ManagedAttempt {
 	state: AttemptState;
 	served?: ServedRoute | null;
 	reason?: string;
+	/** The grant sent to another Mac: the only authority that may end this attempt once it is `unknown`. */
+	remote?: AttemptRemote;
+}
+
+/** Identity of the last grant an attempt sent to another Mac. */
+export interface AttemptRemote {
+	requestKey: string;
+	digest: string;
+	host: string;
 }
 
 export interface AttemptSettlement {
@@ -213,6 +222,11 @@ export class ManagedJournal {
 						attempt.childTranscript = data.childTranscript;
 					}
 				}
+				return;
+			}
+			case "remote": {
+				const attempt = this.#attempts.get(String(data.id));
+				if (attempt) attempt.remote = structuredClone(data.remote as AttemptRemote);
 				return;
 			}
 			case "coordinator-edited":
@@ -452,6 +466,43 @@ export class ManagedJournal {
 			...(childTranscript ? { childTranscript } : {}),
 		});
 		await this.durable();
+	}
+
+	/** Durably name the grant about to leave for another Mac, so a restart can still ask about it. */
+	async sendRemote(id: string, remote: AttemptRemote): Promise<void> {
+		const attempt = this.#attempts.get(id);
+		if (!attempt || this.#stateOf(attempt) !== "active")
+			throw new ManagedRoutingError("This attempt cannot start another child.");
+		this.#record({ k: "remote", id, remote });
+		await this.durable();
+	}
+
+	/**
+	 * This process lost a remote child it cannot prove ended. The attempt reads `unknown` from here on,
+	 * exactly as after a restart: it keeps its rows and nothing replaces it until
+	 * {@link recoverRemote} or an explicit rebind.
+	 */
+	abandonRemote(id: string): void {
+		const attempt = this.#attempts.get(id);
+		if (attempt?.state === "active" && attempt.remote) this.#live.delete(id);
+	}
+
+	/** Attempts sent to another Mac whose end this journal does not know. */
+	unconfirmedRemotes(): ManagedAttempt[] {
+		return [...this.#attempts.values()]
+			.filter(attempt => attempt.remote && this.#stateOf(attempt) === "unknown")
+			.map(attempt => ({ ...attempt, state: "unknown" as const }));
+	}
+
+	/**
+	 * End an `unknown` attempt on proof that the child of exactly `digest` ended. Its result arrived after
+	 * the parent call it belonged to, so it covers nothing: the attempt is `abandoned` and may be replaced.
+	 */
+	recoverRemote(id: string, digest: string, reason: string): boolean {
+		const attempt = this.#attempts.get(id);
+		if (!attempt || attempt.remote?.digest !== digest || this.#stateOf(attempt) !== "unknown") return false;
+		this.#record({ k: "settle", id, state: "abandoned", reason });
+		return true;
 	}
 
 	/** The child may have spent from here on. */

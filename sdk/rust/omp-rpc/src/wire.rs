@@ -3543,6 +3543,12 @@ pub struct SessionState {
 	/// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
 	#[serde(rename = "hostExec", default, skip_serializing_if = "Option::is_none")]
 	pub host_exec: Option<i64>,
+	/// Managed children on another Mac; idle until the host's `enabled` reply names it.
+	#[serde(rename = "remoteChild", default, skip_serializing_if = "Option::is_none")]
+	pub remote_child: Option<i64>,
+	/// Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub delegation: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4899,6 +4905,12 @@ pub struct ReadyEvent {
 	/// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
 	#[serde(rename = "hostExec", default, skip_serializing_if = "Option::is_none")]
 	pub host_exec: Option<i64>,
+	/// Managed children on another Mac; idle until the host's `enabled` reply names it.
+	#[serde(rename = "remoteChild", default, skip_serializing_if = "Option::is_none")]
+	pub remote_child: Option<i64>,
+	/// Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub delegation: Option<Map<String, Value>>,
 	/// The execution root's native id, not the shard envelope id.
 	#[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
 	pub session_id: Option<String>,
@@ -5738,7 +5750,7 @@ pub struct HostUriResult {
 	pub error: Option<String>,
 }
 
-/// Host-executed cross-engine subagent request (Plan 094).
+/// Host-executed or host-placed subagent request (Plans 094 and 080G).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostExecRequest {
 	pub id: String,
@@ -5746,7 +5758,7 @@ pub struct HostExecRequest {
 	#[serde(rename = "capToken", default, skip_serializing_if = "Option::is_none")]
 	pub cap_token: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub harness: Option<LitAntigravity>,
+	pub harness: Option<HostExecRequestHarness>,
 	#[serde(rename = "targetId", default, skip_serializing_if = "Option::is_none")]
 	pub target_id: Option<String>,
 	#[serde(rename = "requestKey", default, skip_serializing_if = "Option::is_none")]
@@ -5783,15 +5795,48 @@ pub struct HostExecRequest {
 	pub prompt: Option<String>,
 	#[serde(rename = "maxRuntimeMs", default, skip_serializing_if = "Option::is_none")]
 	pub max_runtime_ms: Option<i64>,
+	/// `place`: commit the child would start from.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub base: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub subdir: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub images: Option<bool>,
+	/// `child`: exact JSON grant; `digest` is the SHA-256 of these bytes.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub grant: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub digest: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub payload: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub attachments: Option<Vec<Value>>,
 }
 
-/// Host reply for a host-executed cross-engine subagent request (Plan 094).
+/// Host reply for a host-executed or host-placed subagent request (Plans 094 and 080G).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostExecReply {
 	pub id: String,
 	pub state: HostExecReplyState,
 	#[serde(rename = "hostExec", default, skip_serializing_if = "Option::is_none")]
 	pub host_exec: Option<i64>,
+	/// `enabled`: the host can place children on another Mac.
+	#[serde(rename = "remoteChild", default, skip_serializing_if = "Option::is_none")]
+	pub remote_child: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub placement: Option<HostExecReplyPlacement>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub host: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub repository: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub digest: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub admission: Option<Map<String, Value>>,
+	#[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
+	pub session_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub outcome: Option<Map<String, Value>>,
 	#[serde(rename = "capToken", default, skip_serializing_if = "Option::is_none")]
 	pub cap_token: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5825,7 +5870,7 @@ pub enum RpcHostRequest {
 	HostToolCancel(HostToolCancelRequest),
 	HostUriRequest(HostUriRequest),
 	HostUriCancel(HostUriCancelRequest),
-	/// Host-executed cross-engine subagent request (Plan 094).
+	/// Host-executed or host-placed subagent request (Plans 094 and 080G).
 	HostExecRequest(HostExecRequest),
 }
 
@@ -5875,7 +5920,7 @@ pub enum RpcInbound {
 	HostToolResult(HostToolResult),
 	/// Completes a pending host URI request.
 	HostUriResult(HostUriResult),
-	/// Host reply for a host-executed cross-engine subagent request (Plan 094).
+	/// Host reply for a host-executed or host-placed subagent request (Plans 094 and 080G).
 	HostExecReply(HostExecReply),
 }
 
@@ -7285,6 +7330,12 @@ pub enum HostExecRequestOp {
 	Run,
 	#[serde(rename = "cancel")]
 	Cancel,
+	#[serde(rename = "place")]
+	Place,
+	#[serde(rename = "child")]
+	Child,
+	#[serde(rename = "reconcile")]
+	Reconcile,
 }
 
 impl HostExecRequestOp {
@@ -7295,27 +7346,27 @@ impl HostExecRequestOp {
 			Self::Prepare => "prepare",
 			Self::Run => "run",
 			Self::Cancel => "cancel",
+			Self::Place => "place",
+			Self::Child => "child",
+			Self::Reconcile => "reconcile",
 		}
 	}
 }
 
-/// The constant `"antigravity"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct LitAntigravity;
-
-impl Serialize for LitAntigravity {
-	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-		serializer.serialize_str("antigravity")
-	}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostExecRequestHarness {
+	#[serde(rename = "antigravity")]
+	Antigravity,
+	#[serde(rename = "omp")]
+	Omp,
 }
 
-impl<'de> Deserialize<'de> for LitAntigravity {
-	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-		let value = Value::deserialize(deserializer)?;
-		if value.as_str() == Some("antigravity") {
-			Ok(Self)
-		} else {
-			Err(D::Error::custom(format!("expected \"antigravity\", got {value}")))
+impl HostExecRequestHarness {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Antigravity => "antigravity",
+			Self::Omp => "omp",
 		}
 	}
 }
@@ -7332,6 +7383,14 @@ pub enum HostExecReplyState {
 	Started,
 	#[serde(rename = "terminal")]
 	Terminal,
+	#[serde(rename = "placed")]
+	Placed,
+	#[serde(rename = "child_admitted")]
+	ChildAdmitted,
+	#[serde(rename = "child_started")]
+	ChildStarted,
+	#[serde(rename = "child_ended")]
+	ChildEnded,
 }
 
 impl HostExecReplyState {
@@ -7343,6 +7402,31 @@ impl HostExecReplyState {
 			Self::Prepared => "prepared",
 			Self::Started => "started",
 			Self::Terminal => "terminal",
+			Self::Placed => "placed",
+			Self::ChildAdmitted => "child_admitted",
+			Self::ChildStarted => "child_started",
+			Self::ChildEnded => "child_ended",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostExecReplyPlacement {
+	#[serde(rename = "local")]
+	Local,
+	#[serde(rename = "remote")]
+	Remote,
+	#[serde(rename = "refused")]
+	Refused,
+}
+
+impl HostExecReplyPlacement {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Local => "local",
+			Self::Remote => "remote",
+			Self::Refused => "refused",
 		}
 	}
 }

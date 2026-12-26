@@ -160,6 +160,7 @@ function createTaskSchema(options: {
 	perCallModel: boolean;
 	rows: boolean;
 	taskClass: boolean;
+	independent: boolean;
 }): BaseType {
 	const agent = taskAgentSchemaRule(options.defaultAgent);
 	const taskFields = options.steps ? { steps: "string[]" } : { task: "string" };
@@ -177,6 +178,7 @@ function createTaskSchema(options: {
 		// Plan rows exist only on a managed root's task tool (`./managed`).
 		...(options.rows ? { "rows?": "number.integer[]" } : {}),
 		...(options.taskClass ? { "taskClass?": "string" } : {}),
+		...(options.independent ? { "independent?": "boolean" } : {}),
 	};
 	if (options.batchEnabled) {
 		if (options.isolationEnabled) {
@@ -268,6 +270,8 @@ export function getTaskSchema(options: {
 	rows?: boolean;
 	/** Advertise per-item `taskClass` (an interactive managed root session); default off. */
 	taskClass?: boolean;
+	/** Advertise per-item `independent` (a managed root whose host can use another Mac); default off. */
+	independent?: boolean;
 }): TaskToolSchemaInstance {
 	const defaultAgent = options.defaultAgent ?? "task";
 	const effortEnabled = options.effortEnabled ?? false;
@@ -277,6 +281,7 @@ export function getTaskSchema(options: {
 	const perCallModel = options.perCallModel ?? false;
 	const rows = options.rows ?? false;
 	const taskClass = options.taskClass ?? false;
+	const independent = options.independent ?? false;
 	if (
 		defaultAgent === "task" &&
 		!effortEnabled &&
@@ -285,12 +290,13 @@ export function getTaskSchema(options: {
 		!steps &&
 		!perCallModel &&
 		!rows &&
-		!taskClass
+		!taskClass &&
+		!independent
 	) {
 		if (options.batchEnabled) return options.isolationEnabled ? taskSchemaBatch : taskSchemaBatchNoIsolation;
 		return options.isolationEnabled ? taskSchema : taskSchemaNoIsolation;
 	}
-	const key = `${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}${rows ? ":rows" : ""}${taskClass ? ":class" : ""}:${defaultAgent}`;
+	const key = `${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}${rows ? ":rows" : ""}${taskClass ? ":class" : ""}${independent ? ":independent" : ""}:${defaultAgent}`;
 	const cached = taskSchemaCache.get(key);
 	if (cached) return cached;
 	const schema = createTaskSchema({
@@ -303,6 +309,7 @@ export function getTaskSchema(options: {
 		perCallModel,
 		rows,
 		taskClass,
+		independent,
 	});
 	taskSchemaCache.set(key, schema);
 	return schema;

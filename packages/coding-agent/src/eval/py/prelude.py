@@ -1088,6 +1088,7 @@ if "__omp_prelude_loaded__" not in globals():
         schema=None,
         schema_mode=None,
         isolated=None,
+        independent=None,
         apply=None,
         merge=None,
         tools=None,
@@ -1105,6 +1106,8 @@ if "__omp_prelude_loaded__" not in globals():
             args["schemaMode"] = schema_mode
         if isolated is not None:
             args["isolated"] = bool(isolated)
+        if independent is not None:
+            args["independent"] = bool(independent)
         if apply is not None:
             args["apply"] = bool(apply)
         if merge is not None:

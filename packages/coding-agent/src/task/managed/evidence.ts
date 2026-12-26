@@ -22,6 +22,8 @@ import type {
 export type SettledResult = Pick<SingleResult, "exitCode" | "aborted" | "error"> & {
 	output?: string;
 	managedEvidence?: ManagedServedEvidence;
+	unconfirmed?: true;
+	unverified?: true;
 };
 
 /** Exact port of BorgMac's `AgyQuotaNotice` / CLI `isAgyQuotaNotice`. */
@@ -39,7 +41,9 @@ export function isAntigravityQuotaNotice(text: string): boolean {
  * served. The key-only flat-rate gateway must show no stored login at all (`pool` absent; `null` is a
  * login whose pool is unknown) on exactly the authorized route and level with no fallback.
  */
-export function servedPoolProven(grant: ManagedRouteAuthorization, served: ServedRoute): boolean {
+export function servedPoolProven(authorized: ManagedRouteAuthorization, served: ServedRoute): boolean {
+	const grant = servingGrant(authorized);
+	if (!grant) return false;
 	if (grant.pool) return served.pool === grant.pool;
 	return (
 		isFlatRateKeyOnly(grant) &&
@@ -50,6 +54,16 @@ export function servedPoolProven(grant: ManagedRouteAuthorization, served: Serve
 	);
 }
 
+/**
+ * The authorization as the Mac that served it proves it. A remote child runs on the target's login, so
+ * its evidence is judged against the pool the target admitted; without that admission nothing proves it.
+ */
+function servingGrant(grant: ManagedRouteAuthorization): ManagedRouteAuthorization | undefined {
+	if (!grant.remote) return grant;
+	if (grant.remote.pool === undefined) return undefined;
+	return { ...grant, pool: grant.remote.pool, credentials: undefined };
+}
+
 export interface ServingVerdict {
 	state: Extract<SettlementState, "verified" | "unverified" | "failed" | "cancelled">;
 	reason?: string;
@@ -57,10 +71,12 @@ export interface ServingVerdict {
 
 /** Whether `served` is exactly what `authorization` allows: route, level, pool and attestation. */
 function servedAsAuthorized(
-	authorization: ManagedRouteAuthorization,
+	authorized: ManagedRouteAuthorization,
 	served: ServedRoute,
 	result: SettledResult,
 ): string | undefined {
+	const authorization = servingGrant(authorized);
+	if (!authorization) return "the other Mac never proved an offer for this route";
 	if (served.route !== authorization.route) {
 		return `it was served on ${served.route}, not the authorized ${authorization.route}`;
 	}
@@ -113,6 +129,9 @@ function servedAsAuthorized(
 
 /** Judge one settled attempt against its authorization. */
 export function judgeServing(authorization: ManagedRouteAuthorization, result: SettledResult): ServingVerdict {
+	// Never `cancelled` or `failed`: those free the attempt, and this child may still be running.
+	if (result.unconfirmed) return { state: "unverified", reason: result.error ?? "the remote child's end is unconfirmed" };
+	if (result.unverified) return { state: "unverified", reason: result.error ?? "nothing proves what served the remote child" };
 	if (result.aborted) return { state: "cancelled", reason: "the attempt was cancelled" };
 	if (result.exitCode !== 0 || result.error !== undefined) {
 		return { state: "failed", reason: result.error ?? `the attempt exited with status ${result.exitCode}` };

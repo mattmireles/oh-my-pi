@@ -25,6 +25,7 @@ await agent(prompt, { agent?, label?, schema?, schemaMode?, isolated?, apply?, m
   - `schema` overrides agent/session schemas.
   - `{% if py %}schema_mode{% else %}schemaMode{% endif %}`: "permissive" warns after retries, "strict" fails; omitted → session setting, else "permissive".
   - `isolated` runs it in a worktree (requires `task.isolation.enabled`).
+  - `independent` declares that it needs only the last commit, not uncommitted changes, so a managed session may run it on another Mac.
   - `{% if py %}apply=False{% else %}apply: false{% endif %}` keeps its changes as patch/branch artifacts instead of applying them.
   - `{% if py %}merge=False{% else %}merge: false{% endif %}` forces patch mode, otherwise `task.isolation.merge` decides.
 {% if evalTools %}

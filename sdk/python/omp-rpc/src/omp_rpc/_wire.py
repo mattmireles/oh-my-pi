@@ -814,6 +814,10 @@ class SessionState:
     """Loop mode; null when off. `/loop` switches it."""
     host_exec: int | None = None
     """Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers."""
+    remote_child: int | None = None
+    """Managed children on another Mac; idle until the host's `enabled` reply names it."""
+    delegation: JsonObject | None = None
+    """Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1659,6 +1663,10 @@ class ReadyEvent:
     """Host-only execution protocol; absent on chat workers."""
     host_exec: int | None = None
     """Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers."""
+    remote_child: int | None = None
+    """Managed children on another Mac; idle until the host's `enabled` reply names it."""
+    delegation: JsonObject | None = None
+    """Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries."""
     session_id: str | None = None
     """The execution root's native id, not the shard envelope id."""
     session_file: str | None = None
@@ -2611,6 +2619,8 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         fireworks_ultra_fast=optional(payload, "fireworksUltraFast", decode_int, path),
         loop=defaulted(payload, "loop", nullable(parse_loop_state), path, None),
         host_exec=optional(payload, "hostExec", decode_int, path),
+        remote_child=optional(payload, "remoteChild", decode_int, path),
+        delegation=optional(payload, "delegation", decode_json_object, path),
     )
 
 
@@ -3514,6 +3524,8 @@ def parse_ready_event(value: object, path: str = "ReadyEvent") -> ReadyEvent:
         write_policy=optional(payload, "writePolicy", cast('Decoder[Literal["read-write", "read-only-delegate", "read-only-strict"]]', literal(frozenset({"read-write", "read-only-delegate", "read-only-strict"}))), path),
         managed_tasks=optional(payload, "managedTasks", decode_int, path),
         host_exec=optional(payload, "hostExec", decode_int, path),
+        remote_child=optional(payload, "remoteChild", decode_int, path),
+        delegation=optional(payload, "delegation", decode_json_object, path),
         session_id=optional(payload, "sessionId", decode_str, path),
         session_file=optional(payload, "sessionFile", decode_str, path),
     )

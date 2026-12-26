@@ -5,16 +5,31 @@
  * and abort cleanly with an explicit `op: "cancel"` frame. Enabled on paired protocol-2
  * workers (including execution roots) after the host sends `host_exec_reply { state: "enabled", hostExec: 1, capToken }`.
  *
+ * Plan 080G adds the parent half of `remoteChild: 1` to the same authenticated bridge: `place` asks the
+ * host where an authorized child runs, `child` hands it an exact grant, and `reconcile` reads back a
+ * child whose reply was lost. They stay off until the host's `enabled` reply names `remoteChild`.
+ *
  * Cross-file callers: `rpc-mode.ts`, `task/managed/roots.ts`, `task/managed/dispatch.ts`,
- * `task/managed/host-exec-runner.ts`, `thread/executor-routing.ts`, `thread/services/executor.ts`.
+ * `task/managed/host-exec-runner.ts`, `task/managed/remote-child.ts`, `thread/executor-routing.ts`,
+ * `thread/services/executor.ts`.
  */
 import { Snowflake } from "@oh-my-pi/pi-utils";
 import { type HostRequestHandlers, registerHostRequest } from "./host-request";
+import {
+	isRemoteChildAdmission,
+	isRemoteChildOutcome,
+	REMOTE_CHILD_VERSION,
+	type RemoteChildAdmission,
+	type RemoteChildImage,
+	type RemoteChildOutcome,
+} from "./remote-child";
 
 /** Timeout for host-side live Antigravity inventory pull. */
 export const HOST_EXEC_INVENTORY_TIMEOUT_MS = 25_000;
 /** Timeout for host-side pre-spend target preparation. */
 export const HOST_EXEC_PREPARE_TIMEOUT_MS = 15_000;
+/** Timeout for the host's placement decision. It starts no work. */
+export const HOST_EXEC_PLACE_TIMEOUT_MS = 30_000;
 
 export interface RpcHostExecOffer {
 	harness: "antigravity";
@@ -70,7 +85,38 @@ export interface RpcHostExecRunParams extends RpcHostExecPrepareParams {
 	maxRuntimeMs?: number;
 }
 
+/** Facts of one authorized child the host needs to choose a Mac. No prompt, account or pool. */
+export interface RpcHostExecPlaceParams {
+	requestKey: string;
+	root: string;
+	call: string;
+	item: string;
+	attempt: number;
+	agent: string;
+	harness: "omp" | "antigravity";
+	route: string;
+	level?: string;
+	/** The parent's checkout; the host maps it to a repository identity. */
+	cwd: string;
+	base: string;
+	subdir: string;
+	readOnly: boolean;
+	images: boolean;
+}
+
+/** One exact grant with the payload and images it binds. */
+export interface RpcHostExecChildParams {
+	requestKey: string;
+	grant: string;
+	digest: string;
+	payload: string;
+	attachments: RemoteChildImage[];
+}
+
 export type RpcHostExecRequest =
+	| ({ type: "host_exec_request"; id: string; op: "place"; capToken: string } & RpcHostExecPlaceParams)
+	| ({ type: "host_exec_request"; id: string; op: "child"; capToken: string } & RpcHostExecChildParams)
+	| { type: "host_exec_request"; id: string; op: "reconcile"; capToken: string; requestKey: string; digest: string }
 	| { type: "host_exec_request"; id: string; op: "inventory"; harness: "antigravity" }
 	| ({
 			type: "host_exec_request";
@@ -93,6 +139,8 @@ export type RpcHostExecEnabledReply = {
 	id: string;
 	state: "enabled";
 	hostExec: 1;
+	/** The host can place children on another Mac. Absent on every older host. */
+	remoteChild?: 1;
 	capToken: string;
 };
 
@@ -137,7 +185,31 @@ export type RpcHostExecTerminalReply = {
 	usage?: RpcHostExecUsage;
 };
 
+/** Where the host put an authorized child. `refused` stops the batch before any spend. */
+export type RpcHostExecPlacedReply = { type: "host_exec_reply"; id: string; state: "placed" } & (
+	| { placement: "local" }
+	| { placement: "remote"; host: string; repository: string }
+	| { placement: "refused"; error: string }
+);
+
+/** The target proved its own offer (`admitted`) or its child's first request may be out (`started`). */
+export type RpcHostExecChildEventReply = { type: "host_exec_reply"; id: string; digest: string } & (
+	| { state: "child_admitted"; admission: RemoteChildAdmission }
+	| { state: "child_started"; sessionId: string }
+);
+
+export type RpcHostExecChildEndReply = {
+	type: "host_exec_reply";
+	id: string;
+	state: "child_ended";
+	digest: string;
+	outcome: RemoteChildOutcome;
+};
+
 export type RpcHostExecReply =
+	| RpcHostExecPlacedReply
+	| RpcHostExecChildEventReply
+	| RpcHostExecChildEndReply
 	| RpcHostExecEnabledReply
 	| RpcHostExecOfferedReply
 	| RpcHostExecPreparedReply
@@ -152,6 +224,8 @@ export interface HostExecRunCallbacks {
 export interface HostExecClient {
 	readonly isEnabled: boolean;
 	readonly capToken: string | undefined;
+	/** Present only on the main thread of a session whose host negotiated `remoteChild`. */
+	readonly remote?: RemoteChildClient;
 	inventory(signal?: AbortSignal): Promise<RpcHostExecOfferedReply>;
 	prepare(params: RpcHostExecPrepareParams, signal?: AbortSignal): Promise<RpcHostExecPreparedReply>;
 	run(
@@ -162,8 +236,41 @@ export interface HostExecClient {
 	cancel(targetId: string, requestKey?: string): void;
 }
 
+/** The parent half of `remoteChild: 1`. */
+export interface RemoteChildClient {
+	place(params: RpcHostExecPlaceParams, signal?: AbortSignal): Promise<RpcHostExecPlacedReply>;
+	/**
+	 * Hand over one grant. Takes no abort signal: a cancelled caller sends `cancel` and still waits
+	 * for the end the target proves, so a stop is never mistaken for a child that never ran.
+	 */
+	child(
+		params: RpcHostExecChildParams,
+		onEvent: (frame: RpcHostExecChildEventReply) => void,
+	): Promise<RemoteChildOutcome>;
+	/**
+	 * Read back a grant sent earlier; starts nothing. The host answers once that child ended, or
+	 * `unconfirmed` when it cannot tell.
+	 */
+	reconcile(requestKey: string, digest: string): Promise<RemoteChildOutcome>;
+}
+
+type HostExecOp = "inventory" | "prepare" | "run" | "place" | "child" | "reconcile";
+
+/** The one terminal state that answers each request. */
+const REPLY_STATE: Readonly<Record<HostExecOp, RpcHostExecReply["state"]>> = {
+	inventory: "offered",
+	prepare: "prepared",
+	run: "terminal",
+	place: "placed",
+	child: "child_ended",
+	reconcile: "child_ended",
+};
+
 type PendingHostExecRequest = HostRequestHandlers<RpcHostExecReply> & {
-	op: "inventory" | "prepare" | "run";
+	op: HostExecOp;
+	/** Grant digest every frame of a remote child must name. */
+	digest?: string;
+	onChildEvent?: (frame: RpcHostExecChildEventReply) => void;
 	requestKey?: string;
 	clearTimer: () => void;
 	onStarted?: (frame: RpcHostExecStartedReply) => void;
@@ -180,7 +287,11 @@ export function isRpcHostExecReply(value: unknown): value is RpcHostExecReply {
 			frame.state === "offered" ||
 			frame.state === "prepared" ||
 			frame.state === "started" ||
-			frame.state === "terminal")
+			frame.state === "terminal" ||
+			frame.state === "placed" ||
+			frame.state === "child_admitted" ||
+			frame.state === "child_started" ||
+			frame.state === "child_ended")
 	);
 }
 
@@ -192,11 +303,14 @@ export class RpcHostExecBridge implements HostExecClient {
 	#capToken: string | undefined;
 	#closedError: Error | undefined;
 	#preparedKeys = new Set<string>();
+	#remote: RemoteChildClient | undefined;
+	readonly #onRemoteEnabled: (() => void) | undefined;
 
 	constructor(
 		output: (frame: RpcHostExecRequest) => void,
-		options?: { initiallyEnabled?: boolean; capToken?: string },
+		options?: { initiallyEnabled?: boolean; capToken?: string; onRemoteEnabled?: () => void },
 	) {
+		this.#onRemoteEnabled = options?.onRemoteEnabled;
 		this.#output = output;
 		this.#enabled = options?.initiallyEnabled === true;
 		this.#capToken = options?.capToken;
@@ -210,12 +324,21 @@ export class RpcHostExecBridge implements HostExecClient {
 		return this.#capToken;
 	}
 
+	get remote(): RemoteChildClient | undefined {
+		return this.isEnabled ? this.#remote : undefined;
+	}
+
 	/** Handle an inbound `host_exec_reply` frame from the host. */
 	handleReply(frame: RpcHostExecReply): boolean {
 		if (frame.state === "enabled") {
 			if (frame.hostExec === 1 && typeof frame.capToken === "string" && frame.capToken.length > 0 && !this.#closedError) {
+				// A new host connection never answers the old one's requests: its remote children are read back instead.
+				if (this.#capToken !== undefined && this.#capToken !== frame.capToken) this.#dropRemoteRequests();
 				this.#enabled = true;
 				this.#capToken = frame.capToken;
+				// Each host connection negotiates again: a host that no longer names it withdraws it.
+				this.#remote = frame.remoteChild === REMOTE_CHILD_VERSION ? this.#remoteClient() : undefined;
+				if (this.#remote) this.#onRemoteEnabled?.();
 			}
 			return true;
 		}
@@ -227,8 +350,20 @@ export class RpcHostExecBridge implements HostExecClient {
 			}
 			return true;
 		}
-		const expectedState =
-			pending.op === "inventory" ? "offered" : pending.op === "prepare" ? "prepared" : "terminal";
+		if (frame.state === "child_admitted" || frame.state === "child_started") {
+			// Another grant's event proves nothing about this one.
+			if (pending.op === "child" && frame.digest === pending.digest) {
+				if (frame.state === "child_admitted" ? isRemoteChildAdmission(frame.admission) : Boolean(frame.sessionId))
+					pending.onChildEvent?.(frame);
+			}
+			return true;
+		}
+		if (frame.state === "child_ended" && (frame.digest !== pending.digest || !isRemoteChildOutcome(frame.outcome))) {
+			pending.clearTimer();
+			pending.reject(new Error("The host returned the end of a different or malformed remote child."));
+			return true;
+		}
+		const expectedState = REPLY_STATE[pending.op];
 		if (frame.state !== expectedState) {
 			pending.clearTimer();
 			pending.reject(
@@ -296,6 +431,61 @@ export class RpcHostExecBridge implements HostExecClient {
 		) as Promise<RpcHostExecTerminalReply>;
 	}
 
+	#dropRemoteRequests(): void {
+		for (const [id, entry] of this.#pending) {
+			if (entry.op !== "child" && entry.op !== "reconcile") continue;
+			this.#pending.delete(id);
+			entry.reject(new Error("The host reconnected before this remote child ended."));
+		}
+	}
+
+	#remoteClient(): RemoteChildClient {
+		const capToken = (): string => {
+			if (!this.isEnabled || !this.#capToken)
+				throw this.#closedError ?? new Error("Host execution capability token is unavailable.");
+			return this.#capToken;
+		};
+		return {
+			place: async (params, signal) => {
+				const token = capToken();
+				return (await this.#dispatch(
+					"place",
+					HOST_EXEC_PLACE_TIMEOUT_MS,
+					params.requestKey,
+					undefined,
+					id => ({ type: "host_exec_request", id, op: "place", capToken: token, ...params }),
+					signal,
+				)) as RpcHostExecPlacedReply;
+			},
+			child: async (params, onChildEvent) => {
+				const token = capToken();
+				const reply = (await this.#dispatch(
+					"child",
+					undefined,
+					params.requestKey,
+					undefined,
+					id => ({ type: "host_exec_request", id, op: "child", capToken: token, ...params }),
+					undefined,
+					{ digest: params.digest, onChildEvent },
+				)) as RpcHostExecChildEndReply;
+				return reply.outcome;
+			},
+			reconcile: async (requestKey, digest) => {
+				const token = capToken();
+				const reply = (await this.#dispatch(
+					"reconcile",
+					undefined,
+					undefined,
+					undefined,
+					id => ({ type: "host_exec_request", id, op: "reconcile", capToken: token, requestKey, digest }),
+					undefined,
+					{ digest },
+				)) as RpcHostExecChildEndReply;
+				return reply.outcome;
+			},
+		};
+	}
+
 	cancel(targetId: string, requestKey?: string): void {
 		if (requestKey) this.#preparedKeys.delete(requestKey);
 		this.#preparedKeys.delete(targetId);
@@ -351,12 +541,13 @@ export class RpcHostExecBridge implements HostExecClient {
 	}
 
 	#dispatch(
-		op: "inventory" | "prepare" | "run",
+		op: HostExecOp,
 		timeoutMs: number | undefined,
 		requestKey: string | undefined,
 		onStarted: ((frame: RpcHostExecStartedReply) => void) | undefined,
 		buildFrame: (id: string) => RpcHostExecRequest,
 		signal: AbortSignal | undefined,
+		remote?: Pick<PendingHostExecRequest, "digest" | "onChildEvent">,
 	): Promise<RpcHostExecReply> {
 		if (signal?.aborted) {
 			if (op === "run" && requestKey) this.cancel(requestKey, requestKey);
@@ -389,6 +580,7 @@ export class RpcHostExecBridge implements HostExecClient {
 					requestKey,
 					clearTimer,
 					onStarted,
+					...remote,
 					...entryHandlers,
 				};
 			},

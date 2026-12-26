@@ -2946,6 +2946,10 @@ type SessionState struct {
 	Loop *LoopState `json:"loop"`
 	// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
 	HostExec *int64 `json:"hostExec,omitempty"`
+	// Managed children on another Mac; idle until the host's `enabled` reply names it.
+	RemoteChild *int64 `json:"remoteChild,omitempty"`
+	// Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries.
+	Delegation map[string]json.RawMessage `json:"delegation,omitempty"`
 }
 
 func (v *SessionState) UnmarshalJSON(data []byte) error {
@@ -3002,6 +3006,8 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("fireworksUltraFast", &out.FireworksUltraFast)
 	d.defaulted("loop", &out.Loop, `null`)
 	d.optional("hostExec", &out.HostExec)
+	d.optional("remoteChild", &out.RemoteChild)
+	d.optional("delegation", &out.Delegation)
 	if d.err != nil {
 		return d.err
 	}
@@ -5866,6 +5872,10 @@ type ReadyEvent struct {
 	ManagedTasks *int64 `json:"managedTasks,omitempty"`
 	// Host-executed cross-engine subagent protocol; absent on execution-only roots and stock workers.
 	HostExec *int64 `json:"hostExec,omitempty"`
+	// Managed children on another Mac; idle until the host's `enabled` reply names it.
+	RemoteChild *int64 `json:"remoteChild,omitempty"`
+	// Delegated plan scope (`BORG_DELEGATION_*`) every policy operation carries.
+	Delegation map[string]json.RawMessage `json:"delegation,omitempty"`
 	// The execution root's native id, not the shard envelope id.
 	SessionID *string `json:"sessionId,omitempty"`
 	// Private journal of the execution root.
@@ -5890,6 +5900,8 @@ func (v *ReadyEvent) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("writePolicy", &out.WritePolicy)
 	d.optional("managedTasks", &out.ManagedTasks)
 	d.optional("hostExec", &out.HostExec)
+	d.optional("remoteChild", &out.RemoteChild)
+	d.optional("delegation", &out.Delegation)
 	d.optional("sessionId", &out.SessionID)
 	d.optional("sessionFile", &out.SessionFile)
 	if d.err != nil {
@@ -7891,7 +7903,7 @@ func (v *HostUriResultContentType) UnmarshalJSON(data []byte) error {
 	return unknownValue("HostUriResultContentType", s)
 }
 
-// Host-executed cross-engine subagent request (Plan 094).
+// Host-executed or host-placed subagent request (Plans 094 and 080G).
 type HostExecRequest struct {
 	ID               string                  `json:"id"`
 	Op               HostExecRequestOp       `json:"op"`
@@ -7915,6 +7927,15 @@ type HostExecRequest struct {
 	ReviewPaths      []string                `json:"reviewPaths,omitempty"`
 	Prompt           *string                 `json:"prompt,omitempty"`
 	MaxRuntimeMs     *int64                  `json:"maxRuntimeMs,omitempty"`
+	// `place`: commit the child would start from.
+	Base   *string `json:"base,omitempty"`
+	Subdir *string `json:"subdir,omitempty"`
+	Images *bool   `json:"images,omitempty"`
+	// `child`: exact JSON grant; `digest` is the SHA-256 of these bytes.
+	Grant       *string           `json:"grant,omitempty"`
+	Digest      *string           `json:"digest,omitempty"`
+	Payload     *string           `json:"payload,omitempty"`
+	Attachments []json.RawMessage `json:"attachments,omitempty"`
 }
 
 func (v *HostExecRequest) UnmarshalJSON(data []byte) error {
@@ -7947,6 +7968,13 @@ func (v *HostExecRequest) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("reviewPaths", &out.ReviewPaths)
 	d.optional("prompt", &out.Prompt)
 	d.optional("maxRuntimeMs", &out.MaxRuntimeMs)
+	d.optional("base", &out.Base)
+	d.optional("subdir", &out.Subdir)
+	d.optional("images", &out.Images)
+	d.optional("grant", &out.Grant)
+	d.optional("digest", &out.Digest)
+	d.optional("payload", &out.Payload)
+	d.optional("attachments", &out.Attachments)
 	if d.err != nil {
 		return d.err
 	}
@@ -7966,6 +7994,9 @@ const (
 	HostExecRequestOpPrepare   HostExecRequestOp = "prepare"
 	HostExecRequestOpRun       HostExecRequestOp = "run"
 	HostExecRequestOpCancel    HostExecRequestOp = "cancel"
+	HostExecRequestOpPlace     HostExecRequestOp = "place"
+	HostExecRequestOpChild     HostExecRequestOp = "child"
+	HostExecRequestOpReconcile HostExecRequestOp = "reconcile"
 )
 
 func (v *HostExecRequestOp) UnmarshalJSON(data []byte) error {
@@ -7974,7 +8005,7 @@ func (v *HostExecRequestOp) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch value := HostExecRequestOp(s); value {
-	case HostExecRequestOpInventory, HostExecRequestOpPrepare, HostExecRequestOpRun, HostExecRequestOpCancel:
+	case HostExecRequestOpInventory, HostExecRequestOpPrepare, HostExecRequestOpRun, HostExecRequestOpCancel, HostExecRequestOpPlace, HostExecRequestOpChild, HostExecRequestOpReconcile:
 		*v = value
 		return nil
 	}
@@ -7985,6 +8016,7 @@ type HostExecRequestHarness string
 
 const (
 	HostExecRequestHarnessAntigravity HostExecRequestHarness = "antigravity"
+	HostExecRequestHarnessOmp         HostExecRequestHarness = "omp"
 )
 
 func (v *HostExecRequestHarness) UnmarshalJSON(data []byte) error {
@@ -7993,18 +8025,27 @@ func (v *HostExecRequestHarness) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch value := HostExecRequestHarness(s); value {
-	case HostExecRequestHarnessAntigravity:
+	case HostExecRequestHarnessAntigravity, HostExecRequestHarnessOmp:
 		*v = value
 		return nil
 	}
 	return unknownValue("HostExecRequestHarness", s)
 }
 
-// Host reply for a host-executed cross-engine subagent request (Plan 094).
+// Host reply for a host-executed or host-placed subagent request (Plans 094 and 080G).
 type HostExecReply struct {
-	ID              string                     `json:"id"`
-	State           HostExecReplyState         `json:"state"`
-	HostExec        *int64                     `json:"hostExec,omitempty"`
+	ID       string             `json:"id"`
+	State    HostExecReplyState `json:"state"`
+	HostExec *int64             `json:"hostExec,omitempty"`
+	// `enabled`: the host can place children on another Mac.
+	RemoteChild     *int64                     `json:"remoteChild,omitempty"`
+	Placement       *HostExecReplyPlacement    `json:"placement,omitempty"`
+	Host            *string                    `json:"host,omitempty"`
+	Repository      *string                    `json:"repository,omitempty"`
+	Digest          *string                    `json:"digest,omitempty"`
+	Admission       map[string]json.RawMessage `json:"admission,omitempty"`
+	SessionID       *string                    `json:"sessionId,omitempty"`
+	Outcome         map[string]json.RawMessage `json:"outcome,omitempty"`
 	CapToken        *string                    `json:"capToken,omitempty"`
 	Offers          []json.RawMessage          `json:"offers,omitempty"`
 	Ok              *bool                      `json:"ok,omitempty"`
@@ -8030,6 +8071,14 @@ func (v *HostExecReply) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("id", &out.ID)
 	d.required("state", &out.State)
 	d.optional("hostExec", &out.HostExec)
+	d.optional("remoteChild", &out.RemoteChild)
+	d.optional("placement", &out.Placement)
+	d.optional("host", &out.Host)
+	d.optional("repository", &out.Repository)
+	d.optional("digest", &out.Digest)
+	d.optional("admission", &out.Admission)
+	d.optional("sessionId", &out.SessionID)
+	d.optional("outcome", &out.Outcome)
 	d.optional("capToken", &out.CapToken)
 	d.optional("offers", &out.Offers)
 	d.optional("ok", &out.Ok)
@@ -8057,11 +8106,15 @@ func (v HostExecReply) MarshalJSON() ([]byte, error) {
 type HostExecReplyState string
 
 const (
-	HostExecReplyStateEnabled  HostExecReplyState = "enabled"
-	HostExecReplyStateOffered  HostExecReplyState = "offered"
-	HostExecReplyStatePrepared HostExecReplyState = "prepared"
-	HostExecReplyStateStarted  HostExecReplyState = "started"
-	HostExecReplyStateTerminal HostExecReplyState = "terminal"
+	HostExecReplyStateEnabled       HostExecReplyState = "enabled"
+	HostExecReplyStateOffered       HostExecReplyState = "offered"
+	HostExecReplyStatePrepared      HostExecReplyState = "prepared"
+	HostExecReplyStateStarted       HostExecReplyState = "started"
+	HostExecReplyStateTerminal      HostExecReplyState = "terminal"
+	HostExecReplyStatePlaced        HostExecReplyState = "placed"
+	HostExecReplyStateChildAdmitted HostExecReplyState = "child_admitted"
+	HostExecReplyStateChildStarted  HostExecReplyState = "child_started"
+	HostExecReplyStateChildEnded    HostExecReplyState = "child_ended"
 )
 
 func (v *HostExecReplyState) UnmarshalJSON(data []byte) error {
@@ -8070,11 +8123,32 @@ func (v *HostExecReplyState) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch value := HostExecReplyState(s); value {
-	case HostExecReplyStateEnabled, HostExecReplyStateOffered, HostExecReplyStatePrepared, HostExecReplyStateStarted, HostExecReplyStateTerminal:
+	case HostExecReplyStateEnabled, HostExecReplyStateOffered, HostExecReplyStatePrepared, HostExecReplyStateStarted, HostExecReplyStateTerminal, HostExecReplyStatePlaced, HostExecReplyStateChildAdmitted, HostExecReplyStateChildStarted, HostExecReplyStateChildEnded:
 		*v = value
 		return nil
 	}
 	return unknownValue("HostExecReplyState", s)
+}
+
+type HostExecReplyPlacement string
+
+const (
+	HostExecReplyPlacementLocal   HostExecReplyPlacement = "local"
+	HostExecReplyPlacementRemote  HostExecReplyPlacement = "remote"
+	HostExecReplyPlacementRefused HostExecReplyPlacement = "refused"
+)
+
+func (v *HostExecReplyPlacement) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "HostExecReplyPlacement")
+	if err != nil {
+		return err
+	}
+	switch value := HostExecReplyPlacement(s); value {
+	case HostExecReplyPlacementLocal, HostExecReplyPlacementRemote, HostExecReplyPlacementRefused:
+		*v = value
+		return nil
+	}
+	return unknownValue("HostExecReplyPlacement", s)
 }
 
 type HostExecReplyStatus string

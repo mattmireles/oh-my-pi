@@ -83,6 +83,9 @@ BLOCKING agents return inline.
 - `isolated`: worktree; changes retained, not applied.
 {% endif %}
 {% endif %}
+{% if mayRunElsewhere %}
+- `independent: true`: the task needs only the last commit, not uncommitted changes, so it may run on another Mac. Combine with `isolated` when it edits files. Omit when it must see uncommitted work.
+{% endif %}
 
 Shared edits need one integration owner; give each task its files{% if not batchEnabled %} and interfaces{% endif %}.
 Tasks NEVER run full builds or whole test suites mid-flight; you run those once at the join. A check scoped to the task's own files that finishes in seconds is fine.

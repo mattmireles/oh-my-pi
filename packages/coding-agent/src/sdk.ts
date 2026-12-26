@@ -4797,6 +4797,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		if (managedRoot?.executionOnly && builtInRegistryToolNames.has("task")) {
 			// A same-name extension is never a host executor. Preserve the native approval wrapper.
 			managedRoot.nativeTask = toolRegistry.get("task");
+			managedRoot.toolSession = toolSession;
 		}
 		// Image and speech generation are optional custom tools gated by live settings.
 		// They install here, not through the custom-tools extension, so the settings

@@ -101,6 +101,8 @@ export interface TaskItem {
 	tools?: string[];
 	/** Run this spawn in an isolated worktree (batch form; flat form carries it top-level). */
 	isolated?: boolean;
+	/** Needs only the last commit, so uncommitted changes do not keep it on this Mac (managed root sessions only). */
+	independent?: boolean;
 	/** One-based rows of the bound plan phase this item implements (managed root sessions only). */
 	rows?: number[];
 	/** Delivery of this background spawn's result; overrides the call's {@link TaskParams.wake}. */
@@ -142,6 +144,8 @@ export interface TaskParams {
 	context?: string;
 	/** Run in an isolated worktree (flat form; per-item in batch form). */
 	isolated?: boolean;
+	/** See {@link TaskItem.independent} (flat form). */
+	independent?: boolean;
 	/** See {@link TaskItem.rows} (flat form). */
 	rows?: number[];
 	/**
@@ -374,6 +378,13 @@ export interface SingleResult {
 	changesApplied?: boolean | null;
 	/** Structured edit-tool diffs returned by a native host-exec writer run. */
 	hostExecDiffs?: Array<{ path: string; oldText?: string | null; newText: string }>;
+	/** A child on another Mac whose end was never proved: it may still be running, so it is never replaced. */
+	unconfirmed?: true;
+	/**
+	 * A child on another Mac that ended, but not provably on its authorized route. It reads as failed so
+	 * nothing applies or revives it, yet settles `unverified`: a plain failure could be replaced.
+	 */
+	unverified?: true;
 	/** Patch path for isolated worktree output */
 	patchPath?: string;
 	/**

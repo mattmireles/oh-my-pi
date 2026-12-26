@@ -12,7 +12,9 @@
  */
 import * as path from "node:path";
 import type { FileLockHandle } from "@oh-my-pi/pi-utils/file-lock";
+import type { ImageContent } from "@oh-my-pi/pi-ai";
 import type { HostExecClient } from "../../modes/rpc/host-exec";
+import type { RemoteChildGrant, RemoteChildOutcome } from "../../modes/rpc/remote-child";
 import type { ToolSession } from "../../tools";
 import { spawnRootSessionId } from "../root-session";
 import type { SingleResult } from "../task-details";
@@ -33,15 +35,29 @@ export class ManagedRoot {
 	/** Session-scoped host-execution bridge for native Antigravity subagents (enabled on protocol 2 roots). */
 	hostExec?: HostExecClient;
 	nativeTask?: object;
+	/** Tool session of an execution-only root, for the one child another Mac's parent granted. */
+	toolSession?: ToolSession;
+	/** Set once the host offers other Macs; stays set, so a reconnect never changes the task tool's schema. */
+	remoteOffered = false;
+	/** Stops listening for messages to finished children on other Macs, by child id. */
+	readonly remoteReceivers = new Map<string, () => void>();
+	/** Pending ends of grants whose cancel grace ran out, by attempt id, until that attempt settles (`./remote-child`). */
+	readonly lateRemoteEnds = new Map<string, Promise<RemoteChildOutcome>>();
 	/** Active only between exclusive admission and terminal settlement in rpc-managed-tasks. */
 	readonly tasks = new Map<string, {
 		origin: string;
 		digest: string;
 		allowChatModelPins: boolean;
 		itemOverrides?: ReadonlyArray<{ taskClass?: string; model?: string; effort?: "low" | "medium" | "high" | "max" }>;
+		/** The parent on another Mac already decided this child: its exact scope, in place of a dispatch. */
+		grant?: RemoteChildGrant;
+		/** Original images the host attached to the batch; every item receives them. */
+		images?: ImageContent[];
 		check(): void;
 		consume(params: unknown): void;
 		settled(result: SingleResult): void;
+		/** The item's first provider request may be out. */
+		dispatched?(): void;
 		/** The batch was refused before any item ran; only the fixed category crosses to the host. */
 		refused(category: ManagedRefusalCategory): void;
 	}>();
@@ -106,6 +122,8 @@ export class ManagedRoot {
 	 */
 	detach(): void {
 		roots.delete(this);
+		for (const stop of this.remoteReceivers.values()) stop();
+		this.remoteReceivers.clear();
 	}
 
 	/** Test seam: what a dying process does to its commit locks (the kernel drops them). */

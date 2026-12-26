@@ -120,6 +120,7 @@ const agentArgsSchema = type({
 	"schema?": "unknown",
 	"schemaMode?": "'permissive' | 'strict'",
 	"isolated?": "boolean",
+	"independent?": "boolean",
 	"apply?": "boolean",
 	"merge?": "boolean",
 	"tools?": "string[]",
@@ -134,6 +135,8 @@ interface EvalAgentArgs {
 	schema?: unknown;
 	schemaMode?: StructuredSubagentSchemaMode;
 	isolated?: boolean;
+	/** The child needs only the last commit, so uncommitted changes do not keep it on this Mac. */
+	independent?: boolean;
 	apply?: boolean;
 	merge?: boolean;
 	tools?: string[];
@@ -315,6 +318,7 @@ export async function runEvalAgent(args: unknown, options: EvalAgentBridgeOption
 						...(parsed.schemaMode !== undefined ? { schemaMode: parsed.schemaMode } : {}),
 						identity: { id, label: parsed.label },
 						...(isolation ? { isolation } : {}),
+						...(parsed.independent === true ? { independent: true } : {}),
 						...(customTools ? { customTools } : {}),
 						retainArtifacts: true,
 						keepAlive: true,

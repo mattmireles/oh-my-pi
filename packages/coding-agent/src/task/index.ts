@@ -166,6 +166,7 @@ interface TaskDescriptionOptions {
 	parentSpawns: string;
 	strictSchemaDefault: boolean;
 	managedSpecialists: boolean;
+	mayRunElsewhere: boolean;
 	/** Resolves `task.agentModelOverrides` and role aliases so each agent names the model it runs on. */
 	settings: Settings;
 }
@@ -218,6 +219,7 @@ function renderDescription(options: TaskDescriptionOptions): string {
 		spawningDisabled,
 		defaultAgent: spawnPolicy.defaultAgent,
 		isolationEnabled: options.isolationEnabled,
+		mayRunElsewhere: options.mayRunElsewhere,
 		applyIsolatedChanges: options.applyIsolatedChanges,
 		batchEnabled: options.batchEnabled,
 		effortEnabled: options.effortEnabled,
@@ -446,6 +448,7 @@ function resolveSpawnItems(params: TaskParams): TaskItem[] {
 	if ("tools" in params) item.tools = params.tools;
 	if ("effort" in params) item.effort = params.effort;
 	if ("isolated" in params) item.isolated = params.isolated;
+	if (params.independent !== undefined) item.independent = params.independent;
 	if ("model" in params) item.model = params.model;
 	if ("taskClass" in params) item.taskClass = params.taskClass;
 	if (params.rows !== undefined) item.rows = params.rows;
@@ -475,6 +478,7 @@ function spawnParamsFor(params: TaskParams, item: TaskItem, defaultAgent: string
 	if ("model" in item) spawn.model = item.model;
 	if ("taskClass" in item) spawn.taskClass = item.taskClass;
 	if (item.rows !== undefined) spawn.rows = item.rows;
+	if (item.independent !== undefined) spawn.independent = item.independent;
 	if (item.isolated !== undefined) {
 		spawn.isolated = item.isolated;
 	} else if ("isolated" in params) {
@@ -940,8 +944,14 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				(this.session.taskDepth ?? 0) === 0 &&
 				managedRootFor(this.session) !== undefined &&
 				!managedRootFor(this.session)?.executionOnly,
+			independent: this.#mayRunElsewhere(),
 			defaultAgent: this.#defaultAgent(),
 		});
+	}
+
+	/** The host has offered other Macs to this root session's children (`./managed/remote-child`). */
+	#mayRunElsewhere(): boolean {
+		return (this.session.taskDepth ?? 0) === 0 && managedRootFor(this.session)?.remoteOffered === true;
 	}
 
 	/** Background-job lifecycle contract; inherited by extension replacements that delegate to Task. */
@@ -975,6 +985,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			agents,
 			sessionAgents,
 			isolationEnabled: !planMode && isolationEnabled,
+			mayRunElsewhere: !planMode && this.#mayRunElsewhere(),
 			applyIsolatedChanges: cfgTaskIsolationApply.get(this.session.settings),
 			disabledAgents,
 			batchEnabled: this.#isBatchEnabled(),
@@ -1173,6 +1184,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			agent: params.agent,
 			...spawnModelFields(params),
 			...(typeof params.taskClass === "string" && params.taskClass.trim() ? { taskClass: params.taskClass.trim() } : {}),
+			...(params.tools?.length ? { usesSessionTools: true } : {}),
+			...(params.independent === true ? { independent: true } : {}),
 			...this.#resultParams(params),
 			...this.#effortParams(params),
 			...this.#sessionRunParams(params),
@@ -2165,6 +2178,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				...this.#resultParams(params),
 				...this.#effortParams(params),
 				solutionSpace: params.solutionSpace,
+				...(params.independent === true ? { independent: true } : {}),
 				...(params.tools?.length
 					? {
 							customTools: createEvalCustomTools(

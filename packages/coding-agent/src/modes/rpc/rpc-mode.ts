@@ -130,6 +130,8 @@ import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
 import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
 import { RpcLiveBridge, type RpcLiveSessionFactory } from "./rpc-live";
 import { RpcManagedTasks } from "./rpc-managed-tasks";
+import { REMOTE_CHILD_VERSION } from "./remote-child";
+import { RpcRemoteChildren } from "./rpc-remote-child";
 import { RpcOutputWriter, streamDeltaOf } from "./rpc-output";
 import {
 	RpcExtensionUserMessageTracker,
@@ -140,6 +142,9 @@ import {
 import { FIREWORKS_ULTRAFAST_CAPABILITY } from "../../session/fireworks-ultrafast";
 import { rpcSessionMessage } from "../../session/message-identity";
 import { RpcSessionEventForwarder } from "./rpc-session-events";
+import { settleRecoveredHolds } from "../../task/managed/dispatch";
+import { sessionDelegation } from "../../task/managed/policy";
+import { reconcileRemoteChildren } from "../../task/managed/remote-child";
 import { ManagedSkillArming, managedRootById } from "../../task/managed/roots";
 import { type WritePolicy, writePolicyRefusal } from "../../task/write-policy";
 import { RpcSessionSettleWatcher, watchedScheduledTurnProbe } from "./rpc-session-settle";
@@ -2054,6 +2059,7 @@ async function serveRpcSessionFlow(
 	const tasks = root?.executionOnly ? await RpcManagedTasks.open(session, root) : undefined;
 	if (tasks && (!subagentEventBus || !setToolUIContext || headless))
 		throw new Error("A managed task worker needs lifecycle and approval channels.");
+	const remoteChildren = tasks && root ? new RpcRemoteChildren(session, root) : undefined;
 	// The writer can fail before the bridge is constructed.
 	let dictationBridge: RpcDictationBridge | undefined = undefined;
 	let outputWriter: Pick<RpcOutputWriter, "write" | "writeDelta" | "close">;
@@ -2074,6 +2080,7 @@ async function serveRpcSessionFlow(
 			process.platform === "win32" ? fs.createWriteStream("", { fd: 1, autoClose: false }) : process.stdout;
 		outputWriter = new RpcOutputWriter(stdout, failure => {
 			tasks?.close();
+			remoteChildren?.close();
 			logger.error("RPC output delivery failed", { error: String(failure) });
 			dictationBridge?.dispose();
 			void session
@@ -2083,6 +2090,9 @@ async function serveRpcSessionFlow(
 		});
 	}
 	const hostExec = root?.protocol === 2 ? (1 as const) : undefined;
+	// Paired roots only, as a parent; an execution-only root also takes one child another Mac granted.
+	const remoteChild = hostExec ? { remoteChild: REMOTE_CHILD_VERSION as 1 } : {};
+	const delegation = root ? sessionDelegation() : undefined;
 	outputWriter.write(
 		frameEncoder.encodeFrames({
 			type: "ready",
@@ -2095,6 +2105,8 @@ async function serveRpcSessionFlow(
 			managedRouting: root?.protocol,
 			writePolicy: session.writePolicy,
 			...(hostExec ? { hostExec } : {}),
+			...remoteChild,
+			...(delegation ? { delegation } : {}),
 			...(tasks && { managedTasks: 2, sessionId: session.sessionId, sessionFile: session.sessionFile }),
 		}),
 	);
@@ -2202,7 +2214,16 @@ async function serveRpcSessionFlow(
 	});
 	const hostToolBridge = new RpcHostToolBridge(output);
 	const hostUriBridge = new RpcHostUriBridge(output);
-	const hostExecBridge = hostExec ? new RpcHostExecBridge(output) : undefined;
+	const hostExecBridge = hostExec
+		? new RpcHostExecBridge(output, {
+				onRemoteEnabled: () => {
+					if (!root) return;
+					root.remoteOffered = true;
+					// A host is back: ask it about every remote child this session lost.
+					void reconcileRemoteChildren(root, (attempt, spend) => settleRecoveredHolds(root, attempt, spend));
+				},
+			})
+		: undefined;
 	if (root && hostExecBridge) root.hostExec = hostExecBridge;
 	// Live frames go straight to `output`, so `set_event_filter` (session events only) never drops them.
 	const liveBridge = new RpcLiveBridge(session, output, createLiveSession);
@@ -3289,10 +3310,13 @@ async function serveRpcSessionFlow(
 					managedRouting: managedRootById(session.sessionId)?.protocol,
 					writePolicy: session.writePolicy,
 					...(hostExec ? { hostExec } : {}),
+					...remoteChild,
+					...(delegation ? { delegation } : {}),
 					...(tasks && { managedTasks: 2 as const }),
 					loop: loopController.state,
 				};
 				tasks?.stateReported();
+				remoteChildren?.stateReported();
 				return success(id, "get_state", state);
 			}
 
@@ -4079,7 +4103,9 @@ async function serveRpcSessionFlow(
 	});
 
 	const dispatchIncoming = (parsed: unknown) => {
-		if (!tasks?.handle(parsed, output, job => shutdownCoordinator.track(job))) inputDispatcher.dispatch(parsed);
+		const track = (job: Promise<void>) => shutdownCoordinator.track(job);
+		if (remoteChildren?.handle(parsed, output, track) || tasks?.handle(parsed, output, track)) return;
+		inputDispatcher.dispatch(parsed);
 	};
 	// Startup is over: run the frames held back meanwhile, then every later frame, through the dispatcher.
 	// Side-channel frames dispatch immediately, ordinary commands serialize through inputDispatcher, and bash
@@ -4094,6 +4120,7 @@ async function serveRpcSessionFlow(
 	// stdin closed — RPC client is gone. Fail pending side-channel requests
 	// first so active/queued commands can settle, then drain accepted work.
 	tasks?.close();
+	remoteChildren?.close();
 	pendingExtensionRequests.rejectAll("RPC client disconnected before extension UI response completed");
 	hostToolBridge.close("RPC client disconnected before host tool execution completed");
 	hostUriBridge.clear("RPC client disconnected before host URI request completed");
