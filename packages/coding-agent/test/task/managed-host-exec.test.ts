@@ -75,7 +75,12 @@ function makeFakeSession(cwd: string, settings: Settings, rootId: string) {
 			getAvailable: () => [],
 			isBackgroundRefreshPending: () => false,
 			awaitBackgroundRefresh: async () => {},
-			authStorage: { usage: { credentialPools: () => [] } },
+			// No Fireworks login: the ambient-key-lock Fireworks offer probe reads these.
+			authStorage: {
+				usage: { credentialPools: () => [] },
+				credentials: { list: () => [] },
+				keys: { source: () => undefined },
+			},
 		},
 	} as any;
 }
