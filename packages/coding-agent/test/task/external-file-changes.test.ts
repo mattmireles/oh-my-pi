@@ -631,27 +631,52 @@ describe("external ACP file-change history", () => {
 		expect(revData.skipped.some(s => s.path === "(shell: run_command)")).toBe(true);
 		expect(revData.skipped.some(s => s.path === "(shell: acp-edit)")).toBe(true);
 
-		// P1-1: stale oldText that does not match the journal tip is rejected and recorded as a gap.
-		const stale = await client.request({
+		// External edit between turns (e.g. another agent, git merge, or owner edit): ChangeJournal records a gap
+		// and advances the tip so the new turn can undo cleanly without clobbering the external edit, while
+		// multi-turn undo across the gap is still refused by file-history continuity checks.
+		fs.writeFileSync(existingTracked, "v3-after-external\n");
+		const afterExternalEdit = await client.request({
 			type: "import_external_file_changes",
 			checkout: launchDir,
-			turnId: "turn-stale",
+			turnId: "turn-after-external",
 			diffs: [
 				{
-					callId: "call_stale",
+					callId: "call_after_external",
 					diffIndex: 0,
 					status: "completed",
 					path: existingTracked,
-					oldText: "wrong-tip\n",
-					newText: "v3\n",
+					oldText: "external-v2b\n",
+					newText: "v3-after-external\n",
 				},
 			],
 		});
-		expect(stale.success).toBe(true);
-		expect(stale.data).toMatchObject({ imported: 0, gapsRecorded: 1 });
-		expect((stale.data as { rejected: Array<{ callId: string; reason: string }> }).rejected[0]?.reason).toContain(
-			"does not match the journal tip",
-		);
+		expect(afterExternalEdit.success).toBe(true);
+		expect(afterExternalEdit.data).toMatchObject({ imported: 1, gapsRecorded: 0, rejected: [] });
+
+		// Multi-turn undo spanning the external edit refuses to clobber it.
+		const multiTurnDryRun = await client.request({
+			type: "revert_file_changes",
+			sinceMs: 0,
+			turnIds: ["turn-a", "turn-after-external"],
+			checkout: launchDir,
+			dryRun: true,
+		});
+		expect(multiTurnDryRun.success).toBe(true);
+		expect(multiTurnDryRun.data).toMatchObject({
+			restored: [],
+			skipped: [{ path: existingTracked, reason: "Someone else changed it between this chat's edits." }],
+		});
+
+		// Undoing only the post-external-edit turn cleanly restores the external edit's bytes.
+		const singleTurnRevert = await client.request({
+			type: "revert_file_changes",
+			sinceMs: 0,
+			turnId: "turn-after-external",
+			checkout: launchDir,
+		});
+		expect(singleTurnRevert.success).toBe(true);
+		expect(singleTurnRevert.data).toMatchObject({ restored: [existingTracked], skipped: [] });
+		expect(fs.readFileSync(existingTracked, "utf8")).toBe("external-v2b\n");
 
 		// P0-1: oldText: null is rejected on a Git-tracked file and on an untracked file whose disk differs.
 		execFileSync("git", ["init"], { cwd: launchDir });

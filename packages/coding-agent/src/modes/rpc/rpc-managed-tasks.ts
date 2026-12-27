@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isAmbientKeyLockEnv, isRecord } from "@oh-my-pi/pi-utils";
 import { type CommitRequest, commitSelection } from "../../commit/selective/apply";
 import { fileChangesWithGaps, revertFileChanges, type FileChangeWindow } from "../../commit/selective/file-history";
-import { ChangeJournal, type ChangeRecord } from "../../commit/selective/journal";
+import { ChangeJournal } from "../../commit/selective/journal";
 import { draftFor } from "../../commit/selective/prelude-definition";
 import { cfgOffline } from "../../config/auxiliary-model-policy";
 import { MAIN_AGENT_ID } from "../../registry/agent-registry";
@@ -707,12 +707,10 @@ export class RpcManagedTasks {
 		const turnId = frame.turnId;
 		const seenDiffKeys = new Set<string>();
 		const seenGapKeys = new Set<string>();
-		const changesByPath = new Map<string, ChangeRecord[]>();
+		const lastSumByPath = new Map<string, string | undefined>();
 		for (const record of existing) {
 			if (record.type === "change") {
-				const list = changesByPath.get(record.path);
-				if (list) list.push(record);
-				else changesByPath.set(record.path, [record]);
+				lastSumByPath.set(record.path, record.sum);
 				if (record.checkout !== undefined && record.turnId !== undefined && record.callId !== undefined) {
 					seenDiffKeys.add(diffDedupKey(record.checkout, record.turnId, record.callId, record.diffIndex ?? 0));
 				}
@@ -720,25 +718,6 @@ export class RpcManagedTasks {
 				seenGapKeys.add(gapDedupKey(record.checkout, record.turnId, record.callId));
 			}
 		}
-		const tipCache = new Map<string, { exists: boolean; after?: string | null }>();
-		const currentTip = async (canonicalPath: string): Promise<{ exists: boolean; after?: string | null }> => {
-			const cached = tipCache.get(canonicalPath);
-			if (cached !== undefined) return cached;
-			const chain = changesByPath.get(canonicalPath);
-			if (!chain || chain.length === 0) {
-				const empty = { exists: false };
-				tipCache.set(canonicalPath, empty);
-				return empty;
-			}
-			const writes = await journal.history(chain);
-			const lastWrite = writes.at(-1);
-			const lastRecord = chain.at(-1);
-			const tip = lastWrite
-				? { exists: true, after: lastWrite.after }
-				: { exists: lastRecord !== undefined && lastRecord.sum !== undefined && lastRecord.sum !== "-" };
-			tipCache.set(canonicalPath, tip);
-			return tip;
-		};
 
 		const rejected: RpcImportExternalFileChangesResult["rejected"] = [];
 		const rejectedCompletedGaps: Array<{ callId: string; summary: string }> = [];
@@ -863,8 +842,9 @@ export class RpcManagedTasks {
 			});
 		}
 
-		// Check continuity against existing journal tips (and intra-batch chains), guard `oldText: null`
-		// against pre-existing Git-tracked or mismatched disk files, and check the final candidate per path.
+		// Guard `oldText: null` against pre-existing journaled, Git-tracked, or mismatched disk files, and
+		// check the final candidate per path against disk for partial/hunk-only payloads. External edits
+		// between turns are handled natively by ChangeJournal gaps and Undo-time continuity/disk checks.
 		const lastIndexByPath = new Map<string, number>();
 		for (let i = 0; i < candidates.length; i++) {
 			lastIndexByPath.set(candidates[i]!.canonicalPath, i);
@@ -874,7 +854,6 @@ export class RpcManagedTasks {
 		const importNow = Date.now();
 		for (let i = 0; i < candidates.length; i++) {
 			const candidate = candidates[i]!;
-			const tip = await currentTip(candidate.canonicalPath);
 			const rejectCandidate = (reason: string) => {
 				rejected.push({ callId: candidate.callId, path: candidate.canonicalPath, reason });
 				rejectedCompletedGaps.push({
@@ -883,7 +862,8 @@ export class RpcManagedTasks {
 				});
 			};
 			if (candidate.oldText === null) {
-				if (tip.exists && tip.after !== null) {
+				const lastSum = lastSumByPath.get(candidate.canonicalPath);
+				if (lastSum !== undefined && lastSum !== "-") {
 					rejectCandidate("Create diff (oldText: null) rejected for a file that already has a non-null journal tip.");
 					continue;
 				}
@@ -900,9 +880,6 @@ export class RpcManagedTasks {
 					rejectCandidate("Create diff (oldText: null) rejected because disk already holds different content.");
 					continue;
 				}
-			} else if (tip.exists && tip.after !== undefined && candidate.oldText !== tip.after) {
-				rejectCandidate("Stale or out-of-order diff: oldText does not match the journal tip.");
-				continue;
 			}
 			if (lastIndexByPath.get(candidate.canonicalPath) === i) {
 				const disk = readRegularUtf8NoFollow(candidate.canonicalPath);
@@ -921,7 +898,7 @@ export class RpcManagedTasks {
 					continue;
 				}
 			}
-			tipCache.set(candidate.canonicalPath, { exists: true, after: candidate.newText });
+			lastSumByPath.set(candidate.canonicalPath, "non-absent");
 			seenDiffKeys.add(candidate.dedupKey);
 			accepted.push(candidate);
 		}
