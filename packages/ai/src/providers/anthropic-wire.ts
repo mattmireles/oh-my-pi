@@ -112,9 +112,14 @@ export type ToolChangeReferenceParam = {
 	name: string;
 };
 
+export type ToolChangeDefinitionParam = {
+	type: "tool_definition";
+	definition: Tool;
+};
+
 export type ToolAdditionBlockParam = {
 	type: "tool_addition";
-	tool: ToolChangeReferenceParam;
+	tool: ToolChangeReferenceParam | ToolChangeDefinitionParam;
 };
 
 export type ToolRemovalBlockParam = {
