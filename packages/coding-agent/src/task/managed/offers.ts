@@ -8,7 +8,11 @@
  */
 import type { RpcHostExecOffer } from "../../modes/rpc/host-exec";
 import { STANDARD_EFFORTS, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { fireworksUltraFastModel } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
+import {
+	FIREWORKS_ULTRAFAST_MODEL_ID,
+	FIREWORKS_ULTRAFAST_PROVIDER,
+	fireworksUltraFastModel,
+} from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { modelKind } from "@oh-my-pi/pi-catalog/types";
 import type { Api, Model, UsageCredentialPool } from "@oh-my-pi/pi-ai";
@@ -22,7 +26,13 @@ import { assertPerCallModelApproved, parentModelGrantPattern, type PerCallModelG
 import { isReadOnlyAgent } from "../read-only-policy";
 import { taskEffortCeiling } from "../settings";
 import type { EffectiveSubagentPolicy, StructuredSubagentRequest } from "../structured-subagent";
-import { ACP_CHILD_APIS, type ManagedCredentials, type ManagedOffer, type ManagedRouteAuthorization, SPECIALIST_AGENTS } from "./types";
+import {
+	ACP_CHILD_APIS,
+	type ManagedCredentials,
+	type ManagedOffer,
+	type ManagedRouteAuthorization,
+	SPECIALIST_AGENTS,
+} from "./types";
 import { managedRootFor } from "./roots";
 
 /** Built-in/shared review roles that are immune to chat model pins and taskClass overrides. */
@@ -60,7 +70,11 @@ export function isNativeAgyReadOnlyCandidate(
 }
 
 /** Filters host-supplied Antigravity offer levels against `task.maxEffort` (never clamping). */
-function offeredHostLevels(rawLevels: readonly string[], route: string, session: Pick<ToolSession, "settings">): string[] {
+function offeredHostLevels(
+	rawLevels: readonly string[],
+	route: string,
+	session: Pick<ToolSession, "settings">,
+): string[] {
 	const rawCeiling = taskEffortCeiling(session.settings);
 	const modelId = route.slice("acp:antigravity/".length);
 	const ceiling =
@@ -170,21 +184,31 @@ const FLAT_RATE_KEY_ROUTE = /^lunaroute\/[a-zA-Z0-9][\w.:-]*$/;
 export function isFlatRateKeyOnly(
 	offer: Pick<ManagedRouteAuthorization, "harness" | "route" | "pool" | "credentials">,
 ): boolean {
+	return offer.harness === "omp" && FLAT_RATE_KEY_ROUTE.test(offer.route) && offer.pool === null && !offer.credentials;
+}
+
+const FIREWORKS_ULTRAFAST_ROUTE = `${FIREWORKS_ULTRAFAST_PROVIDER}/${FIREWORKS_ULTRAFAST_MODEL_ID}`;
+
+/**
+ * The owner-ranked pinned Fireworks Ultra-fast route reached by its single stored login key alone: no
+ * subscription pool exists to prove, so the paired routing policy accepts it as a pool-less host task.
+ */
+export function isFireworksUltraFastKeyOnly(
+	offer: Pick<ManagedRouteAuthorization, "harness" | "route" | "pool" | "credentials">,
+): boolean {
 	return (
-		offer.harness === "omp" &&
-		FLAT_RATE_KEY_ROUTE.test(offer.route) &&
-		offer.pool === null &&
-		!offer.credentials
+		offer.harness === "omp" && offer.route === FIREWORKS_ULTRAFAST_ROUTE && offer.pool === null && !offer.credentials
 	);
 }
 
 /**
  * Whether a host execution task may be dispatched to `offer`: native Antigravity on a proven pool, an
- * OMP subscription bound to its login on a proven pool, or the key-only flat-rate gateway.
+ * OMP subscription bound to its login on a proven pool, the key-only flat-rate gateway, or the
+ * owner-ranked key-only Fireworks Ultra-fast route.
  */
 export function isHostTaskOffer(offer: ManagedOffer): boolean {
 	if (offer.pool) return offer.harness === "antigravity" || offer.credentials !== undefined;
-	return isFlatRateKeyOnly(offer);
+	return isFlatRateKeyOnly(offer) || isFireworksUltraFastKeyOnly(offer);
 }
 
 /**

@@ -8,7 +8,7 @@
  */
 import { escapeHarnessTags } from "../../session/harness-tags";
 import type { SingleResult } from "../task-details";
-import { isFlatRateKeyOnly } from "./offers";
+import { isFireworksUltraFastKeyOnly, isFlatRateKeyOnly } from "./offers";
 import type {
 	ManagedLegacyCoverage,
 	ManagedResultBlock,
@@ -38,15 +38,16 @@ export function isAntigravityQuotaNotice(text: string): boolean {
 
 /**
  * Whether a host task receipt's pool evidence matches its grant. A scheduled subscription must have
- * served. The key-only flat-rate gateway must show no stored login at all (`pool` absent; `null` is a
- * login whose pool is unknown) on exactly the authorized route and level with no fallback.
+ * served. A key-only route (the flat-rate gateway or the pinned Fireworks Ultra-fast route) must show
+ * no stored login at all (`pool` absent; `null` is a login whose pool is unknown) on exactly the
+ * authorized route and level with no fallback.
  */
 export function servedPoolProven(authorized: ManagedRouteAuthorization, served: ServedRoute): boolean {
 	const grant = servingGrant(authorized);
 	if (!grant) return false;
 	if (grant.pool) return served.pool === grant.pool;
 	return (
-		isFlatRateKeyOnly(grant) &&
+		(isFlatRateKeyOnly(grant) || isFireworksUltraFastKeyOnly(grant)) &&
 		served.pool === undefined &&
 		served.route === grant.route &&
 		served.level === grant.level &&
@@ -84,8 +85,11 @@ function servedAsAuthorized(
 		return `it was served at level ${served.level ?? "none"}, not the authorized ${authorization.level ?? "none"}`;
 	}
 	// The journal credits rows before the host receives its RPC receipt.
-	if (isFlatRateKeyOnly(authorization) && !servedPoolProven(authorization, served)) {
-		return "the flat-rate turn did not prove direct service without a stored login";
+	if (
+		(isFlatRateKeyOnly(authorization) || isFireworksUltraFastKeyOnly(authorization)) &&
+		!servedPoolProven(authorization, served)
+	) {
+		return "the key-only turn did not prove direct service without a stored login";
 	}
 	// A scheduled subscription must be the one that served it; the reason never names a pool key.
 	if (authorization.pool !== null && served.pool !== authorization.pool) {
@@ -130,8 +134,10 @@ function servedAsAuthorized(
 /** Judge one settled attempt against its authorization. */
 export function judgeServing(authorization: ManagedRouteAuthorization, result: SettledResult): ServingVerdict {
 	// Never `cancelled` or `failed`: those free the attempt, and this child may still be running.
-	if (result.unconfirmed) return { state: "unverified", reason: result.error ?? "the remote child's end is unconfirmed" };
-	if (result.unverified) return { state: "unverified", reason: result.error ?? "nothing proves what served the remote child" };
+	if (result.unconfirmed)
+		return { state: "unverified", reason: result.error ?? "the remote child's end is unconfirmed" };
+	if (result.unverified)
+		return { state: "unverified", reason: result.error ?? "nothing proves what served the remote child" };
 	if (result.aborted) return { state: "cancelled", reason: "the attempt was cancelled" };
 	if (result.exitCode !== 0 || result.error !== undefined) {
 		return { state: "failed", reason: result.error ?? `the attempt exited with status ${result.exitCode}` };
@@ -227,9 +233,7 @@ export function routeTrailer(served: Pick<ServedRoute, "route" | "level">): stri
  * structured job result, not a native verified settlement. The evidence digest
  * names the exact legacy records the operator reconciled.
  */
-export function legacyRouteTrailer(
-	legacy: Pick<ManagedLegacyCoverage, "route" | "level" | "evidence">,
-): string {
+export function legacyRouteTrailer(legacy: Pick<ManagedLegacyCoverage, "route" | "level" | "evidence">): string {
 	const identity = legacy.route.slice(legacy.route.indexOf("/") + 1);
 	const slug = identity.split("@", 1)[0]!;
 	const level = legacy.level;
