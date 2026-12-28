@@ -118,6 +118,9 @@ function parseWildcardPattern(exportKey: string, sourcePattern: string): Wildcar
 	};
 }
 
+/** Export targets that are loader-read binary artifacts rather than importable modules. */
+const BINARY_ARTIFACT_EXPORT = /\.(wasm|node)$/;
+
 function exportImportTarget(value: unknown): string | null {
 	if (typeof value === "string") return value;
 	if (isRecord(value) && typeof value.import === "string") return value.import;
@@ -210,6 +213,9 @@ export async function collectBundledPiEntries(layout: LegacyPiLayout = DEFAULT_L
 
 		for (const exportKey in exportsField) {
 			if (!exportKey.startsWith("./") || exportKey === "." || exportKey.includes("*")) continue;
+			// Binary addon artifacts (`./wasm.wasm`) are loaded by path, never imported, and are
+			// absent from a native-only build: bundling one would fail or embed it in the binary.
+			if (BINARY_ARTIFACT_EXPORT.test(exportImportTarget(exportsField[exportKey]) ?? "")) continue;
 			const subpath = exportKey.slice(2);
 			const key = `${manifest.name}/${subpath}`;
 			addEntry(key, bindingForSubpath(pkg.identifier, subpath), key);
