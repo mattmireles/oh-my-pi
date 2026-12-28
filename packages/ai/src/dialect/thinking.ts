@@ -114,9 +114,29 @@ export class ThinkingInbandScanner implements InbandScanner {
 		return events;
 	}
 
-	#consume(final: boolean): InbandScanEvent[] {
-		const events: InbandScanEvent[] = [];
+	/** DeepSeek and Kimi own the surrounding tool grammar. Return its suffix untouched on close. */
+	consumeSection(text: string, final: boolean, events: InbandScanEvent[]): string | undefined {
+		if (!this.#closeTag) {
+			this.#closeTag = "</think>";
+			events.push({ type: "thinkingStart" });
+		}
+		this.#buffer += text;
+		if (!final && this.#waiting === "newline" && !text.includes("\n")) return;
+		if (!final && this.#waiting === "ticks" && isAllBackticks(text)) return;
+		this.#waiting = undefined;
+		this.#consume(final, events, true);
+		if (this.#closeTag) {
+			if (!final) return;
+			this.#endThinking(events);
+		}
+		const rest = this.#buffer;
+		this.#buffer = "";
+		return rest;
+	}
+
+	#consume(final: boolean, events: InbandScanEvent[] = [], oneSection = false): InbandScanEvent[] {
 		for (;;) {
+			if (oneSection && !this.#closeTag) break;
 			if (this.#fenced) {
 				// Run even with an empty buffer so a held partial close flushes on final.
 				const result = this.#fenced.feed(this.#buffer, final);

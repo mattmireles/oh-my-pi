@@ -634,6 +634,21 @@ describe("MarkupHealingScanner Qwen-Coder function-call leak pattern", () => {
 });
 
 describe("MarkupHealingScanner thinking pattern", () => {
+	for (const pattern of ["dsml", "kimi"] as const) {
+		it(`preserves quoted tags and still separates real reasoning (${pattern})`, () => {
+			const visible =
+				"Result: `0` `<think>` tags, ``</think>``.\n```js\nconst fence = '```';\n<think>example</think>\n```\n";
+			const reasoning = "plan `</think>` private";
+			const input = `${visible}<think>${reasoning}</think>answer`;
+			for (const chunks of [[input], [...input]]) {
+				const healing = healer(pattern);
+				const events = [...chunks.flatMap(chunk => healing.feedEvents(chunk)), ...healing.flushEvents()];
+				expect(events.flatMap(e => (e.type === "text" ? [e.text] : [])).join("")).toBe(`${visible}answer`);
+				expect(events.flatMap(e => (e.type === "thinking" ? [e.thinking] : [])).join("")).toBe(reasoning);
+			}
+		});
+	}
+
 	it("parses plain think tags as thinking events across chunk boundaries", () => {
 		const healing = healer("thinking");
 		expect(healing.feedEvents("visible <thin")).toEqual([{ type: "text", text: "visible " }]);

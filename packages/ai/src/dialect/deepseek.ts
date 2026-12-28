@@ -1,10 +1,12 @@
 import { classifyJsonPrefix, parseJsonWithRepair } from "@oh-my-pi/pi-utils";
 import type { Message, ToolCall } from "../types";
 import { invalidToolCallArguments, parseToolCallArguments } from "../utils/tool-call-arguments";
+import { advanceCodeState, CodeSpanProbe, OUTSIDE_CODE, settleBacktickRun } from "./code-span";
 import { asRecord, mintToolCallId, partialSuffixOverlapAny } from "./coercion";
 import dialectPrompt from "./deepseek.md" with { type: "text" };
 import { assistantTranscriptParts, collectToolResultRun, messageContentText, stringifyJson } from "./rendering";
 import { TerminatorWait } from "./terminator-wait";
+import { ThinkingInbandScanner } from "./thinking";
 import { literalOpeners, type MarkupOpener } from "./markup";
 import type {
 	DialectDefinition,
@@ -252,86 +254,6 @@ const MALFORMED_CALL_NAME =
 	/<[｜|]DSML[｜|]invoke\s+name="([^"]+)"|(?:^|\n)[ \t]*([A-Za-z_][\w.-]*)[ \t]*\r?\n[ \t]*<[｜|]DSML[｜|]parameter/u;
 const VISIBLE_TAIL_LIMIT = 48;
 
-/**
- * Markdown code the model has written in visible text, tracked so re-spelled
- * template tokens it quotes (`` `<｜tool_calls_begin｜>` ``) stay prose. `fence`
- * is the backtick run that opened the current span or block (0 outside code),
- * `run` a backtick run still being read, `newline` whether the last
- * non-blank character was a line break.
- */
-interface CodeState {
-	readonly fence: number;
-	readonly run: number;
-	readonly newline: boolean;
-}
-const OUTSIDE_CODE: CodeState = { fence: 0, run: 0, newline: false };
-const BACKTICK = 0x60;
-const LINE_FEED = 0x0a;
-
-/** A finished backtick run opens code, or closes it when it matches the opening run. */
-function settleBacktickRun(fence: number, run: number): number {
-	if (run === 0) return fence;
-	if (fence === 0) return run;
-	return run === fence ? 0 : fence;
-}
-
-function advanceCodeState(state: CodeState, text: string): CodeState {
-	let { fence, run, newline } = state;
-	for (let i = 0; i < text.length; i++) {
-		const c = text.charCodeAt(i);
-		if (c === BACKTICK) {
-			run++;
-			newline = false;
-			continue;
-		}
-		fence = settleBacktickRun(fence, run);
-		run = 0;
-		if (c === LINE_FEED) {
-			// A blank line ends the paragraph and any inline span left open in it.
-			if (newline && fence < 3) fence = 0;
-			newline = true;
-		} else if (!/\s/.test(text[i]!)) {
-			newline = false;
-		}
-	}
-	return { fence, run, newline };
-}
-
-interface InlineSpanProbe {
-	readonly fence: number;
-	run: number;
-	newline: boolean;
-}
-
-/**
- * Whether an inline span opened by a `fence`-long backtick run closes in
- * `text` before its paragraph ends. Markdown renders an unmatched run as plain
- * text, so only a closed span is code. `undefined` until the stream decides.
- */
-function inlineSpanCloses(probe: InlineSpanProbe, text: string, from: number, final: boolean): boolean | undefined {
-	const { fence } = probe;
-	let { run, newline } = probe;
-	for (let i = from; i < text.length; i++) {
-		const c = text.charCodeAt(i);
-		if (c === BACKTICK) {
-			run++;
-			newline = false;
-			continue;
-		}
-		if (run === fence) return true;
-		run = 0;
-		if (c === LINE_FEED) {
-			if (newline) return false;
-			newline = true;
-		} else if (!/\s/.test(text[i]!)) {
-			newline = false;
-		}
-	}
-	probe.run = run;
-	probe.newline = newline;
-	return final ? run === fence : undefined;
-}
-
 type State =
 	| "outside"
 	| "thinking"
@@ -351,7 +273,7 @@ export class DeepSeekInbandScanner implements InbandScanner {
 	#inToolSection = false;
 	#id = "";
 	#name = "";
-	#thinking = "";
+	readonly #thinking = new ThinkingInbandScanner();
 	#dsmlArgs: Record<string, unknown> = {};
 	#dsmlParamName = "";
 	#dsmlParamIsString = true;
@@ -374,7 +296,7 @@ export class DeepSeekInbandScanner implements InbandScanner {
 	/** Markdown code state of the visible text emitted so far. */
 	#code = OUTSIDE_CODE;
 	/** While a re-spelled token is ambiguous, only advance its closing-span probe over new bytes. */
-	#inlineProbe: InlineSpanProbe | undefined;
+	readonly #inlineProbe = new CodeSpanProbe();
 	readonly #closeWait = new TerminatorWait();
 
 	constructor(options: InbandScannerOptions = {}) {
@@ -383,14 +305,9 @@ export class DeepSeekInbandScanner implements InbandScanner {
 
 	feed(text: string): InbandScanEvent[] {
 		if (text.length === 0) return [];
-		if (this.#inlineProbe) {
-			this.#buffer += text;
-			if (inlineSpanCloses(this.#inlineProbe, text, 0, false) === undefined) return [];
-			this.#inlineProbe = undefined;
-		} else {
-			if (this.#closeWait.absorb(text)) return [];
-			this.#buffer = this.#closeWait.release(this.#buffer) + text;
-		}
+		if (this.#closeWait.absorb(text)) return [];
+		this.#buffer = this.#closeWait.release(this.#buffer) + text;
+		if (this.#inlineProbe.waiting(text)) return [];
 		const events = this.#consume(false);
 		// Arguments end at a template token in any accepted spelling, so defer
 		// deltas until a bar arrives — unless a fragment already pending at the
@@ -402,17 +319,17 @@ export class DeepSeekInbandScanner implements InbandScanner {
 	}
 
 	flush(): InbandScanEvent[] {
-		this.#inlineProbe = undefined;
+		this.#inlineProbe.waiting("", true);
 		this.#buffer = this.#closeWait.release(this.#buffer);
 		return this.#consume(true);
 	}
 
 	#consume(final: boolean): InbandScanEvent[] {
 		const events: InbandScanEvent[] = [];
-		while (this.#buffer.length > 0) {
+		while (this.#buffer.length > 0 || (final && this.#state === "thinking")) {
 			if (this.#state === "outside") {
 				this.#consumeOutside(final, events);
-				if (this.#state !== "outside" && this.#buffer.length > 0) continue;
+				if (this.#state !== "outside") continue;
 				break;
 			}
 			if (this.#state === "thinking") {
@@ -446,7 +363,6 @@ export class DeepSeekInbandScanner implements InbandScanner {
 			}
 			if (!this.#consumeDsmlParam(final, events)) break;
 		}
-		if (final && this.#state === "thinking") this.#endThinking(events);
 		if (final && this.#pendingDsmlSection !== undefined) {
 			this.#emitText(this.#pendingDsmlSection + this.#buffer, events);
 			this.#pendingDsmlSection = undefined;
@@ -496,16 +412,22 @@ export class DeepSeekInbandScanner implements InbandScanner {
 				return;
 			}
 			this.#emitText(this.#buffer.slice(0, match.index), events);
-			this.#buffer = this.#buffer.slice(match.index + match.raw.length);
 			const reasoningTag = match.token === THINK_OPEN || match.token === THINK_CLOSE;
-			// A fenced code block is text the model is showing (an example, a file it
-			// was asked to print), never a call: its template markup stays literal.
-			if (!reasoningTag && settleBacktickRun(this.#code.fence, this.#code.run) >= 3) {
+			const after = match.index + match.raw.length;
+			const quoted = reasoningTag
+				? this.#inlineProbe.quoted(this.#code, this.#buffer, after, final)
+				: settleBacktickRun(this.#code.fence, this.#code.run) >= 3;
+			if (quoted === undefined) {
+				this.#buffer = this.#buffer.slice(match.index);
+				return;
+			}
+			this.#buffer = this.#buffer.slice(after);
+			if (quoted) {
 				this.#emitText(match.raw, events);
 				continue;
 			}
 			// Markup inside an open inline span proves its backticks never closed.
-			if (match.raw !== match.token) {
+			if (reasoningTag || match.raw !== match.token) {
 				const fence = settleBacktickRun(this.#code.fence, this.#code.run);
 				if (fence > 0 && fence < 3) this.#code = OUTSIDE_CODE;
 			}
@@ -522,8 +444,7 @@ export class DeepSeekInbandScanner implements InbandScanner {
 			}
 			if (match.token === THINK_OPEN) {
 				this.#state = "thinking";
-				this.#thinking = "";
-				if (this.#parseThinking) events.push({ type: "thinkingStart" });
+				this.#thinking.consumeSection("", false, this.#parseThinking ? events : []);
 				return;
 			}
 			if (match.token === DSML_TOOL_CALLS_OPEN_FULLWIDTH || match.token === DSML_TOOL_CALLS_OPEN_ASCII) {
@@ -582,17 +503,15 @@ export class DeepSeekInbandScanner implements InbandScanner {
 	}
 
 	#consumeThinking(final: boolean, events: InbandScanEvent[]): void {
-		const close = this.#buffer.indexOf(THINK_CLOSE);
-		if (close === -1) {
-			const hold = final ? 0 : partialSuffixOverlapAny(this.#buffer, [THINK_CLOSE]);
-			this.#emitThinking(this.#buffer.slice(0, this.#buffer.length - hold), events);
-			this.#buffer = this.#buffer.slice(this.#buffer.length - hold);
-			if (final) this.#endThinking(events);
-			return;
+		const output = this.#parseThinking ? events : [];
+		const rest = this.#thinking.consumeSection(this.#buffer, final, output);
+		if (!this.#parseThinking) {
+			for (const event of output) {
+				if (event.type === "thinkingDelta") events.push({ type: "text", text: event.delta });
+			}
 		}
-		this.#emitThinking(this.#buffer.slice(0, close), events);
-		this.#buffer = this.#buffer.slice(close + THINK_CLOSE.length);
-		this.#endThinking(events);
+		this.#buffer = rest ?? "";
+		if (rest !== undefined) this.#state = "outside";
 	}
 
 	#consumeSection(final: boolean, events: InbandScanEvent[]): boolean {
@@ -848,22 +767,6 @@ export class DeepSeekInbandScanner implements InbandScanner {
 		events.push({ type: "toolArgDelta", id: this.#id, name: this.#name, key: this.#dsmlParamName, delta: chunk });
 	}
 
-	#emitThinking(delta: string, events: InbandScanEvent[]): void {
-		if (delta.length === 0) return;
-		if (this.#parseThinking) {
-			this.#thinking += delta;
-			events.push({ type: "thinkingDelta", delta });
-		} else {
-			events.push({ type: "text", text: delta });
-		}
-	}
-
-	#endThinking(events: InbandScanEvent[]): void {
-		if (this.#parseThinking) events.push({ type: "thinkingEnd", thinking: this.#thinking });
-		this.#thinking = "";
-		this.#state = "outside";
-	}
-
 	#parseArgs(rawArgs: string): Record<string, unknown> {
 		const trimmed = rawArgs.trim();
 		if (trimmed.length === 0) return {};
@@ -904,17 +807,9 @@ export class DeepSeekInbandScanner implements InbandScanner {
 		let template = findDeepSeekTemplateToken(this.#buffer, OUTSIDE_TEMPLATE_TOKENS);
 		while (template && template.raw !== template.token && (!literal || template.index < literal.index)) {
 			const code = advanceCodeState(this.#code, this.#buffer.slice(0, template.index));
-			const fence = settleBacktickRun(code.fence, code.run);
-			if (fence === 0) break;
-			if (fence < 3) {
-				const probe: InlineSpanProbe = { fence, run: 0, newline: false };
-				const closes = inlineSpanCloses(probe, this.#buffer, template.index + template.raw.length, final);
-				if (closes === undefined) {
-					this.#inlineProbe = probe;
-					return template.index;
-				}
-				if (!closes) break;
-			}
+			const quoted = this.#inlineProbe.quoted(code, this.#buffer, template.index + template.raw.length, final);
+			if (quoted === undefined) return template.index;
+			if (!quoted) break;
 			template = findDeepSeekTemplateToken(
 				this.#buffer,
 				OUTSIDE_TEMPLATE_TOKENS,

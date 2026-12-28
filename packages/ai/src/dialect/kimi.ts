@@ -2,6 +2,7 @@ import { literalOpeners } from "./markup";
 import type { Message, ToolCall } from "../types";
 import { parseToolCallArguments } from "../utils/tool-call-arguments";
 import { asRecord, emitTextHolding, normalizeKimiFunctionName, partialSuffixOverlapAny } from "./coercion";
+import { advanceCodeState, CodeSpanProbe, OUTSIDE_CODE } from "./code-span";
 import dialectPrompt from "./kimi.md" with { type: "text" };
 import {
 	assistantTranscriptParts,
@@ -11,7 +12,7 @@ import {
 	stringifyJson,
 } from "./rendering";
 import { TerminatorWait } from "./terminator-wait";
-import { ThinkingBlock } from "./thinking-block";
+import { ThinkingInbandScanner } from "./thinking";
 import type {
 	DialectDefinition,
 	DialectRenderOptions,
@@ -47,7 +48,9 @@ export class KimiInbandScanner implements InbandScanner {
 	#id = "";
 	#name = "";
 	#rawBlock = "";
-	readonly #thinking = new ThinkingBlock();
+	readonly #thinking = new ThinkingInbandScanner();
+	readonly #inlineProbe = new CodeSpanProbe();
+	#code = OUTSIDE_CODE;
 	readonly #closeWait = new TerminatorWait();
 	readonly #parseThinking: boolean;
 
@@ -59,19 +62,21 @@ export class KimiInbandScanner implements InbandScanner {
 		if (text.length === 0) return [];
 		if (this.#closeWait.absorb(text)) return [];
 		this.#buffer = this.#closeWait.release(this.#buffer) + text;
+		if (this.#inlineProbe.waiting(text)) return [];
 		const events = this.#consume(false);
 		if (this.#state === "args") this.#closeWait.arm(KIMI_CALL_END, this.#buffer);
 		return events;
 	}
 
 	flush(): InbandScanEvent[] {
+		this.#inlineProbe.waiting("", true);
 		this.#buffer = this.#closeWait.release(this.#buffer);
 		return this.#consume(true);
 	}
 
 	#consume(final: boolean): InbandScanEvent[] {
 		const events: InbandScanEvent[] = [];
-		while (this.#buffer.length > 0) {
+		while (this.#buffer.length > 0 || (final && this.#state === "thinking")) {
 			if (this.#state === "outside") {
 				if (!this.#consumeOutside(final, events)) break;
 				continue;
@@ -94,10 +99,6 @@ export class KimiInbandScanner implements InbandScanner {
 
 			if (!this.#consumeArgs(final, events)) break;
 		}
-		if (final && this.#state === "thinking") {
-			this.#thinking.end(events);
-			this.#state = "outside";
-		}
 		return events;
 	}
 
@@ -108,15 +109,30 @@ export class KimiInbandScanner implements InbandScanner {
 		if (thinkStart !== -1 && (start === -1 || thinkStart < start)) start = thinkStart;
 		if (start === -1) {
 			const tags = this.#parseThinking ? TOKENS_THINK : TOKENS;
-			this.#buffer = emitTextHolding(this.#buffer, tags, final, events);
+			const rest = emitTextHolding(this.#buffer, tags, final, events);
+			if (this.#parseThinking)
+				this.#code = advanceCodeState(this.#code, this.#buffer.slice(0, this.#buffer.length - rest.length));
+			this.#buffer = rest;
 			return false;
 		}
 
-		if (start > 0) events.push({ type: "text", text: this.#buffer.slice(0, start) });
+		if (start > 0) {
+			const text = this.#buffer.slice(0, start);
+			events.push({ type: "text", text });
+			if (this.#parseThinking) this.#code = advanceCodeState(this.#code, text);
+		}
 		this.#buffer = this.#buffer.slice(start);
 		if (this.#parseThinking && this.#buffer.startsWith(THINK_OPEN)) {
+			const quoted = this.#inlineProbe.quoted(this.#code, this.#buffer, THINK_OPEN.length, final);
+			if (quoted === undefined) return false;
 			this.#buffer = this.#buffer.slice(THINK_OPEN.length);
-			this.#thinking.start(events);
+			if (quoted) {
+				events.push({ type: "text", text: THINK_OPEN });
+				this.#code = advanceCodeState(this.#code, THINK_OPEN);
+				return true;
+			}
+			this.#code = OUTSIDE_CODE;
+			this.#thinking.consumeSection("", false, events);
 			this.#state = "thinking";
 			return true;
 		}
@@ -129,8 +145,9 @@ export class KimiInbandScanner implements InbandScanner {
 	}
 
 	#consumeThinking(final: boolean, events: InbandScanEvent[]): boolean {
-		this.#buffer = this.#thinking.consumeUntil(this.#buffer, THINK_CLOSE, final, events);
-		if (this.#thinking.open) return false;
+		const rest = this.#thinking.consumeSection(this.#buffer, final, events);
+		this.#buffer = rest ?? "";
+		if (rest === undefined) return false;
 		this.#state = "outside";
 		return true;
 	}
