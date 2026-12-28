@@ -1,6 +1,8 @@
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import { resolveServedEffortForModel } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { AgentViewSession } from "../../session/agent-session-handle";
 import { type ConfiguredThinkingLevel } from "../../utils/render-utils";
-import { parseConfiguredThinkingLevel } from "../../thinking/levels";
+import { AUTO_THINKING, parseCliThinkingLevel } from "../../thinking/levels";
 
 /** Text shown when the active model has no thinking dial. */
 export function noThinkingMessage(session: AgentViewSession): string {
@@ -20,9 +22,16 @@ export function resolveThinkingArgument(
 	if (!session.model?.reasoning) return { error: noThinkingMessage(session) };
 	const choices = session.getAvailableEffortSelectors();
 	const selector = args.trim().toLowerCase();
-	const parsed = parseConfiguredThinkingLevel(selector);
-	if (parsed === undefined || !choices.includes(parsed)) {
+	const parsed = parseCliThinkingLevel(selector);
+	if (parsed === undefined) {
 		return { error: `Unknown thinking level: ${selector}. Available: ${choices.join(", ")}` };
 	}
-	return { level: parsed };
+	const level =
+		parsed === AUTO_THINKING || parsed === ThinkingLevel.Off || parsed === ThinkingLevel.Inherit
+			? parsed
+			: resolveServedEffortForModel(session.model, parsed);
+	if (level === undefined || !choices.includes(level)) {
+		return { error: `Unknown thinking level: ${selector}. Available: ${choices.join(", ")}` };
+	}
+	return { level };
 }

@@ -1,5 +1,7 @@
 export { once, untilAborted } from "./abortable";
 export * from "./async";
+export type * from "./bun/types";
+export type { WhichOptions } from "./which";
 export * from "./binary";
 export * from "./bounded-json";
 export * from "./bytes";
@@ -7,6 +9,7 @@ export * from "./cgroup";
 export * from "./color";
 export * from "./dirs";
 export * from "./scoped-global";
+export * from "./project-trust";
 export * from "./env";
 export * from "./executable";
 export * from "./fetch-retry";

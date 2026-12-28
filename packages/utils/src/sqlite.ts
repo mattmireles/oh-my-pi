@@ -1,10 +1,11 @@
 /** Shared SQLite opening, error attribution, and result-code classification for persistent stores. */
-import { constants, Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { installSqliteLockShim } from "@oh-my-pi/pi-natives/sqlite-locks";
 import { getAgentDbPath, getAgentDir, getConfigRootDir } from "./dirs";
+import { sqlite } from "./bun/builtin";
 import { getDbBusyTimeoutMs } from "./env";
 import { withFileLockSync } from "./file-lock";
 import { isEexist, isEnoent } from "./fs-error";
@@ -14,6 +15,10 @@ import * as logger from "./logger";
 const BUSY_MAX_ATTEMPTS = 4;
 const BUSY_BASE_DELAY_MS = 100;
 const SQLITE_STORE_SUFFIXES = ["-wal", "-shm", "-journal", ""];
+
+function openBunDatabase(filename: string, options?: Record<string, unknown>): Database {
+	return new sqlite.Database(filename, options) as unknown as Database;
+}
 
 let sqliteLockShimInstalled: boolean | undefined;
 
@@ -271,11 +276,16 @@ function privateStorePath(dbPath: string): string {
 	return file;
 }
 
+/** SQLite C API open flags (`sqlite3.h`), passed as Bun's numeric `Database` mode. */
+const SQLITE_OPEN_READWRITE = 0x00000002;
+const SQLITE_OPEN_NOFOLLOW = 0x01000000;
+
 function openWriter(dbPath: string, privateStore: boolean): Database {
 	ensureSqliteLockShim();
-	if (!privateStore || process.platform === "win32") return new Database(dbPath);
+	if (!privateStore || process.platform === "win32") return openBunDatabase(dbPath);
 	// Without CREATE a concurrent unlink cannot reintroduce SQLite's default mode.
-	return new Database(dbPath, constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_NOFOLLOW);
+	const OpenDatabase = sqlite.Database as unknown as new (filename: string, flags: number) => Database;
+	return new OpenDatabase(dbPath, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW);
 }
 
 // A peer may quarantine the checked file before SQLite opens it. Retry only
@@ -604,10 +614,10 @@ export interface SqliteReaderOptions {
  */
 export function openSqliteReader(filePath: string, { queryOnly = true }: SqliteReaderOptions = {}): Database {
 	const openReadWrite = () =>
-		configureSqliteReader(new Database(filePath, { readwrite: true, create: false, strict: true }), queryOnly);
+		configureSqliteReader(openBunDatabase(filePath, { readwrite: true, create: false, strict: true }), queryOnly);
 	if (walSidecarsMissing(filePath)) return openReadWrite();
 	try {
-		return configureSqliteReader(new Database(filePath, { readonly: true, strict: true }), queryOnly);
+		return configureSqliteReader(openBunDatabase(filePath, { readonly: true, strict: true }), queryOnly);
 	} catch (error) {
 		if (!isSqliteCantOpenError(error)) throw error;
 	}
@@ -741,7 +751,7 @@ export function openQuarantinedStoreForSalvage(backupPath: string): SalvageSourc
 			if (!isEnoent(error)) throw error;
 		}
 		const probe = (): Database => {
-			const opened = new Database(copyPath);
+			const opened = openBunDatabase(copyPath);
 			try {
 				opened.query("SELECT count(*) FROM sqlite_master").get();
 				return opened;
