@@ -17,7 +17,7 @@ import type { Settings } from "../../config/settings";
 import type { AgentSession } from "../../session/agent-session";
 import type { ManagedJournal } from "./journal";
 import { managedRootById } from "./roots";
-import { offeredLevels, supportsManagedRole } from "./offers";
+import { offeredLevels, REVIEW_ROLES, supportsManagedRole } from "./offers";
 import { ManagedRoutingError } from "./policy";
 import type { ManagedAuthorization, ManagedDecisionFacts, ManagedOffer, ManagedRouteAuthorization } from "./types";
 
@@ -152,6 +152,7 @@ export function authorizationsFromAnswer(
 		const holds = decisionHolds(decision, Math.max(1, item.rows?.length ?? 0));
 		if (typeof holds === "string") invalid(`item ${item.item} ${holds}`);
 		let retry: ManagedRouteAuthorization["retry"];
+		let reviewRetry: ManagedRouteAuthorization["reviewRetry"];
 		if (answer.protocol === 2) {
 			if (
 				decision.route !== chosen.route ||
@@ -166,6 +167,8 @@ export function authorizationsFromAnswer(
 			for (const hold of holds) reserved.add(hold);
 			if (decision.retry !== undefined) {
 				const metadata = decision.retry;
+				// Review-class authority belongs to review roles only, and review roles carry only review authority (CLI: reviews.ts isReviewRole).
+				const review = decision.class === "reviews";
 				if (
 					!isRecord(metadata) ||
 					typeof metadata.digest !== "string" ||
@@ -175,12 +178,16 @@ export function authorizationsFromAnswer(
 					!metadata.tiers.every(tier => typeof tier === "string" && /^[SABCDF]$/.test(tier)) ||
 					metadata.tiers[0] !== decision.tier ||
 					!decision.class ||
-					decision.class === "reviews" ||
+					review !== REVIEW_ROLES.has(item.agent) ||
 					item.pin ||
-					chosen.route.startsWith("lunaroute/")
+					// Review authority is rowless and may name any ranked review route, LunaRoute included; a non-review
+					// retry never does, since LunaRoute is only a terminal fallback.
+					(review ? (item.rows?.length ?? 0) > 0 : chosen.route.startsWith("lunaroute/"))
 				)
 					invalid("invalid replacement authority");
-				retry = { digest: metadata.digest, tiers: metadata.tiers };
+				const authority = { digest: metadata.digest, tiers: metadata.tiers };
+				if (review) reviewRetry = authority;
+				else retry = authority;
 			}
 		}
 		const facts: ManagedDecisionFacts = {
@@ -190,7 +197,13 @@ export function authorizationsFromAnswer(
 		};
 		return {
 			kind: "route",
-			...(answer.protocol === 2 ? { protocol: 2 as const, retry } : {}),
+			...(answer.protocol === 2
+				? {
+						protocol: 2 as const,
+						...(retry ? { retry } : {}),
+						...(reviewRetry ? { reviewRetry } : {}),
+					}
+				: {}),
 			harness: chosen.harness,
 			offer: chosen.offer,
 			root: context.root,

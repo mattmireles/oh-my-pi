@@ -290,7 +290,10 @@ export async function finishManagedSpawn(
 		: { state: "failed" as const, reason: outcome.failure ?? "the attempt ended without a result" };
 	if (authorization.harness === "antigravity" && verdict.state === "verified") {
 		const native = attempt && root.journal.attempt(attempt.id);
-		if (!outcome.spendPossible || (attempt && (!native?.spent || !native.child || native.child !== result?.managedEvidence?.sessionId))) {
+		if (
+			!outcome.spendPossible ||
+			(attempt && (!native?.spent || !native.child || native.child !== result?.managedEvidence?.sessionId))
+		) {
 			verdict.state = "unverified";
 			verdict.reason = "Missing native Antigravity spend or session confirmation";
 		}
@@ -482,7 +485,8 @@ async function dispatchDecisions(
 	}
 	try {
 		signal?.throwIfAborted();
-		if (task && answer.managedTasks !== 2) throw new ManagedRoutingError("The policy does not support managed tasks.");
+		if (task && answer.managedTasks !== 2)
+			throw new ManagedRoutingError("The policy does not support managed tasks.");
 		task?.check();
 		return authorizationsFromAnswer(answer, context);
 	} catch (error) {
@@ -1011,7 +1015,12 @@ async function releaseSpawns(args: {
 			callerModel !== undefined &&
 			!callerModel.includes("/") &&
 			authorization.route.split("/").pop() === callerModel;
-		if (callerModel !== undefined && callerModel !== selector && callerModel !== authorization.route && !matchesSlug) {
+		if (
+			callerModel !== undefined &&
+			callerModel !== selector &&
+			callerModel !== authorization.route &&
+			!matchesSlug
+		) {
 			throw new ManagedRoutingError(
 				`Task item ${spec.item} asked for model ${JSON.stringify(callerModel)}, but the routing policy assigned ${selector}. In a managed session omit \`model\`; the policy chooses it.`,
 			);
@@ -1087,7 +1096,8 @@ async function releaseSpawns(args: {
 		}
 	} catch (error) {
 		for (const { authorization } of prepared) {
-			if (authorization.kind === "route" && authorization.remote) preparedHostKeys.push(authorization.remote.requestKey);
+			if (authorization.kind === "route" && authorization.remote)
+				preparedHostKeys.push(authorization.remote.requestKey);
 		}
 		for (const key of preparedHostKeys) {
 			root.hostExec?.cancel(key, key);
@@ -1214,7 +1224,9 @@ export async function reauthorizeManagedChild(args: {
 			root: rootId,
 			call,
 			attempt: 1,
-			...(root.protocol === 2 && reauthBinding && root.coordinatorEdited(reauthBinding) ? { coordinatorEdited: true } : {}),
+			...(root.protocol === 2 && reauthBinding && root.coordinatorEdited(reauthBinding)
+				? { coordinatorEdited: true }
+				: {}),
 			...(root.protocol === 2 ? { continuation: true } : {}),
 			sessionHarness: "omp",
 			binding: dispatchBinding(root, session.cwd).wire,
@@ -1229,9 +1241,11 @@ export async function reauthorizeManagedChild(args: {
 		{ root: rootId, cwd: session.cwd, call, attempt: 1, items },
 		signal,
 	);
-	if (authorization!.level !== prior.level || authorization!.retry) {
+	if (authorization!.level !== prior.level || authorization!.retry || authorization!.reviewRetry) {
 		await settleHolds(root, authorization!, "refused-pre-spend", { notLaunched: true });
-		throw new ManagedRoutingError("A continuation requires the unchanged model and effort, without retry.");
+		throw new ManagedRoutingError(
+			"A continuation requires the unchanged model and effort, without retry or review retry.",
+		);
 	}
 	const next = prior.remote ? { ...authorization!, remote: prior.remote } : authorization!;
 	root.children.set(childId, next);

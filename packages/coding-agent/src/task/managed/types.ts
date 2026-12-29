@@ -75,8 +75,16 @@ export interface ManagedRouteAuthorization {
 	protocol?: 2;
 	/** Execution engine serving this route (`omp` when absent in legacy records). */
 	harness?: ManagedHarness;
-	/** Explicit policy permission, for an automatic nonterminal decision only. */
+	/**
+	 * Explicit policy permission to replace this item's rejected spawn on a confirmed pre-spend refusal,
+	 * for an automatic nonterminal non-review decision only. Never set for a review class.
+	 */
 	retry?: { digest: string; tiers: string[] };
+	/**
+	 * The same wire metadata for a rowless review slot (`class: "reviews"`). Recorded for the review
+	 * board's own authority but never replaces a spawn: only {@link retry} is replacement authority.
+	 */
+	reviewRetry?: { digest: string; tiers: string[] };
 	/** Engine-generated opaque offer id the decision referenced. */
 	offer: string;
 	/** Root session id of the spawn tree. */
