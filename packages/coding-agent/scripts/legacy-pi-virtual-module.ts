@@ -65,6 +65,8 @@ const BUNDLED_PACKAGES: readonly BundledPackage[] = [
 const TYPEBOX_MODULE_KEY = "typebox";
 const TYPEBOX_COMPAT_MODULE = "legacy-typebox.ts";
 const MAIN_THREAD_UNSAFE_WILDCARD_BASENAMES = new Set(["worker-entry"]);
+/** Export targets extensions can import as a module namespace; assets such as `.wasm` or notices are not. */
+const MODULE_TARGET = /\.(ts|tsx|mts|cts|js|mjs|cjs|jsx)$/;
 
 /** One namespace module the binary must retain for legacy extension imports. */
 export interface BundledPiEntry {
@@ -117,9 +119,6 @@ function parseWildcardPattern(exportKey: string, sourcePattern: string): Wildcar
 		sourceSuffix: sourcePattern.slice(sourceStar + 1),
 	};
 }
-
-/** Export targets that are loader-read binary artifacts rather than importable modules. */
-const BINARY_ARTIFACT_EXPORT = /\.(wasm|node)$/;
 
 function exportImportTarget(value: unknown): string | null {
 	if (typeof value === "string") return value;
@@ -186,6 +185,8 @@ async function resolvePackageRoot(
  * Derive the bundled legacy Pi module surface from current package exports.
  * Named wildcard exports are expanded from source, including `x/index`
  * spellings; root catch-alls only per {@link BundledPackage.rootWildcard}.
+ * Asset exports stay out: a binary would embed them, and one that is only
+ * built for some releases (the natives `.wasm`) would fail the bundle.
  */
 export async function collectBundledPiEntries(layout: LegacyPiLayout = DEFAULT_LAYOUT): Promise<BundledPiEntry[]> {
 	const entries: BundledPiEntry[] = [];
@@ -213,9 +214,8 @@ export async function collectBundledPiEntries(layout: LegacyPiLayout = DEFAULT_L
 
 		for (const exportKey in exportsField) {
 			if (!exportKey.startsWith("./") || exportKey === "." || exportKey.includes("*")) continue;
-			// Binary addon artifacts (`./wasm.wasm`) are loaded by path, never imported, and are
-			// absent from a native-only build: bundling one would fail or embed it in the binary.
-			if (BINARY_ARTIFACT_EXPORT.test(exportImportTarget(exportsField[exportKey]) ?? "")) continue;
+			const target = exportImportTarget(exportsField[exportKey]);
+			if (target && !MODULE_TARGET.test(target)) continue;
 			const subpath = exportKey.slice(2);
 			const key = `${manifest.name}/${subpath}`;
 			addEntry(key, bindingForSubpath(pkg.identifier, subpath), key);
@@ -226,7 +226,7 @@ export async function collectBundledPiEntries(layout: LegacyPiLayout = DEFAULT_L
 			const sourcePattern = exportImportTarget(exportsField[exportKey]);
 			if (!sourcePattern) continue;
 			const pattern = parseWildcardPattern(exportKey, sourcePattern);
-			if (!pattern || !/\.(ts|tsx|mts|cts|js|mjs|cjs|jsx)$/.test(pattern.sourceSuffix)) continue;
+			if (!pattern || !MODULE_TARGET.test(pattern.sourceSuffix)) continue;
 			const rootWildcard = pattern.exportPrefix === "" || pattern.exportPrefix === "/";
 			if (rootWildcard && !pkg.rootWildcard) continue;
 
