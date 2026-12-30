@@ -16321,10 +16321,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				} else {
 					await this.sessionManager.flush();
 				}
+				const configuredDirs = cfgWorkspaceAdditionalDirectories.get(this.settings);
 				await this.sessionManager.newSession({
 					...options,
-					additionalDirectories: cfgWorkspaceAdditionalDirectories.get(this.settings),
+					additionalDirectories: configuredDirs,
 				});
+				this.#settingsWorkspaceDirectories = configuredDirs;
 				await this.#secrets.load([]);
 				this.#restoreSamplingOverrides();
 				this.ttsrManager?.resetSession();
@@ -18883,6 +18885,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const previousInheritedProviderPromptCacheKey = this.#inheritedProviderPromptCacheKey;
 		const previousPromptCacheKey = this.agent.promptCacheKey;
 		const previousTaskSiblingCandidate = this.sessionManager.getTaskSiblingCandidate();
+		const previousSettingsWorkspaceDirectories = this.#settingsWorkspaceDirectories;
 
 		// Snapshot the full checkpoint runtime state: the success path calls
 		// #rehydrateCheckpointRewindState(), which clears and rebuilds all four
@@ -19124,6 +19127,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 			// The switch has committed: a rolled-back one must not write the target's journal.
 			if (switchingToDifferentSession) this.#recovery.clearActiveRetryFallback();
+			// Merge active configured workspace directories with any roots restored from the
+			// target session header, matching startup resume/fork and newSession semantics.
+			const configuredDirs = cfgWorkspaceAdditionalDirectories.get(this.settings);
+			if (configuredDirs.length > 0) {
+				const existing = this.sessionManager.getAdditionalDirectories();
+				const merged = [...new Set([...existing, ...configuredDirs])];
+				await this.sessionManager.setAdditionalDirectories(merged);
+			}
+			this.#settingsWorkspaceDirectories = configuredDirs;
 			this.#persistRebuiltEvalStateContext(this.agent.state.messages);
 			if (switchingToDifferentSession || didReloadConversationChange) {
 				this.#clearSessionScopedToolState({ sameSession: !switchingToDifferentSession });
@@ -19193,6 +19205,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				this.sessionManager.restoreSessionClaim(previousSessionClaim, previousSessionState.sessionFile);
 			}
 			this.sessionManager.restoreState(previousSessionState);
+			this.#settingsWorkspaceDirectories = previousSettingsWorkspaceDirectories;
 			uiTeardown?.rollback();
 			this.#secrets.restore(previousObfuscator);
 			this.#restoreSamplingOverrides();

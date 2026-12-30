@@ -23,7 +23,10 @@ import type {
 	RpcHostExecRunParams,
 	RpcHostExecTerminalReply,
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/host-exec";
+import { handleRpcSessionChange } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mode";
+import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import {
 	authorizationsFromAnswer,
 	ManagedSessionGate,
@@ -36,7 +39,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/task/managed/dispatch";
 import { runHostExecAntigravitySubprocess } from "@oh-my-pi/pi-coding-agent/task/managed/host-exec-runner";
 import { parseSubagentPolicy } from "@oh-my-pi/pi-coding-agent/task/managed/policy-argv";
-import { ManagedRoot } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
+import { ManagedRoot, managedRootById } from "@oh-my-pi/pi-coding-agent/task/managed/roots";
 import type {
 	ManagedAuthorization,
 	ManagedOffer,
@@ -308,6 +311,121 @@ function buildReviewModels() {
 	return models;
 }
 
+const AGY_POOL = createHash("sha256").update("antigravity/native-cli/Gemini Models").digest("hex");
+const AGY_HELIUM_OFFER: RpcHostExecOffer = {
+	harness: "antigravity",
+	route: "acp:antigravity/gemini-helium",
+	displayName: "Gemini Helium",
+	levels: ["low", "medium", "high"],
+	pool: AGY_POOL,
+};
+const AGY_FRONTIER_OFFER: RpcHostExecOffer = {
+	harness: "antigravity",
+	route: "acp:antigravity/gemini-4-neon",
+	displayName: "Gemini 4 Neon",
+	levels: ["low", "medium", "high"],
+	pool: AGY_POOL,
+};
+
+async function createReviewAuthAndRegistry(dirPath: string) {
+	const auth = await AuthStorage.create(path.join(dirPath, "auth.db"));
+	engineCleanups.push(() => auth.close());
+	vi.spyOn(auth.keys, "prefetchUsage").mockResolvedValue(undefined);
+	const models = buildReviewModels();
+	const now = Date.now();
+	for (const provider of ["openai-codex", "anthropic", "cursor"] as const) {
+		await auth.credentials.set(provider, [
+			{
+				type: "oauth",
+				access: `tok-${provider}`,
+				refresh: `ref-${provider}`,
+				expires: now + 3_600_000,
+				accountId: `acct-${provider}`,
+			},
+		]);
+	}
+	const registry = new ModelRegistry(auth);
+	vi.spyOn(registry, "getAll").mockReturnValue(models);
+	vi.spyOn(registry, "getAvailable").mockReturnValue(models);
+	return { auth, models, registry };
+}
+
+function createPolicyArgv(overlayPath: string, storePath: string) {
+	return parseSubagentPolicy(
+		JSON.stringify([
+			BORG_BIN,
+			"model",
+			"policy",
+			"--catalog",
+			BORG_CATALOG,
+			"--overlay",
+			overlayPath,
+			"--store",
+			storePath,
+			"--protocol",
+			"2",
+		]),
+	);
+}
+
+function createMockHostExec(
+	hostOffers: RpcHostExecOffer[],
+	callbacks?: {
+		onHostPrepare?: (params: RpcHostExecPrepareParams) => Promise<{ ok: boolean; error?: string }>;
+		onHostRun?: (params: RpcHostExecRunParams) => Promise<RpcHostExecTerminalReply>;
+	},
+) {
+	const preparedCalls: RpcHostExecPrepareParams[] = [];
+	const runCalls: RpcHostExecRunParams[] = [];
+	const cancelledKeys: string[] = [];
+	const hostExec: HostExecClient = {
+		isEnabled: true,
+		capToken: "cap-test-1",
+		inventory: async () => ({
+			type: "host_exec_reply",
+			id: "inv-test-1",
+			state: "offered",
+			capToken: "cap-test-1",
+			offers: hostOffers,
+		}),
+		prepare: async params => {
+			preparedCalls.push(params);
+			const reply = callbacks?.onHostPrepare ? await callbacks.onHostPrepare(params) : { ok: true };
+			return {
+				type: "host_exec_reply",
+				id: `prep-${params.attempt}`,
+				state: "prepared",
+				...reply,
+			};
+		},
+		run: async params => {
+			runCalls.push(params);
+			if (callbacks?.onHostRun) return callbacks.onHostRun(params);
+			return {
+				type: "host_exec_reply",
+				id: `run-${params.attempt}`,
+				state: "terminal",
+				status: "completed",
+				output: "Review complete.\n[END VERDICT]",
+				spendPossible: true,
+				nativeSessionId: "agy-sess-1",
+				served: {
+					route: params.route,
+					level: params.level,
+					pool: params.pool,
+					attestation: "runtime-readback",
+					rawStopReason: "end_turn",
+					isFallback: false,
+				},
+			};
+		},
+		cancel: (_targetId, requestKey) => {
+			if (requestKey) cancelledKeys.push(requestKey);
+		},
+	};
+	return { hostExec, preparedCalls, runCalls, cancelledKeys };
+}
+
 async function createReviewEngineFixture(opts: {
 	overlayTasks: Record<string, unknown>[];
 	settingsOverrides?: Record<string, unknown>;
@@ -358,25 +476,7 @@ async function createReviewEngineFixture(opts: {
 	const storePath = path.join(dir.path(), "routing.sqlite");
 	const overlayPath = path.join(dir.path(), "overlay.json");
 	fs.writeFileSync(overlayPath, JSON.stringify({ version: 2, tasks: opts.overlayTasks }));
-	const auth = await AuthStorage.create(path.join(dir.path(), "auth.db"));
-	engineCleanups.push(() => auth.close());
-	vi.spyOn(auth.keys, "prefetchUsage").mockResolvedValue(undefined);
-	const models = buildReviewModels();
-	const now = Date.now();
-	for (const provider of ["openai-codex", "anthropic", "cursor"] as const) {
-		await auth.credentials.set(provider, [
-			{
-				type: "oauth",
-				access: `tok-${provider}`,
-				refresh: `ref-${provider}`,
-				expires: now + 3_600_000,
-				accountId: `acct-${provider}`,
-			},
-		]);
-	}
-	const registry = new ModelRegistry(auth);
-	vi.spyOn(registry, "getAll").mockReturnValue(models);
-	vi.spyOn(registry, "getAvailable").mockReturnValue(models);
+	const { auth, models, registry } = await createReviewAuthAndRegistry(dir.path());
 
 	const settings = await Settings.loadIsolated({
 		inMemory: false,
@@ -391,78 +491,20 @@ async function createReviewEngineFixture(opts: {
 	// Ensure allowlist is active on operator authority.
 	expect(cfgTaskPerCallModelAllow.get(settings.grantAuthority()).length).toBeGreaterThan(0);
 
-	const policyArgv = parseSubagentPolicy(
-		JSON.stringify([
-			BORG_BIN,
-			"model",
-			"policy",
-			"--catalog",
-			BORG_CATALOG,
-			"--overlay",
-			overlayPath,
-			"--store",
-			storePath,
-			"--protocol",
-			"2",
-		]),
-	);
+	const policyArgv = createPolicyArgv(overlayPath, storePath);
 	const root = new ManagedRoot(policyArgv);
 	const journalStore = memoryStore();
 	root.attach(() => rootSessionId);
 	root.attachSession(journalStore);
 	engineCleanups.push(() => root.detach());
 
-	const preparedCalls: RpcHostExecPrepareParams[] = [];
-	const runCalls: RpcHostExecRunParams[] = [];
-	const cancelledKeys: string[] = [];
+	const mockHost = createMockHostExec(opts.hostOffers ?? [], {
+		onHostPrepare: opts.onHostPrepare,
+		onHostRun: opts.onHostRun,
+	});
+	const { preparedCalls, runCalls, cancelledKeys } = mockHost;
 	if (opts.hostOffers) {
-		const hostOffers = opts.hostOffers;
-		const hostExec: HostExecClient = {
-			isEnabled: true,
-			capToken: "cap-test-1",
-			inventory: async () => ({
-				type: "host_exec_reply",
-				id: "inv-test-1",
-				state: "offered",
-				capToken: "cap-test-1",
-				offers: hostOffers,
-			}),
-			prepare: async params => {
-				preparedCalls.push(params);
-				const reply = opts.onHostPrepare ? await opts.onHostPrepare(params) : { ok: true };
-				return {
-					type: "host_exec_reply",
-					id: `prep-${params.attempt}`,
-					state: "prepared",
-					...reply,
-				};
-			},
-			run: async params => {
-				runCalls.push(params);
-				if (opts.onHostRun) return opts.onHostRun(params);
-				return {
-					type: "host_exec_reply",
-					id: `run-${params.attempt}`,
-					state: "terminal",
-					status: "completed",
-					output: "Review complete.\n[END VERDICT]",
-					spendPossible: true,
-					nativeSessionId: "agy-sess-1",
-					served: {
-						route: params.route,
-						level: params.level,
-						pool: params.pool,
-						attestation: "runtime-readback",
-						rawStopReason: "end_turn",
-						isFallback: false,
-					},
-				};
-			},
-			cancel: (_targetId, requestKey) => {
-				if (requestKey) cancelledKeys.push(requestKey);
-			},
-		};
-		root.hostExec = hostExec;
+		root.hostExec = mockHost.hostExec;
 	}
 
 	const reviewerAgent = {
@@ -837,13 +879,7 @@ describe.skipIf(!HAS_BORG_POLICY)(
 );
 
 describe.skipIf(!HAS_BORG_POLICY)("authorized reviewPaths for nonisolated read-only local managed review roles", () => {
-	const agyOffer = {
-		harness: "antigravity" as const,
-		route: "acp:antigravity/gemini-helium",
-		displayName: "Gemini Helium",
-		levels: ["low", "medium", "high"],
-		pool: createHash("sha256").update("antigravity/native-cli/Gemini Models").digest("hex"),
-	};
+	const agyOffer = AGY_HELIUM_OFFER;
 
 	it("carries canonical, prevalidated, immutable reviewPaths to hostExec.prepare and hostExec.run only for authorized nonisolated read-only reviews", async () => {
 		const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-review-snap-"));
@@ -1154,3 +1190,490 @@ describe.skipIf(!HAS_BORG_POLICY)("authorized reviewPaths for nonisolated read-o
 		expect(swapFixture.runCalls).toHaveLength(0);
 	}, 15_000);
 });
+
+/** Read the persisted session header from a durable `.jsonl` transcript on disk. */
+function readTranscriptHeader(file: string): { additionalDirectories?: string[]; cwd?: string } {
+	const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+	for (const line of lines) {
+		const parsed = JSON.parse(line) as { type?: string; additionalDirectories?: string[]; cwd?: string };
+		if (parsed.type === "session") return parsed;
+	}
+	throw new Error(`No session header found in ${file}`);
+}
+
+/** Write a durable transcript in `sessionDir` for `cwd` with optional `additionalDirectories`. */
+async function createDurableTranscript(
+	cwd: string,
+	sessionDir: string,
+	options?: { additionalDirectories?: string[] },
+): Promise<string> {
+	const manager = SessionManager.create(cwd, sessionDir);
+	if (options?.additionalDirectories?.length) {
+		await manager.setAdditionalDirectories(options.additionalDirectories);
+	}
+	manager.appendMessage({
+		role: "assistant",
+		content: [{ type: "text", text: "Prior turn before restore." }],
+		api: "openai-codex-responses",
+		provider: "openai-codex",
+		model: "gpt-6.2-sol",
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: Date.now(),
+	});
+	await manager.flush();
+	const file = manager.getSessionFile();
+	if (!file) throw new Error("Expected durable transcript file");
+	return file;
+}
+
+describe.skipIf(!HAS_BORG_POLICY)(
+	"production AgentSession switch/restore lifecycle with operator PI_CONFIG_FILES and managed reviewPaths",
+	() => {
+		async function createProductionReviewSession(opts: {
+			cwd?: string;
+			sessionDir?: string;
+			operatorConfig?: Record<string, unknown>;
+			projectSettings?: Record<string, unknown>;
+			sessionManagerFactory?: (cwd: string, sessionDir: string) => Promise<SessionManager>;
+		}) {
+			const dir = TempDir.createSync("@omp-review-prod-switch-");
+			engineCleanups.push(() => dir.removeSync());
+			const fakeHome = path.join(dir.path(), "home");
+			const sessionIndexDir = path.join(fakeHome, ".borg", "omp");
+			fs.mkdirSync(sessionIndexDir, { recursive: true });
+			const cwd = opts.cwd ?? path.join(dir.path(), "workspace");
+			const agentDir = path.join(dir.path(), "agent");
+			const sessionDir = opts.sessionDir ?? path.join(dir.path(), "sessions");
+			fs.mkdirSync(cwd, { recursive: true });
+			fs.mkdirSync(agentDir, { recursive: true });
+			fs.mkdirSync(sessionDir, { recursive: true });
+
+			if (opts.projectSettings) {
+				fs.mkdirSync(path.join(cwd, ".omp"), { recursive: true });
+				fs.writeFileSync(path.join(cwd, ".omp", "settings.json"), JSON.stringify(opts.projectSettings, null, 2));
+			}
+
+			const prevHome = Bun.env.HOME;
+			Bun.env.HOME = fakeHome;
+			engineCleanups.push(() => {
+				if (prevHome === undefined) delete Bun.env.HOME;
+				else Bun.env.HOME = prevHome;
+			});
+
+			const prevConfigFiles = process.env.PI_CONFIG_FILES;
+			engineCleanups.push(() => {
+				if (prevConfigFiles === undefined) delete process.env.PI_CONFIG_FILES;
+				else process.env.PI_CONFIG_FILES = prevConfigFiles;
+			});
+			if (opts.operatorConfig) {
+				const operatorConfigPath = path.join(dir.path(), "operator-config.json");
+				fs.writeFileSync(operatorConfigPath, JSON.stringify(opts.operatorConfig, null, 2));
+				process.env.PI_CONFIG_FILES = operatorConfigPath;
+			} else {
+				delete process.env.PI_CONFIG_FILES;
+			}
+
+			const storePath = path.join(dir.path(), "routing.sqlite");
+			const overlayPath = path.join(dir.path(), "overlay.json");
+			fs.writeFileSync(
+				overlayPath,
+				JSON.stringify({
+					version: 2,
+					tasks: [
+						{
+							id: "reviews",
+							tiers: { B: ["acp:antigravity/gemini-helium"], S: ["acp:antigravity/gemini-4-neon"] },
+							efforts: {
+								"acp:antigravity/gemini-helium": "medium",
+								"acp:antigravity/gemini-4-neon": "medium",
+							},
+						},
+					],
+				}),
+			);
+
+			const { auth, models, registry } = await createReviewAuthAndRegistry(dir.path());
+
+			const settings = await Settings.loadIsolated({
+				inMemory: false,
+				cwd,
+				agentDir,
+				overrides: {
+					"compaction.enabled": false,
+					"todo.enabled": false,
+					"retry.enabled": false,
+					"task.perCallModel": "on",
+					"task.perCallModelAllow": [
+						"openai-codex/gpt-6.2-sol",
+						"anthropic/claude-sonnet-5-5",
+						"cursor/grok-4.7-fast",
+					],
+				},
+			});
+
+			const sessionManager = opts.sessionManagerFactory
+				? await opts.sessionManagerFactory(cwd, sessionDir)
+				: SessionManager.create(cwd, sessionDir);
+
+			const registerSessionAuthor = (sessionId: string) => {
+				const indexPath = path.join(sessionIndexDir, "sessions.json");
+				const existing = fs.existsSync(indexPath)
+					? (JSON.parse(fs.readFileSync(indexPath, "utf8")) as Array<Record<string, unknown>>)
+					: [];
+				if (!existing.some(entry => String(entry.ompSessionFile ?? "").includes(sessionId))) {
+					existing.push({
+						ompSessionFile: `/chat/date_${sessionId}.jsonl`,
+						modelId: "openai-codex/gpt-6.2-sol",
+						authorRoutes: [],
+					});
+					fs.writeFileSync(indexPath, JSON.stringify(existing));
+				}
+			};
+			registerSessionAuthor(sessionManager.getSessionId());
+
+			const created = await createAgentSession({
+				cwd,
+				agentDir,
+				settings,
+				sessionManager,
+				authStorage: auth,
+				modelRegistry: registry,
+				model: models[0],
+				subagentPolicy: createPolicyArgv(overlayPath, storePath),
+				disableExtensionDiscovery: true,
+				enableMCP: false,
+				enableLsp: false,
+				skills: [],
+				rules: [],
+				contextFiles: [],
+			});
+			const { session } = created;
+			engineCleanups.push(() => session.dispose());
+
+			const managedRoot = managedRootById(session.sessionId);
+			if (!managedRoot) throw new Error("Expected ManagedRoot attached to AgentSession");
+			session.registerSessionChangeCallback(() => registerSessionAuthor(session.sessionManager.getSessionId()));
+
+			const { hostExec, preparedCalls, runCalls } = createMockHostExec([AGY_HELIUM_OFFER, AGY_FRONTIER_OFFER]);
+			managedRoot.hostExec = hostExec;
+
+			const runReviewTask = async (
+				agent: "reviewer" | "frontier-reviewer",
+				callId: string,
+				assignment: string,
+				options?: { isolated?: boolean },
+			) => {
+				const taskTool = session.getToolByName("task");
+				if (!taskTool) throw new Error("Expected built-in task tool");
+				const res = await taskTool.execute(callId, {
+					context: "Inspect the external snapshot.",
+					tasks: [
+						{
+							id: "Rev1",
+							agent,
+							description: "Snapshot review",
+							task: assignment,
+							...(options?.isolated ? { isolated: true } : {}),
+						},
+					],
+				});
+				await session.asyncJobManager?.waitForAll();
+				return res;
+			};
+
+			const expectTaskOk = (res: { isError?: boolean; content: ReadonlyArray<{ type: string; text?: string }> }) => {
+				if (res.isError) {
+					const text = res.content
+						.filter(
+							(part): part is { type: "text"; text: string } =>
+								part.type === "text" && typeof part.text === "string",
+						)
+						.map(part => part.text)
+						.join("\n");
+					throw new Error(`Expected task success, got error: ${text}`);
+				}
+			};
+
+			return {
+				dir,
+				cwd,
+				sessionDir,
+				storePath,
+				session,
+				sessionManager,
+				preparedCalls,
+				runCalls,
+				runReviewTask,
+				expectTaskOk,
+			};
+		}
+
+		it("preserves operator PI_CONFIG_FILES roots across RPC switch_session onto transcripts without additionalDirectories, preserves target header roots, and does not carry previous session roots", async () => {
+			const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-prod-snap-"));
+			const prevOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-prod-prev-"));
+			const targetHeaderDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-prod-target-"));
+			engineCleanups.push(() => fs.rmSync(snapDir, { recursive: true, force: true }));
+			engineCleanups.push(() => fs.rmSync(prevOnlyDir, { recursive: true, force: true }));
+			engineCleanups.push(() => fs.rmSync(targetHeaderDir, { recursive: true, force: true }));
+			fs.writeFileSync(path.join(snapDir, "snapshot.ts"), "export const v = 1;\n");
+			const canonicalSnap = fs.realpathSync(snapDir);
+
+			const f = await createProductionReviewSession({
+				operatorConfig: { workspace: { additionalDirectories: [snapDir] } },
+			});
+
+			// Startup has operator snapDir; add an ad-hoc root to the outgoing session that must NOT carry over.
+			expect(f.sessionManager.getAdditionalDirectories()).toEqual([path.resolve(snapDir)]);
+			await f.sessionManager.addWorkspaceDirectory(prevOnlyDir);
+			expect(f.sessionManager.getAdditionalDirectories()).toEqual([
+				path.resolve(snapDir),
+				path.resolve(prevOnlyDir),
+			]);
+
+			// Target 1: durable transcript originally created WITHOUT additionalDirectories.
+			const targetWithoutDirs = await createDurableTranscript(f.cwd, f.sessionDir);
+			expect(readTranscriptHeader(targetWithoutDirs).additionalDirectories).toBeUndefined();
+
+			const switched1 = await handleRpcSessionChange(f.session, {
+				type: "switch_session",
+				sessionPath: targetWithoutDirs,
+			});
+			expect(switched1.type).toBe("switch_session");
+			expect(switched1.data.cancelled).toBe(false);
+			expect(f.sessionManager.getAdditionalDirectories()).toEqual([path.resolve(snapDir)]);
+			expect(readTranscriptHeader(targetWithoutDirs).additionalDirectories).toEqual([path.resolve(snapDir)]);
+
+			// Both reviewer and frontier-reviewer receive canonicalSnap through the real ToolSession -> prepare -> run path.
+			const revResult = await f.runReviewTask("reviewer", "call-rev-1", "Review snapshot.");
+			f.expectTaskOk(revResult);
+			expect(expectLast(f.preparedCalls).reviewPaths).toEqual([canonicalSnap]);
+			expect(expectLast(f.runCalls).reviewPaths).toEqual([canonicalSnap]);
+
+			const frontierResult = await f.runReviewTask("frontier-reviewer", "call-frontier-1", "Frontier review.");
+			f.expectTaskOk(frontierResult);
+			expect(expectLast(f.preparedCalls).reviewPaths).toEqual([canonicalSnap]);
+			expect(expectLast(f.runCalls).reviewPaths).toEqual([canonicalSnap]);
+
+			// Target 2: durable transcript with its own target-specific header root (not in operator config).
+			const targetWithOwnRoot = await createDurableTranscript(f.cwd, f.sessionDir, {
+				additionalDirectories: [targetHeaderDir],
+			});
+			const switched2 = await handleRpcSessionChange(f.session, {
+				type: "switch_session",
+				sessionPath: targetWithOwnRoot,
+			});
+			expect(switched2.data.cancelled).toBe(false);
+			expect(f.sessionManager.getAdditionalDirectories()).toEqual([
+				path.resolve(targetHeaderDir),
+				path.resolve(snapDir),
+			]);
+			expect(readTranscriptHeader(targetWithOwnRoot).additionalDirectories).toEqual([
+				path.resolve(targetHeaderDir),
+				path.resolve(snapDir),
+			]);
+
+			// Only the operator-authorized snapDir qualifies for AGY reviewPaths; targetHeaderDir is preserved in session
+			// but NOT escalated to reviewPaths.
+			const rev2Result = await f.runReviewTask("reviewer", "call-rev-2", "Review with target header root.");
+			f.expectTaskOk(rev2Result);
+			expect(expectLast(f.preparedCalls).reviewPaths).toEqual([canonicalSnap]);
+			expect(expectLast(f.runCalls).reviewPaths).toEqual([canonicalSnap]);
+		}, 20_000);
+
+		it("handles cold reload, same-session reload, and same-dir as cwd consistently", async () => {
+			const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-prod-cold-"));
+			engineCleanups.push(() => fs.rmSync(snapDir, { recursive: true, force: true }));
+			const canonicalSnap = fs.realpathSync(snapDir);
+
+			// 1. Cold reload: SessionManager.open on a transcript originally without additionalDirectories.
+			let coldTranscript = "";
+			const cold = await createProductionReviewSession({
+				operatorConfig: { workspace: { additionalDirectories: [snapDir] } },
+				sessionManagerFactory: async (cwd, sessionDir) => {
+					coldTranscript = await createDurableTranscript(cwd, sessionDir);
+					return await SessionManager.open(coldTranscript, sessionDir);
+				},
+			});
+			expect(cold.sessionManager.getAdditionalDirectories()).toEqual([path.resolve(snapDir)]);
+			const coldRev = await cold.runReviewTask("reviewer", "call-cold-1", "Cold reload review.");
+			cold.expectTaskOk(coldRev);
+			expect(expectLast(cold.preparedCalls).reviewPaths).toEqual([canonicalSnap]);
+			expect(expectLast(cold.runCalls).reviewPaths).toEqual([canonicalSnap]);
+
+			// 2. Same-session reload: strip additionalDirectories from disk header, then switchSession to same path.
+			const lines = fs.readFileSync(coldTranscript, "utf8").split("\n").filter(Boolean);
+			const stripped = lines.map(line => {
+				const entry = JSON.parse(line) as Record<string, unknown>;
+				if (entry.type === "session") delete entry.additionalDirectories;
+				return JSON.stringify(entry);
+			});
+			fs.writeFileSync(coldTranscript, `${stripped.join("\n")}\n`);
+			expect(readTranscriptHeader(coldTranscript).additionalDirectories).toBeUndefined();
+
+			expect(await cold.session.switchSession(coldTranscript)).toBe(true);
+			expect(cold.sessionManager.getAdditionalDirectories()).toEqual([path.resolve(snapDir)]);
+			const reloadRev = await cold.runReviewTask("reviewer", "call-reload-1", "Same-session reload review.");
+			cold.expectTaskOk(reloadRev);
+			expect(expectLast(cold.preparedCalls).reviewPaths).toEqual([canonicalSnap]);
+			expect(expectLast(cold.runCalls).reviewPaths).toEqual([canonicalSnap]);
+
+			// 3. Inverse control: reload the same-cwd saved header WITHOUT operator setting -> header alone must not
+			// authorize reviewPaths at prepare OR run (grantAuthority intersection).
+			expect(readTranscriptHeader(coldTranscript).additionalDirectories).toEqual([path.resolve(snapDir)]);
+			await cold.session.dispose();
+			const headerOnly = await createProductionReviewSession({
+				cwd: cold.cwd,
+				sessionDir: cold.sessionDir,
+				sessionManagerFactory: async () => await SessionManager.open(coldTranscript, cold.sessionDir),
+			});
+			expect(headerOnly.sessionManager.getAdditionalDirectories()).toEqual([path.resolve(snapDir)]);
+			const headerOnlyRev = await headerOnly.runReviewTask(
+				"reviewer",
+				"call-header-only-1",
+				"Header-only reload without operator grant.",
+			);
+			headerOnly.expectTaskOk(headerOnlyRev);
+			expect(expectLast(headerOnly.preparedCalls).reviewPaths).toBeUndefined();
+			expect(expectLast(headerOnly.runCalls).reviewPaths).toBeUndefined();
+
+			// 4. Same dir as cwd: operator config points at cwd itself -> excluded from additionalDirectories and reviewPaths.
+			const sameDirFixture = await createProductionReviewSession({
+				operatorConfig: { workspace: { additionalDirectories: ["."] } },
+			});
+			const sameDirTarget = await createDurableTranscript(sameDirFixture.cwd, sameDirFixture.sessionDir);
+			expect(await sameDirFixture.session.switchSession(sameDirTarget)).toBe(true);
+			expect(sameDirFixture.sessionManager.getAdditionalDirectories()).toEqual([]);
+			const sameDirRev = await sameDirFixture.runReviewTask("reviewer", "call-samedir-1", "Same dir review.");
+			sameDirFixture.expectTaskOk(sameDirRev);
+			expect(expectLast(sameDirFixture.preparedCalls).reviewPaths).toBeUndefined();
+			expect(expectLast(sameDirFixture.runCalls).reviewPaths).toBeUndefined();
+		}, 20_000);
+
+		it("rejects project-only grants, isolation, and unreadable snapshots before spend after switchSession, and rolls back cleanly on rejected switches", async () => {
+			const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-prod-reject-"));
+			const prevOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-prod-rollback-prev-"));
+			engineCleanups.push(() => fs.rmSync(snapDir, { recursive: true, force: true }));
+			engineCleanups.push(() => fs.rmSync(prevOnlyDir, { recursive: true, force: true }));
+
+			// 1. Project-only workspace.additionalDirectories (no operator PI_CONFIG_FILES grant) + prompt mention -> omitted.
+			const projectOnly = await createProductionReviewSession({
+				projectSettings: { workspace: { additionalDirectories: [snapDir] } },
+			});
+			const projectTarget = await createDurableTranscript(projectOnly.cwd, projectOnly.sessionDir);
+			expect(await projectOnly.session.switchSession(projectTarget)).toBe(true);
+			const projRes = await projectOnly.runReviewTask(
+				"reviewer",
+				"call-proj-1",
+				`Please inspect ${snapDir}/snapshot.ts`,
+			);
+			projectOnly.expectTaskOk(projRes);
+			expect(expectLast(projectOnly.preparedCalls).reviewPaths).toBeUndefined();
+			expect(expectLast(projectOnly.runCalls).reviewPaths).toBeUndefined();
+
+			// 2. Isolation requested -> reviewPaths omitted even with operator PI_CONFIG_FILES grant.
+			const isolated = await createProductionReviewSession({
+				operatorConfig: {
+					workspace: { additionalDirectories: [snapDir] },
+					task: { isolation: { enabled: true } },
+				},
+			});
+			const isoTarget = await createDurableTranscript(isolated.cwd, isolated.sessionDir);
+			expect(await isolated.session.switchSession(isoTarget)).toBe(true);
+			expect(isolated.sessionManager.getAdditionalDirectories()).toEqual([path.resolve(snapDir)]);
+			await isolated.runReviewTask("reviewer", "call-iso-1", "Isolated review.", { isolated: true });
+			expect(expectLast(isolated.preparedCalls).reviewPaths).toBeUndefined();
+
+			// 3. Unreadable snapshot after switchSession -> fails before spend with zero cooldowns.
+			const unreadableDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-prod-unreadable-"));
+			engineCleanups.push(() => {
+				try {
+					fs.chmodSync(unreadableDir, 0o755);
+				} catch {}
+				fs.rmSync(unreadableDir, { recursive: true, force: true });
+			});
+			const unreadable = await createProductionReviewSession({
+				operatorConfig: { workspace: { additionalDirectories: [unreadableDir] } },
+			});
+			const unreadTarget = await createDurableTranscript(unreadable.cwd, unreadable.sessionDir);
+			expect(await unreadable.session.switchSession(unreadTarget)).toBe(true);
+			fs.chmodSync(unreadableDir, 0o000);
+			const unreadRes = await unreadable.runReviewTask("reviewer", "call-unread-1", "Unreadable snapshot review.");
+			expect(unreadRes.isError).toBe(true);
+			const unreadText = unreadRes.content
+				.filter((part): part is { type: "text"; text: string } => part.type === "text")
+				.map(part => part.text)
+				.join("\n");
+			expect(unreadText).toMatch(/unreadable before dispatch/i);
+			expect(unreadable.preparedCalls).toHaveLength(0);
+			expect(unreadable.runCalls).toHaveLength(0);
+			const db = new Database(unreadable.storePath, { readonly: true });
+			try {
+				expect(db.query("SELECT * FROM review_cooldowns").all()).toEqual([]);
+			} finally {
+				db.close();
+			}
+
+			// 4. Rejected switch (cross-project onCwdChange returns false) rolls back with no stale grants and untouched target.
+			const rollback = await createProductionReviewSession({
+				operatorConfig: { workspace: { additionalDirectories: [snapDir] } },
+			});
+			await rollback.sessionManager.addWorkspaceDirectory(prevOnlyDir);
+			const otherCwd = path.join(rollback.dir.path(), "other-project");
+			fs.mkdirSync(otherCwd, { recursive: true });
+			const otherTarget = await createDurableTranscript(otherCwd, rollback.sessionDir);
+			expect(readTranscriptHeader(otherTarget).additionalDirectories).toBeUndefined();
+
+			const accepted = await rollback.session.switchSession(otherTarget, {
+				onCwdChange: async () => false,
+			});
+			expect(accepted).toBe(false);
+			expect(rollback.sessionManager.getAdditionalDirectories()).toEqual([
+				path.resolve(snapDir),
+				path.resolve(prevOnlyDir),
+			]);
+			// Target file on disk must remain untouched when the switch was rejected.
+			expect(readTranscriptHeader(otherTarget).additionalDirectories).toBeUndefined();
+
+			// 5. Failed switch (unrestorable saved model on same-cwd target with its own header root) throws, rolls back,
+			// leaves target untouched on disk, and leaks zero target roots into the outgoing session.
+			const targetOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-prod-rollback-target-"));
+			engineCleanups.push(() => fs.rmSync(targetOnlyDir, { recursive: true, force: true }));
+			const failingManager = SessionManager.create(rollback.cwd, rollback.sessionDir);
+			await failingManager.setAdditionalDirectories([targetOnlyDir]);
+			failingManager.appendModelChange("nonexistent-provider/no-such-model");
+			failingManager.appendMessage({
+				role: "assistant",
+				content: [{ type: "text", text: "Unrestorable model turn." }],
+				api: "openai-codex-responses",
+				provider: "nonexistent-provider",
+				model: "no-such-model",
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "stop",
+				timestamp: Date.now(),
+			});
+			await failingManager.flush();
+			const failingTarget = failingManager.getSessionFile()!;
+			await expect(rollback.session.switchSession(failingTarget)).rejects.toThrow(/Could not restore model/i);
+			expect(rollback.sessionManager.getAdditionalDirectories()).toEqual([
+				path.resolve(snapDir),
+				path.resolve(prevOnlyDir),
+			]);
+			expect(readTranscriptHeader(failingTarget).additionalDirectories).toEqual([path.resolve(targetOnlyDir)]);
+		}, 20_000);
+	},
+);
