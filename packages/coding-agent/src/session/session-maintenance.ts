@@ -1294,7 +1294,7 @@ export class SessionMaintenance {
 			}
 		};
 		assertCurrent();
-		const branchEntries = manager.getModelBranch();
+		const branchEntries = manager.getModelBranchView();
 		const savings: [entryIndex: number, tokens: number][] = [];
 		if (mode === "images") {
 			const delta: ShakeDelta = { ops: [], at: Date.now() };
@@ -1383,7 +1383,7 @@ export class SessionMaintenance {
 		const config = this.#shakePlanConfig(opts.config ?? AGGRESSIVE_SHAKE_CONFIG, branchEntries);
 
 		// Pre-check candidate eligibility before paying for Spotlight ranking or artifact allocation.
-		const probePlan = planProgressiveShake(branchEntries, this.#tokenizer, config, {
+		const probePlan = planProgressiveShake(branchEntries.slice(), this.#tokenizer, config, {
 			toolResultsOnly: opts.toolResultsOnly,
 		});
 		if (probePlan.items.length === 0) {
@@ -1392,19 +1392,22 @@ export class SessionMaintenance {
 
 		let ranking: SpotlightCompactionRankResult | undefined;
 		if (opts.useSpotlight) {
+			// Model-facing ranking must read the replay-projected branch, never raw transcript text.
+			const spotlightEntries = manager.getModelBranch();
+			const spotlightConfig = this.#shakePlanConfig(opts.config ?? AGGRESSIVE_SHAKE_CONFIG, spotlightEntries);
 			const boundaryIndex =
-				config.keepBoundaryId === undefined
+				spotlightConfig.keepBoundaryId === undefined
 					? 0
 					: Math.max(
 							0,
-							branchEntries.findIndex(entry => entry.id === config.keepBoundaryId),
+							spotlightEntries.findIndex(entry => entry.id === spotlightConfig.keepBoundaryId),
 						);
-			let candidates = collectAllShakeRegions(branchEntries, this.#tokenizer, config);
+			let candidates = collectAllShakeRegions(spotlightEntries, this.#tokenizer, spotlightConfig);
 			if (opts.toolResultsOnly) candidates = candidates.filter(region => region.kind === "toolResult");
 			let ownedClient: SpotlightClient | undefined;
 			const client = opts.spotlightClient ?? (ownedClient = this.#spotlightClient());
 			try {
-				ranking = await rankShakeRegionsWithSpotlight(branchEntries, candidates, {
+				ranking = await rankShakeRegionsWithSpotlight(spotlightEntries, candidates, {
 					client,
 					query: opts.query,
 					boundaryIndex,
@@ -1435,7 +1438,7 @@ export class SessionMaintenance {
 		}
 		let artifactId = reservedArtifact.id;
 		const buildPlan = (id: string | undefined) =>
-			planProgressiveShake(branchEntries, this.#tokenizer, config, {
+			planProgressiveShake(branchEntries.slice(), this.#tokenizer, config, {
 				scores: ranking?.scores,
 				artifactId: id,
 				toolResultsOnly: opts.toolResultsOnly,
@@ -1509,7 +1512,16 @@ export class SessionMaintenance {
 					}
 				: {}),
 		};
-		return this.#commitShake(shakePlanDelta(plan.items), savings, result, opts, assertCurrent);
+		const delta = shakePlanDelta(plan.items);
+		const sanitizer = manager.getToolOutputSanitizer();
+		if (sanitizer) {
+			for (const op of delta.ops) {
+				if ("replacement" in op && op.replacement.length > 0) {
+					op.replacement = sanitizer(op.replacement);
+				}
+			}
+		}
+		return this.#commitShake(delta, savings, result, opts, assertCurrent);
 	}
 
 	/**
@@ -1581,9 +1593,9 @@ export class SessionMaintenance {
 			trim.model !== model ||
 			trim.targetTokens !== config.targetTokens
 		) {
-			const entries = manager.getModelBranch();
+			const entries = manager.getModelBranchView();
 			const { tokensFreed } = planProgressiveShake(
-				entries,
+				entries.slice(),
 				this.#tokenizer,
 				this.#shakePlanConfig({ ...config, minSavings: 0 }, entries),
 			);
@@ -2096,6 +2108,7 @@ export class SessionMaintenance {
 			const snapcompactReady = wantsSnapcompact;
 			const snapcompactShapeSetting = cfgSnapcompactShape.get(this.#host.settings);
 			let snapcompactShape: snapcompact.Shape | undefined;
+			let snapcompactPreparation: CompactionPreparation | undefined;
 			const snapcompactIncludeThinking = snapcompact.readerIncludesThinking(this.#model);
 			if (wantsSnapcompact && !sendsImageInputOnWire(this.#model)) {
 				const reason = this.#model.input.includes("image")
@@ -2103,11 +2116,12 @@ export class SessionMaintenance {
 					: `${this.#model.id} is text-only`;
 				throw snapcompactFailure(`snapcompact needs a vision-capable model (${reason})`);
 			} else if (snapcompactReady) {
+				snapcompactPreparation = this.#host.obfuscatePreparationForProvider(preparation);
 				// The scanned shape belongs to the model it was resolved for; the preflight's font scan
 				// and the yield below both let a model switch land.
 				const scannedModel = this.#model;
 				const renderScan = await this.#snapcompactPreflight(
-					preparation,
+					snapcompactPreparation,
 					snapcompactIncludeThinking,
 					snapcompactShapeSetting,
 				);
@@ -2149,7 +2163,7 @@ export class SessionMaintenance {
 						throw new Error("snapcompact shape was not resolved before rendering.");
 					}
 					snapcompactResult = await this.#renderSnapcompactArchive(
-						preparation,
+						snapcompactPreparation!,
 						{
 							convertToLlm: convertForSnapcompact,
 							model: this.#model,
@@ -6543,15 +6557,18 @@ export class SessionMaintenance {
 		for (const file of details?.modifiedFiles ?? []) fileOps.edited.add(file);
 		const shapeSetting = cfgSnapcompactShape.get(this.#host.settings);
 		return await snapcompact.compact(
-			{
+			this.#host.obfuscatePreparationForProvider({
 				firstKeptEntryId: entry.firstKeptEntryId,
 				messagesToSummarize: [],
 				turnPrefixMessages: [],
+				recentMessages: [],
+				isSplitTurn: false,
 				tokensBefore: entry.tokensBefore,
 				previousSummary: entry.summary,
 				previousPreserveData: entry.preserveData,
 				fileOps,
-			},
+				settings: this.#compactionSettings,
+			}),
 			{
 				convertToLlm,
 				model,
@@ -7779,11 +7796,12 @@ export class SessionMaintenance {
 			let snapcompactBlocker: string | undefined;
 			if (action === "snapcompact" && compactionPrep.kind !== "fromHook") {
 				const snapcompactIncludeThinking = snapcompact.readerIncludesThinking(this.#model);
+				const snapcompactPreparation = this.#host.obfuscatePreparationForProvider(preparation);
 				// The scanned shape and frame cap belong to the model they were sized for; the preflight's
 				// font scan and the yield below both let a model switch land.
 				const scannedModel = this.#model;
 				const renderScan = await this.#snapcompactPreflight(
-					preparation,
+					snapcompactPreparation,
 					snapcompactIncludeThinking,
 					cfgSnapcompactShape.get(this.#host.settings),
 				);
@@ -7817,7 +7835,7 @@ export class SessionMaintenance {
 					}
 					if (!snapcompactBlocker) {
 						snapcompactResult = await this.#renderSnapcompactArchive(
-							preparation,
+							snapcompactPreparation,
 							{
 								convertToLlm: convertForSnapcompact,
 								model: this.#model,

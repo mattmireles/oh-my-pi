@@ -1,4 +1,5 @@
 import { rememberSessionMessage, sessionMessageIdentity } from "./message-identity";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { hasSessionModelPresetEdits, type SessionModelPreset } from "../config/model-settings";
 import type { Settings } from "../config/settings";
 import { cfgDefaultThinkingLevel } from "./settings";
@@ -1492,6 +1493,7 @@ export class SessionManager {
 	 * {@link ArtifactManager} or serialized into session entries).
 	 */
 	#getToolOutputSanitizer: (() => ((text: string) => string) | undefined) | undefined;
+	#getToolOutputReplaySanitizer: (() => ((messages: AgentMessage[]) => AgentMessage[]) | undefined) | undefined;
 
 	#suppressBreadcrumb = false;
 	/**
@@ -4554,6 +4556,18 @@ export class SessionManager {
 		this.#getToolOutputSanitizer = get;
 	}
 
+	/** Install a late-bound model-facing replay projection, without changing stored history. */
+	setToolOutputReplaySanitizer(
+		get: (() => ((messages: AgentMessage[]) => AgentMessage[]) | undefined) | undefined,
+	): void {
+		this.#getToolOutputReplaySanitizer = get;
+	}
+
+	/** Project a message batch once, or return it unchanged when no replay sanitizer is registered. */
+	projectToolOutputReplay(messages: AgentMessage[]): AgentMessage[] {
+		return this.#getToolOutputReplaySanitizer?.()?.(messages) ?? messages;
+	}
+
 	/**
 	 * The sanitizer currently installed by {@link setToolOutputSanitizer}, read per call. `undefined`
 	 * when none is installed or it reports nothing to redact, so callers keep unbuffered sink paths.
@@ -5379,7 +5393,20 @@ export class SessionManager {
 	}
 	/** Snapshot of the branch as the model reads it; history inspectors use {@link getBranch} instead. */
 	getModelBranch(): SessionEntry[] {
-		return this.getModelBranchView().slice();
+		const branch = this.getModelBranchView().slice();
+		const replay = this.#getToolOutputReplaySanitizer?.();
+		if (!replay) return branch;
+		const messages: AgentMessage[] = [];
+		for (const entry of branch) if (entry.type === "message") messages.push(entry.message);
+		const projected = replay(messages);
+		let index = 0;
+		for (let i = 0; i < branch.length; i++) {
+			const entry = branch[i];
+			if (entry.type !== "message") continue;
+			const message = projected[index++];
+			if (message !== entry.message) branch[i] = { ...entry, message };
+		}
+		return branch;
 	}
 
 	/** Read-only model branch for synchronous accounting and context assembly. */

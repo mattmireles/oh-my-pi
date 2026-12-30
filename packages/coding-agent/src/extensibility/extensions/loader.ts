@@ -61,6 +61,7 @@ import type {
 	TodoBackendDefinition,
 	ToolDefinition,
 	ToolOutputSanitizer,
+	ToolOutputReplaySanitizer,
 	ToolInfo,
 	TranscriptPresenter,
 } from "./types";
@@ -380,13 +381,17 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 		this.extension.assistantTextRenderers.push(renderer);
 	}
 
-	registerToolOutputSanitizer(sanitizer: ToolOutputSanitizer): void {
+	registerToolOutputSanitizer(sanitizer: ToolOutputSanitizer, replay?: ToolOutputReplaySanitizer): void {
 		if (typeof sanitizer !== "function") {
 			throw new TypeError(
 				`registerToolOutputSanitizer expects a function, got ${typeof sanitizer} (extension ${this.extension.path})`,
 			);
 		}
+		if (replay !== undefined && typeof replay !== "function") {
+			throw new TypeError("registerToolOutputSanitizer replay expects a function");
+		}
 		this.extension.toolOutputSanitizers.push(sanitizer);
+		if (replay) (this.extension.toolOutputReplaySanitizers ??= []).push(replay);
 	}
 
 	registerTranscriptPresenter(presenter: TranscriptPresenter): () => void {

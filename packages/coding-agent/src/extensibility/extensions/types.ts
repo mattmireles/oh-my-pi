@@ -2483,8 +2483,13 @@ export interface ExtensionAPI {
 	 * A sanitizer that throws or returns anything else withholds the whole output: the raw text
 	 * is never written, and the extension is reported through the error listeners without its
 	 * exception message. Register from the extension factory so it is active before the first write.
+	 *
+	 * The optional `replay` callback is a synchronous, pure, idempotent one-to-one
+	 * copy-on-change message projection applied before model-facing replays (branch reads,
+	 * side requests, and `SessionProviderBoundary.convertMessagesToLlm` after view selection
+	 * and context transforms).
 	 */
-	registerToolOutputSanitizer(sanitizer: ToolOutputSanitizer): void;
+	registerToolOutputSanitizer(sanitizer: ToolOutputSanitizer, replay?: ToolOutputReplaySanitizer): void;
 
 	/**
 	 * Choose how the main session's transcript blocks are drawn (see {@link TranscriptBlock}).
@@ -2964,6 +2969,8 @@ export interface Extension {
 	assistantTextRenderers: AssistantTextRenderer[];
 	/** Sanitizers registered with `registerToolOutputSanitizer`, in registration order. */
 	toolOutputSanitizers: ToolOutputSanitizer[];
+	/** Optional synchronous model-facing replay projections, in registration order. */
+	toolOutputReplaySanitizers?: ToolOutputReplaySanitizer[];
 	/** Presenters registered with `registerTranscriptPresenter`, in registration order. */
 	transcriptPresenters: TranscriptPresenter[];
 	/** Link schemes claimed with `registerLinkScheme`, lowercase. */
@@ -3008,6 +3015,13 @@ export interface LoadExtensionsResult {
 
 /** Synchronous rewrite of automatic tool output text; see `ExtensionAPI.registerToolOutputSanitizer`. */
 export type ToolOutputSanitizer = (text: string) => string;
+
+/**
+ * One-to-one copy-on-change projection of messages before a model-facing replay.
+ * Must be synchronous, pure, and idempotent: a message may be projected more than
+ * once across branch reads, view selection, and late secret rotation before conversion.
+ */
+export type ToolOutputReplaySanitizer = (messages: AgentMessage[]) => AgentMessage[];
 
 export interface ExtensionError {
 	extensionPath: string;

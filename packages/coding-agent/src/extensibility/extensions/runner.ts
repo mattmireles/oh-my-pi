@@ -1851,6 +1851,40 @@ export class ExtensionRunner {
 
 	readonly #sanitizeToolOutputFn = (text: string): string => this.sanitizeToolOutput(text);
 
+	/** Late-bound replay projection; failures refuse the entire projection without disclosing the exception. */
+	toolOutputReplaySanitizer(): ((messages: AgentMessage[]) => AgentMessage[]) | undefined {
+		if (!this.getLoadedExtensions().some(ext => ext.toolOutputReplaySanitizers?.length)) return undefined;
+		return this.#sanitizeToolOutputReplay;
+	}
+
+	readonly #sanitizeToolOutputReplay = (messages: AgentMessage[]): AgentMessage[] => {
+		let out = messages;
+		for (const ext of this.getLoadedExtensions()) {
+			for (const replay of ext.toolOutputReplaySanitizers ?? []) {
+				let next: unknown;
+				try {
+					next = replay(out);
+				} catch {
+					// Refuse rather than leak the failed projection or exception.
+				}
+				if (
+					!Array.isArray(next) ||
+					next.length !== out.length ||
+					next.some((message, index) => !message || message.role !== out[index]?.role)
+				) {
+					this.emitError({
+						extensionPath: ext.path,
+						event: "tool_output_sanitizer",
+						error: "tool output replay sanitizer failed; projection withheld",
+					});
+					throw new Error("Tool output replay projection withheld");
+				}
+				out = next as AgentMessage[];
+			}
+		}
+		return out;
+	};
+
 	/**
 	 * Run automatic tool output text through every loaded extension's sanitizers, in load order.
 	 * Not hidden by suspension: redaction is a safety boundary. Fails closed: when a sanitizer

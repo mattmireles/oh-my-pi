@@ -4702,6 +4702,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				? automaticOutputRedactor
 				: undefined;
 		sessionManager.setToolOutputSanitizer(composedToolOutputSanitizer);
+		sessionManager.setToolOutputReplaySanitizer(() => extensionRunner.toolOutputReplaySanitizer());
 
 		const toolSecretBoundary = (): ToolSecretBoundary | undefined => {
 			const obfuscator = secrets.obfuscator;

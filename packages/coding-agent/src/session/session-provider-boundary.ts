@@ -184,8 +184,10 @@ export class SessionProviderBoundary {
 
 	/** Obfuscates summaries and snapcompact plaintext carried into compaction. */
 	obfuscateCompactionPreparation(preparation: CompactionPreparation): CompactionPreparation {
-		if (!this.#host.obfuscator()?.obfuscates()) return preparation;
-		const previousSummary = this.obfuscateText(preparation.previousSummary);
+		if (!this.#host.sessionManager.getToolOutputSanitizer() && !this.#host.obfuscator()?.obfuscates()) {
+			return preparation;
+		}
+		const previousSummary = this.#sanitizeCompactionText(preparation.previousSummary);
 		const previousPreserveData = this.#obfuscatePreservedArchiveText(preparation.previousPreserveData);
 		if (
 			previousSummary === preparation.previousSummary &&
@@ -207,7 +209,7 @@ export class SessionProviderBoundary {
 		options?: { withImageDescriptions: boolean },
 	): Message[] {
 		const obfuscator = this.#host.obfuscator();
-		let converted = convertToLlm(messages, reader, obfuscator);
+		let converted = convertToLlm(this.#host.sessionManager.projectToolOutputReplay(messages), reader, obfuscator);
 		const descriptions = this.#host.imageDescriptions;
 		if (options?.withImageDescriptions && descriptions) {
 			converted = converted.map(message => descriptions.withDescriptions(message));
@@ -229,14 +231,22 @@ export class SessionProviderBoundary {
 		await this.#host.imageDescriptions?.prepare(convertToLlm(messages), model, signal);
 	}
 
-	/** Converts session messages using the configured pre-LLM pipeline. */
+	/**
+	 * Converts session messages using the configured pre-LLM pipeline, projecting
+	 * them through the opt-in tool-output replay sanitizer after context transforms
+	 * (and any model-specific view selection) and before provider conversion.
+	 * Replay sanitizers must be idempotent because a message may be projected more
+	 * than once across branch reads, view selection, and late secret rotation
+	 * (for example, `getModelBranch()` followed by `convertMessagesToLlm()`).
+	 */
 	async convertMessagesToLlm(
 		messages: AgentMessage[],
 		model: Model | undefined,
 		signal?: AbortSignal,
 	): Promise<Message[]> {
 		const transformedMessages = await this.#host.transformContext(messages, signal);
-		return await this.#host.convertToLlm(transformedMessages, model);
+		const projectedMessages = this.#host.sessionManager.projectToolOutputReplay(transformedMessages);
+		return await this.#host.convertToLlm(projectedMessages, model);
 	}
 
 	/** Applies session-level stream hooks and provider defaults to a side request. */
@@ -350,14 +360,8 @@ export class SessionProviderBoundary {
 	#obfuscatePreservedArchiveText(
 		preserveData: Record<string, unknown> | undefined,
 	): Record<string, unknown> | undefined {
-		const obfuscator = this.#host.obfuscator();
 		const slot = preserveData?.[snapcompact.PRESERVE_KEY];
-		if (
-			!obfuscator?.obfuscates() ||
-			!preserveData ||
-			!isRecord(slot) ||
-			!snapcompact.getPreservedArchive(preserveData)
-		) {
+		if (!preserveData || !isRecord(slot) || !snapcompact.getPreservedArchive(preserveData)) {
 			return preserveData;
 		}
 		const obfuscateText = (archive: Record<string, unknown>): Record<string, unknown> => {
@@ -365,7 +369,7 @@ export class SessionProviderBoundary {
 			for (const key of ["text", "textHead", "textTail"] as const) {
 				const value = archive[key];
 				if (typeof value !== "string" || value.length === 0) continue;
-				const next = obfuscator.obfuscate(value);
+				const next = this.#sanitizeCompactionText(value);
 				if (next !== value) obfuscated = { ...obfuscated, [key]: next };
 			}
 			return obfuscated;
@@ -375,11 +379,17 @@ export class SessionProviderBoundary {
 		const variant = slot.withoutThinking;
 		if (isRecord(variant) && isRecord(variant.archive) && typeof variant.summary === "string") {
 			const archive = obfuscateText(variant.archive);
-			const summary = obfuscator.obfuscate(variant.summary);
+			const summary = this.#sanitizeCompactionText(variant.summary);
 			if (archive !== variant.archive || summary !== variant.summary) {
 				obfuscated = { ...obfuscated, withoutThinking: { ...variant, summary, archive } };
 			}
 		}
 		return obfuscated === slot ? preserveData : { ...preserveData, [snapcompact.PRESERVE_KEY]: obfuscated };
+	}
+
+	#sanitizeCompactionText(text: string | undefined): string | undefined {
+		if (!text) return text;
+		const sanitizer = this.#host.sessionManager.getToolOutputSanitizer();
+		return sanitizer ? sanitizer(text) : this.obfuscateText(text);
 	}
 }
