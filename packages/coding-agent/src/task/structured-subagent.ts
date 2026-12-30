@@ -119,7 +119,13 @@ import { managedResultBlock } from "./managed/evidence";
 import { type ManagedRoot, managedRootFor } from "./managed/roots";
 import { validateNativeAgyStructuredOutput } from "./managed/host-exec-runner";
 import { withReferencedImages } from "./managed/remote-child";
-import { type ManagedHarness, type ManagedRouteAuthorization, SPECIALIST_AGENTS } from "./managed/types";
+import {
+	canonicalReviewUnavailableReason,
+	type ManagedHarness,
+	type ManagedResultBlock,
+	type ManagedRouteAuthorization,
+	SPECIALIST_AGENTS,
+} from "./managed/types";
 import { runRemoteAgent } from "./remote-agent";
 import { strictReadOnlyViolation } from "./write-policy";
 
@@ -1279,7 +1285,21 @@ export async function runStructuredSubagent(
 	let ended = false;
 	let handoff: Promise<ManagedRouteAuthorization> | undefined;
 	const replace = async (id: string, child: string, reason: string, signal: AbortSignal) => {
-		if (finished || ended || !spendPossible || !managed?.replace)
+		const auth = managed?.authorization;
+		const isAgyPreSpendReview =
+			auth?.kind === "route" &&
+			auth.harness === "antigravity" &&
+			auth.reviewRetry !== undefined &&
+			canonicalReviewUnavailableReason(reason) !== undefined;
+		const isUntypedReview =
+			auth?.kind === "route" && auth.reviewRetry !== undefined && !canonicalReviewUnavailableReason(reason);
+		if (
+			finished ||
+			ended ||
+			!managed?.replace ||
+			isUntypedReview ||
+			(isAgyPreSpendReview ? spendPossible : !spendPossible)
+		)
 			throw new ManagedRoutingError("This attempt cannot be replaced.");
 		ended = true;
 		stopRenewal?.();
@@ -1293,23 +1313,34 @@ export async function runStructuredSubagent(
 		const authorization = managed.authorization as ManagedRouteAuthorization;
 		if (managed.root.executionOnly) {
 			if (!managed.attempt) throw new ManagedRoutingError("No durable replacement attempt.");
-			await managed.root.journal.assignChild(managed.attempt.id, id, child);
+			if (authorization.harness !== "antigravity" && child) {
+				await managed.root.journal.assignChild(managed.attempt.id, id, child);
+			}
 			signal.throwIfAborted();
 		}
 		managed.root.children.set(id, authorization);
 		return authorization;
 	};
 	/** Settle the managed item once, whichever way the run ended; returns the result's `managed` block. */
-	const finish = async (result: SingleResult | undefined, failure?: string) => {
+	const finish = async (
+		result: SingleResult | undefined,
+		failure?: string,
+	): Promise<ManagedResultBlock | undefined> => {
 		if (!managed || finished) return undefined;
 		finished = true;
 		if (handoff) await handoff.catch(() => undefined);
 		if (ended && managed.authorization.kind === "route") {
-			return managedResultBlock(
+			const block = managedResultBlock(
 				managed.authorization,
 				result?.aborted ? "cancelled" : "failed",
 				result ?? { requests: 0, usage: undefined },
+				spendPossible,
 			);
+			const confirmedReason =
+				!spendPossible && !result?.aborted && result?.managedEvidence?.preSpendUnavailable === true
+					? canonicalReviewUnavailableReason(result.managedEvidence.unavailableReason)
+					: undefined;
+			return confirmedReason ? { ...block, preSpendUnavailable: true, unavailableReason: confirmedReason } : block;
 		}
 		stopRenewal?.();
 		if (managed?.attempt) managed.root.forgetRevocation(managed.attempt.id);
@@ -1323,6 +1354,10 @@ export async function runStructuredSubagent(
 			...(managed?.replace
 				? { replaceRejected: (id, child, reason, signal) => (handoff = replace(id, child, reason, signal)) }
 				: {}),
+			isNativeAgy: () =>
+				managed?.authorization.kind === "route"
+					? managed.authorization.harness === "antigravity"
+					: request.managedHarness === "antigravity",
 			onFirstChatDispatch: () => {
 				if (spendPossible) return;
 				spendPossible = true;
@@ -1358,6 +1393,7 @@ async function runPreparedSubagent(
 	managed: PreparedManagedSpawn | undefined,
 	hooks: {
 		onFirstChatDispatch: () => void;
+		isNativeAgy?: () => boolean;
 		replaceRejected?: (
 			id: string,
 			child: string,
@@ -1450,7 +1486,13 @@ async function runPreparedSubagent(
 			if (managed?.authorization.kind === "route" && managed.authorization.remote) {
 				// Placed on another Mac: no local copy, worktree or worker is ever opened for it.
 				result = await runRemoteAgent({
-					turn: { root: managed.root, authorization: managed.authorization, options: baseOptions, request, policy },
+					turn: {
+						root: managed.root,
+						authorization: managed.authorization,
+						options: baseOptions,
+						request,
+						policy,
+					},
 					reauthorize: reauthorizeManagedSubagent,
 				});
 				onSubprocessResult?.(result);
@@ -1475,7 +1517,11 @@ async function runPreparedSubagent(
 			releaseHold?.();
 		}
 		settled = result;
-		attachStructuredOutputMetadata(result, policy.schema, request.managedHarness === "antigravity");
+		attachStructuredOutputMetadata(
+			result,
+			policy.schema,
+			hooks.isNativeAgy ? hooks.isNativeAgy() : request.managedHarness === "antigravity",
+		);
 		hasValidStructuredOutput = result.structuredOutput?.status === "valid";
 		requiresRecoveryArtifacts =
 			policy.isIsolated &&
@@ -1552,8 +1598,7 @@ async function runPreparedSubagent(
 			result.changesApplied = changesApplied;
 		}
 
-		completedSuccessfully =
-			result.exitCode === 0 && !result.error && !result.aborted && changesApplied !== false;
+		completedSuccessfully = result.exitCode === 0 && !result.error && !result.aborted && changesApplied !== false;
 		return {
 			result,
 			policy,

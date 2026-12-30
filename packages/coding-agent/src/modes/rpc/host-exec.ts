@@ -183,6 +183,8 @@ export type RpcHostExecTerminalReply = {
 	served?: RpcHostExecServed;
 	diffs?: RpcHostExecDiff[];
 	usage?: RpcHostExecUsage;
+	preSpendUnavailable?: boolean;
+	unavailableReason?: string;
 };
 
 /** Where the host put an authorized child. `refused` stops the batch before any spend. */
@@ -331,7 +333,12 @@ export class RpcHostExecBridge implements HostExecClient {
 	/** Handle an inbound `host_exec_reply` frame from the host. */
 	handleReply(frame: RpcHostExecReply): boolean {
 		if (frame.state === "enabled") {
-			if (frame.hostExec === 1 && typeof frame.capToken === "string" && frame.capToken.length > 0 && !this.#closedError) {
+			if (
+				frame.hostExec === 1 &&
+				typeof frame.capToken === "string" &&
+				frame.capToken.length > 0 &&
+				!this.#closedError
+			) {
 				// A new host connection never answers the old one's requests: its remote children are read back instead.
 				if (this.#capToken !== undefined && this.#capToken !== frame.capToken) this.#dropRemoteRequests();
 				this.#enabled = true;

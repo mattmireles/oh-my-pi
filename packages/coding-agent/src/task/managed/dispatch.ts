@@ -7,8 +7,13 @@
  * settles them `refused-pre-spend` and releases the claimed rows, so a refused
  * batch never reaches a provider.
  */
+import type { Stats } from "node:fs";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { RpcHostExecOffer } from "../../modes/rpc/host-exec";
+import { cfgWorkspaceAdditionalDirectories } from "../../session/context-settings";
+import { normalizeWorkspaceDirectory } from "../../session/session-workspace";
 import type { ToolSession } from "../../tools";
 import { cfgTaskAgentModelOverrides, perCallModelEnabled } from "../settings";
 import type { EffectiveSubagentPolicy, StructuredSubagentRequest } from "../structured-subagent";
@@ -42,6 +47,7 @@ import { authorizeGrantedChild, type PlaceableChild, placeManagedChildren, retir
 import { type ManagedRoot, managedRootFor } from "./roots";
 import { strictReadOnlyViolation } from "../write-policy";
 import {
+	canonicalReviewUnavailableReason,
 	type HoldOutcome,
 	type ManagedAuthorization,
 	type ManagedExemptAuthorization,
@@ -148,12 +154,20 @@ export async function awaitManagedCleanup(operations: readonly Promise<void>[]):
 		);
 }
 
+/** Extra settlement metadata forwarded on `op: "settle"`. */
+type SettleExtra = {
+	confirmedExit?: true;
+	notLaunched?: true;
+	preSpendUnavailable?: true;
+	unavailableReason?: string;
+};
+
 /** Legacy renewals are best-effort. Every paired terminal transition requires all its acknowledgements. */
 export async function settleHoldIds(
 	root: ManagedRoot,
 	holds: readonly string[],
 	outcome: HoldOutcome,
-	extra?: { confirmedExit?: true; notLaunched?: true },
+	extra?: SettleExtra,
 ): Promise<void> {
 	if (holds.length === 0) return;
 	let argv: readonly string[];
@@ -187,7 +201,7 @@ async function settleOne(
 	hold: string,
 	outcome: HoldOutcome,
 	paired: boolean,
-	extra?: { confirmedExit?: true; notLaunched?: true },
+	extra?: SettleExtra,
 ): Promise<void> {
 	try {
 		const ack = await runReconciledPolicyOperation(argv, {
@@ -196,6 +210,8 @@ async function settleOne(
 			outcome,
 			...(extra?.confirmedExit ? { confirmedExit: true } : {}),
 			...(extra?.notLaunched ? { notLaunched: true } : {}),
+			...(extra?.preSpendUnavailable ? { preSpendUnavailable: true } : {}),
+			...(extra?.unavailableReason ? { unavailableReason: extra.unavailableReason } : {}),
 		});
 		const expected = outcome === "refused-pre-spend" ? "released" : outcome === "live" ? "live" : "spent";
 		if (
@@ -234,7 +250,7 @@ export async function settleHolds(
 	root: ManagedRoot,
 	authorization: ManagedAuthorization,
 	outcome: HoldOutcome,
-	extra?: { confirmedExit?: true; notLaunched?: true },
+	extra?: SettleExtra,
 ): Promise<void> {
 	if (authorization.kind === "route") await settleHoldIds(root, authorization.holds, outcome, extra);
 }
@@ -306,8 +322,39 @@ export async function finishManagedSpawn(
 		}
 	}
 	const state: ManagedResultBlock["state"] = verdict.state;
+	const isReviewRole =
+		REVIEW_ROLES.has(authorization.agent) &&
+		(authorization.decision?.class === undefined || authorization.decision.class === "reviews");
+	const hasAnyUsage =
+		(result?.requests ?? 0) > 0 ||
+		(result?.usage !== undefined &&
+			(result.usage.input > 0 ||
+				result.usage.output > 0 ||
+				result.usage.cacheRead > 0 ||
+				result.usage.cacheWrite > 0 ||
+				result.usage.totalTokens > 0));
+	const confirmedPreSpendReason =
+		isReviewRole &&
+		!outcome.spendPossible &&
+		state === "failed" &&
+		result !== undefined &&
+		!result.aborted &&
+		!result.unconfirmed &&
+		!result.unverified &&
+		!hasAnyUsage &&
+		!result.managedEvidence?.served &&
+		result.managedEvidence?.preSpendUnavailable === true
+			? canonicalReviewUnavailableReason(result.managedEvidence.unavailableReason)
+			: undefined;
 	const terminal = outcome.spendPossible ? "spent" : "refused-pre-spend";
-	const settleExtra = outcome.spendPossible ? undefined : { notLaunched: true as const };
+	const settleExtra: SettleExtra | undefined = outcome.spendPossible
+		? undefined
+		: {
+				notLaunched: true,
+				...(confirmedPreSpendReason
+					? { preSpendUnavailable: true as const, unavailableReason: confirmedPreSpendReason }
+					: {}),
+			};
 	if (root.protocol === 2) {
 		if (attempt && root.journal.attempt(attempt.id)?.state !== "active") {
 			throw new ManagedRoutingError(
@@ -344,7 +391,15 @@ export async function finishManagedSpawn(
 	}
 	if (!attempt && !outcome.spendPossible) prepared.releaseRows();
 	if (root.protocol === 1) void settleHolds(root, authorization, terminal, settleExtra);
-	return managedResultBlock(authorization, state, result ?? { requests: 0, usage: undefined }, outcome.spendPossible);
+	const block = managedResultBlock(
+		authorization,
+		state,
+		result ?? { requests: 0, usage: undefined },
+		outcome.spendPossible,
+	);
+	return confirmedPreSpendReason
+		? { ...block, preSpendUnavailable: true, unavailableReason: confirmedPreSpendReason }
+		: block;
 }
 
 /** End a denied attempt without surrendering the item to another caller during the handoff. */
@@ -356,14 +411,33 @@ export async function replaceRejectedSpawn(
 ): Promise<PreparedManagedSpawn> {
 	const { authorization, root, attempt, replace } = prepared;
 	if (authorization.kind !== "route" || !replace) throw new ManagedRoutingError("No replacement authorized.");
+	const confirmedReviewReason = authorization.reviewRetry ? canonicalReviewUnavailableReason(reason) : undefined;
+	if (authorization.reviewRetry && !confirmedReviewReason) {
+		throw new ManagedRoutingError(
+			`Review replacement requires a confirmed pre-spend unavailability reason, got ${JSON.stringify(reason)}.`,
+		);
+	}
 	const denied = (authorization.decision ??= {});
 	denied.reason = `${denied.reason ?? authorization.route} (${reason}, not served)`;
 	if (attempt) {
-		const ended = root.journal.settle(attempt.id, { state: "failed", served: null, child, reason });
+		const ended = root.journal.settle(attempt.id, {
+			state: "failed",
+			served: null,
+			...(child ? { child } : {}),
+			reason,
+		});
 		if (!ended.applied) throw new ManagedRoutingError("This managed attempt is no longer current.");
 	}
 	try {
-		await settleHolds(root, authorization, "spent");
+		if (confirmedReviewReason !== undefined) {
+			await settleHolds(root, authorization, "refused-pre-spend", {
+				...(authorization.harness === "antigravity" ? { notLaunched: true as const } : {}),
+				preSpendUnavailable: true,
+				unavailableReason: confirmedReviewReason,
+			});
+		} else {
+			await settleHolds(root, authorization, "spent");
+		}
 		if (attempt) await root.journal.durable();
 		signal.throwIfAborted();
 		const next = await replace(signal);
@@ -580,6 +654,94 @@ interface Replacement {
 	remaining: Map<string, ManagedOffer>;
 	approved: string;
 	hostInventory?: HostInventorySnapshot;
+	reviewPaths?: readonly string[];
+}
+
+/** Validates that `candidatePath` is an existing, readable directory and returns its canonical realpath. */
+async function validateCanonicalReviewDirectory(candidatePath: string): Promise<string> {
+	let stat: Stats;
+	try {
+		stat = await fs.stat(candidatePath);
+	} catch {
+		throw new ManagedRoutingError(
+			`Authorized review path is missing or unreadable before dispatch: ${candidatePath}`,
+		);
+	}
+	if (!stat.isDirectory()) {
+		throw new ManagedRoutingError(`Authorized review path is not a directory: ${candidatePath}`);
+	}
+	try {
+		await fs.access(candidatePath, fs.constants.R_OK | fs.constants.X_OK);
+		await fs.readdir(candidatePath);
+		return await fs.realpath(candidatePath);
+	} catch {
+		throw new ManagedRoutingError(`Authorized review path is unreadable before dispatch: ${candidatePath}`);
+	}
+}
+
+/**
+ * Resolves canonical, prevalidated, immutable `reviewPaths` strictly for nonisolated, read-only,
+ * local managed review roles. Only directories active in `session.additionalDirectories` AND
+ * authorized by `session.settings.grantAuthority()` (operator/host layers, never project settings
+ * or prompt text) qualify. Unreadable snapshots and ambiguous aliases fail before spend.
+ */
+async function resolveAuthorizedReviewPaths(
+	session: ToolSession,
+	policy: EffectiveSubagentPolicy,
+	request: StructuredSubagentRequest,
+	priorReviewPaths?: readonly string[],
+): Promise<readonly string[] | undefined> {
+	if (
+		!REVIEW_ROLES.has(policy.agentName) ||
+		!isNativeAgyReadOnlyCandidate(policy, request) ||
+		policy.isIsolated === true ||
+		request.isolation?.requested === true
+	) {
+		return undefined;
+	}
+	if (priorReviewPaths !== undefined) {
+		for (const canonical of priorReviewPaths) {
+			const resolved = await validateCanonicalReviewDirectory(canonical);
+			if (resolved !== canonical) {
+				throw new ManagedRoutingError(`Authorized review path alias changed before replacement: ${canonical}`);
+			}
+		}
+		return Object.freeze([...priorReviewPaths]);
+	}
+	const sessionDirs = session.additionalDirectories ?? [];
+	if (sessionDirs.length === 0) return undefined;
+	const authority =
+		typeof session.settings?.grantAuthority === "function" ? session.settings.grantAuthority() : undefined;
+	if (!authority) return undefined;
+	const authorizedRaw = cfgWorkspaceAdditionalDirectories.get(authority);
+	if (authorizedRaw.length === 0) return undefined;
+	const sessionDirSet = new Set(sessionDirs.map(dir => normalizeWorkspaceDirectory(dir, session.cwd)));
+	let canonicalCwd: string;
+	try {
+		canonicalCwd = await fs.realpath(session.cwd);
+	} catch {
+		canonicalCwd = path.resolve(session.cwd);
+	}
+	const canonicalPaths: string[] = [];
+	const seenCanonical = new Map<string, string>();
+	for (const rawAuth of authorizedRaw) {
+		const normalized = normalizeWorkspaceDirectory(rawAuth, session.cwd);
+		if (!sessionDirSet.has(normalized)) continue;
+		const canonical = await validateCanonicalReviewDirectory(normalized);
+		if (canonical === canonicalCwd) continue;
+		const priorSpelling = seenCanonical.get(canonical);
+		if (priorSpelling !== undefined) {
+			if (priorSpelling !== normalized) {
+				throw new ManagedRoutingError(
+					`Ambiguous review path alias: ${JSON.stringify(priorSpelling)} and ${JSON.stringify(normalized)} resolve to the same directory.`,
+				);
+			}
+			continue;
+		}
+		seenCanonical.set(canonical, normalized);
+		canonicalPaths.push(canonical);
+	}
+	return canonicalPaths.length > 0 ? Object.freeze(canonicalPaths) : undefined;
 }
 
 const identity = (offer: ManagedOffer | ManagedRouteAuthorization) => `${offer.route}\0${offer.pool ?? ""}`;
@@ -726,7 +888,16 @@ async function prepare(
 				if (root.protocol === 2 && !retry) originals.set(spec.item, offers);
 				if (retry) {
 					// Only the affected item is narrowed. Pending rows still see the full current inventory.
+					// A before-prompt AGY review refusal has no live OMP session yet, so it may fall over to an OMP
+					// review offer; an in-session OMP refusal never switches into AGY.
+					const allowCrossHarnessToOmp =
+						retry.previous.harness === "antigravity" && retry.previous.reviewRetry !== undefined;
 					offers = offers.filter(candidate => {
+						if (
+							candidate.harness !== retry.previous.harness &&
+							!(allowCrossHarnessToOmp && candidate.harness === "omp")
+						)
+							return false;
 						const prior = retry.remaining.get(identity(candidate));
 						if (!prior || prior.displayName !== candidate.displayName) return false;
 						if (candidate.credentials?.identityKeys.some(key => !prior.credentials?.identityKeys.includes(key)))
@@ -856,12 +1027,19 @@ async function prepare(
 				throw error;
 			}
 			for (const [position, index] of routeIndexes.entries()) authorizations[index] = decided[position];
-			if (
-				retry &&
-				(decided[0]!.holds.some(h => retry.previous.holds.includes(h)) ||
-					(decided[0]!.retry && decided[0]!.retry.digest !== retry.previous.retry!.digest))
-			) {
-				throw new ManagedRoutingError("Replacement did not match the prior assignment or used stale holds.");
+			if (retry) {
+				const nextDecision = decided[0];
+				const priorAuthority = retry.previous.retry ?? retry.previous.reviewRetry;
+				const nextAuthority = nextDecision?.retry ?? nextDecision?.reviewRetry;
+				if (
+					!nextDecision ||
+					nextDecision.holds.some(h => retry.previous.holds.includes(h)) ||
+					(retry.previous.retry !== undefined && nextDecision.reviewRetry !== undefined) ||
+					(retry.previous.reviewRetry !== undefined && nextDecision.retry !== undefined) ||
+					(nextAuthority !== undefined && nextAuthority.digest !== priorAuthority?.digest)
+				) {
+					throw new ManagedRoutingError("Replacement did not match the prior assignment or used stale holds.");
+				}
 			}
 			// Every item that claims rows is a journaled attempt from here on.
 			if (binding) {
@@ -931,8 +1109,11 @@ async function prepare(
 				request.perCallModel !== undefined ||
 				root.tasks.get(call)?.itemOverrides?.[Number(item)]?.model !== undefined;
 			// A target settles each grant once; a refused remote child starts over as new work.
-			if (previous.kind !== "route" || !previous.retry || previous.remote || hasPinnedOverride) continue;
+			const hasReplacementAuthority =
+				previous.kind === "route" && (previous.retry !== undefined || previous.reviewRetry !== undefined);
+			if (previous.kind !== "route" || !hasReplacementAuthority || previous.remote || hasPinnedOverride) continue;
 			const approved = retry?.approved ?? approval(ready.policy);
+			const carriedReviewPaths = retry?.reviewPaths ?? previous.hostExec?.reviewPaths;
 			ready.replace = async signal => {
 				if (root.bindings.get(cwd) !== binding || cwd !== session.cwd)
 					throw new ManagedRoutingError("The phase changed before replacement.");
@@ -941,7 +1122,13 @@ async function prepare(
 				const [next] = await prepare(
 					{ root, session, call, specs: [{ request, item, rows }], deps, signal },
 					nextAttempt,
-					{ previous, remaining, approved, hostInventory },
+					{
+						previous,
+						remaining,
+						approved,
+						hostInventory,
+						...(carriedReviewPaths !== undefined ? { reviewPaths: carriedReviewPaths } : {}),
+					},
 				);
 				return next!;
 			};
@@ -996,6 +1183,9 @@ async function releaseSpawns(args: {
 			resolved.push({ request: spec.request, policy: policies[index]!, authorization });
 			continue;
 		}
+		const policy = policies[index];
+		if (!policy) throw new ManagedRoutingError("Missing resolved subagent policy.");
+		const reviewPaths = await resolveAuthorizedReviewPaths(session, policy, spec.request, args.retry?.reviewPaths);
 		if (authorization.harness === "antigravity") {
 			if (!root.hostExec?.isEnabled || !hostInventory?.capToken) {
 				throw new ManagedRoutingError("Host execution is unavailable for native Antigravity dispatch.");
@@ -1005,7 +1195,8 @@ async function releaseSpawns(args: {
 				hostExec: {
 					capToken: hostInventory.capToken,
 					requestKey: crypto.randomUUID(),
-					readOnly: isNativeAgyReadOnlyCandidate(policies[index]!, spec.request),
+					readOnly: isNativeAgyReadOnlyCandidate(policy, spec.request),
+					...(reviewPaths?.length ? { reviewPaths } : {}),
 				},
 			};
 		}
@@ -1083,7 +1274,7 @@ async function releaseSpawns(args: {
 					pool: auth.pool,
 					readOnly: auth.hostExec.readOnly,
 					cwd: session.cwd,
-					...(auth.hostExec.reviewPaths?.length ? { reviewPaths: auth.hostExec.reviewPaths } : {}),
+					...(auth.hostExec.reviewPaths?.length ? { reviewPaths: [...auth.hostExec.reviewPaths] } : {}),
 				},
 				signal,
 			);

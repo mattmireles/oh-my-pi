@@ -8,11 +8,14 @@
  *
  * Cross-file callers: `task/executor.ts`.
  */
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { buildOutputValidator, summarizeValidationFailure } from "../../tools/output-schema-validator";
 import type { ExecutorOptions } from "../executor";
 import type { SingleResult, StructuredSubagentSchemaMode, StructuredSubagentSchemaSource } from "../task-details";
 import { isAntigravityQuotaNotice } from "./evidence";
 import { managedRootById } from "./roots";
+import { canonicalReviewUnavailableReason } from "./types";
 
 function tryParseJsonCandidate(text: string): unknown | undefined {
 	const trimmed = text.trim();
@@ -172,6 +175,34 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 		);
 	}
 	const effectiveCwd = options.worktree ?? options.cwd;
+	if (hostMeta.reviewPaths?.length) {
+		try {
+			const [canonicalEffective, canonicalAuth] = await Promise.all([
+				fs.realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd)),
+				fs.realpath(auth.cwd).catch(() => path.resolve(auth.cwd)),
+			]);
+			if (canonicalEffective !== canonicalAuth) {
+				hostExec.cancel(hostMeta.requestKey, hostMeta.requestKey);
+				return baseFailure(options, startedAt, "Native Antigravity review subject cwd changed before run.");
+			}
+			for (const reviewPath of hostMeta.reviewPaths) {
+				const stat = await fs.stat(reviewPath);
+				if (!stat.isDirectory()) {
+					throw new Error(`not a directory: ${reviewPath}`);
+				}
+				await fs.access(reviewPath, fs.constants.R_OK | fs.constants.X_OK);
+				await fs.readdir(reviewPath);
+				const resolved = await fs.realpath(reviewPath);
+				if (resolved !== reviewPath) {
+					throw new Error(`ambiguous alias changed target: ${reviewPath}`);
+				}
+			}
+		} catch (error) {
+			hostExec.cancel(hostMeta.requestKey, hostMeta.requestKey);
+			const detail = error instanceof Error ? error.message : String(error);
+			return baseFailure(options, startedAt, `Authorized review path validation failed before run: ${detail}`);
+		}
+	}
 	let childAssigned = false;
 	let assignChildTask: Promise<void> | undefined;
 	const ensureChildAssigned = (nativeSessionId: string | undefined): Promise<void> | undefined => {
@@ -197,7 +228,7 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 				pool: auth.pool,
 				readOnly: hostMeta.readOnly,
 				cwd: effectiveCwd,
-				...(hostMeta.reviewPaths?.length ? { reviewPaths: hostMeta.reviewPaths } : {}),
+				...(hostMeta.reviewPaths?.length ? { reviewPaths: [...hostMeta.reviewPaths] } : {}),
 				prompt: composeHostExecPrompt(options, hostMeta.readOnly, effectiveCwd),
 				...(options.maxRuntimeMs && options.maxRuntimeMs > 0 ? { maxRuntimeMs: options.maxRuntimeMs } : {}),
 			},
@@ -222,7 +253,7 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 
 		const output = reply.output ?? "";
 		let exitCode = reply.status === "completed" && !reply.error ? 0 : 1;
-		let aborted = reply.status === "cancelled";
+		const aborted = reply.status === "cancelled";
 		let error =
 			reply.status === "completed" && !reply.error
 				? undefined
@@ -250,8 +281,22 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 
 		const usage = reply.usage;
 		const tokens = usage ? usage.input + usage.output : 0;
+		const hasAnyUsage =
+			usage !== undefined &&
+			(usage.requests > 0 || usage.input > 0 || usage.output > 0 || usage.cacheRead > 0 || usage.cacheWrite > 0);
+		const confirmedPreSpendReason =
+			reply.status === "failed" &&
+			reply.spendPossible === false &&
+			!dispatchMarked &&
+			options.signal?.aborted !== true &&
+			!hasAnyUsage &&
+			!reply.served &&
+			!reply.diffs?.length &&
+			reply.preSpendUnavailable === true
+				? canonicalReviewUnavailableReason(reply.unavailableReason)
+				: undefined;
 		const managedEvidence =
-			reply.nativeSessionId || reply.configuredRoute
+			reply.nativeSessionId || reply.configuredRoute || confirmedPreSpendReason !== undefined
 				? {
 						sessionId: reply.nativeSessionId ?? "",
 						served: reply.served
@@ -267,6 +312,9 @@ export async function runHostExecAntigravitySubprocess(options: ExecutorOptions)
 								}
 							: null,
 						...(reply.configuredRoute ? { configuredRoute: reply.configuredRoute } : {}),
+						...(confirmedPreSpendReason !== undefined
+							? { preSpendUnavailable: true as const, unavailableReason: confirmedPreSpendReason }
+							: {}),
 					}
 				: undefined;
 

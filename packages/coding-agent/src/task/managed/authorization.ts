@@ -529,16 +529,21 @@ export class ManagedSessionGate {
 	/** Install the paired policy's decision only after the prior attempt's terminal acknowledgement. */
 	replace(next: ManagedRouteAuthorization, onSend: () => void): void {
 		const prior = this.#grant;
+		const priorAuthority = prior?.kind === "route" ? (prior.retry ?? prior.reviewRetry) : undefined;
 		if (
 			prior?.kind !== "route" ||
-			!prior.retry ||
+			!priorAuthority ||
 			!this.#scope ||
 			next.protocol !== 2 ||
+			prior.harness === "antigravity" ||
+			next.harness === "antigravity" ||
 			next.call !== prior.call ||
 			next.item !== prior.item ||
 			next.root !== prior.root ||
 			next.attempt <= prior.attempt ||
-			next.agent !== prior.agent
+			next.agent !== prior.agent ||
+			(prior.retry !== undefined && next.reviewRetry !== undefined) ||
+			(prior.reviewRetry !== undefined && next.retry !== undefined)
 		) {
 			throw new ManagedRoutingError("Invalid managed attempt transition.");
 		}
@@ -586,6 +591,9 @@ export class ManagedSessionGate {
 			);
 		}
 		if (grant.kind === "exempt") return;
+		if (grant.harness === "antigravity") {
+			throw new ManagedRoutingError("Native Antigravity authorizations cannot run through the OMP send gate.");
+		}
 		if (grant.hostTask) {
 			const root = managedRootById(grant.root);
 			const admission = root?.tasks.get(grant.call);

@@ -4,27 +4,51 @@
  * validation, cancellation spend semantics, and real Borg CLI policy dispatch.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Model } from "@oh-my-pi/pi-ai";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import {
-	type HostExecClient,
+	type HostExecRunCallbacks,
 	type RpcHostExecReply,
 	type RpcHostExecRequest,
+	type RpcHostExecRunParams,
+	type RpcHostExecTerminalReply,
 	RpcHostExecBridge,
 } from "../../src/modes/rpc/host-exec";
+import { SessionAccountPoolScope } from "../../src/config/account-pools";
+import { ModelRegistry } from "../../src/config/model-registry";
 import { Settings } from "../../src/config/settings";
+import { AuthStorage } from "../../src/session/auth-storage";
+import { ManagedSessionGate } from "../../src/task/managed/authorization";
 import { judgeServing } from "../../src/task/managed/evidence";
-import { runHostExecAntigravitySubprocess, validateNativeAgyStructuredOutput } from "../../src/task/managed/host-exec-runner";
-import { discardPreparedSpawn, finishManagedSpawn, prepareManagedSpawns } from "../../src/task/managed/dispatch";
-import { filterHostOffersForAgent, isNativeAgyReadOnlyCandidate, nativeAgyModeForCandidate } from "../../src/task/managed/offers";
+import {
+	runHostExecAntigravitySubprocess,
+	validateNativeAgyStructuredOutput,
+} from "../../src/task/managed/host-exec-runner";
+import {
+	discardPreparedSpawn,
+	finishManagedSpawn,
+	type PreparedManagedSpawn,
+	prepareManagedSpawns,
+	replaceRejectedSpawn,
+} from "../../src/task/managed/dispatch";
+import {
+	filterHostOffersForAgent,
+	isNativeAgyReadOnlyCandidate,
+	nativeAgyModeForCandidate,
+} from "../../src/task/managed/offers";
 import { ManagedRoot, adoptManagedRoot, managedRootById } from "../../src/task/managed/roots";
 import type { ManagedRouteAuthorization } from "../../src/task/managed/types";
+import { type EffectiveSubagentPolicy, runStructuredSubagent } from "../../src/task/structured-subagent";
 import { createShardHome, ShardClient } from "../helpers/shard-harness";
-import { testAgent } from "../helpers/Ucodingagen10";
+import { taskSession, testAgent } from "../helpers/Ucodingagen10";
 
 const checkout = process.env.BORG_POLICY_CHECKOUT;
 const HELIUM = "acp:antigravity/gemini-helium";
+const NEON = "acp:antigravity/gemini-4-neon";
 const AGY_POOL = createHash("sha256").update("antigravity/native-cli/Gemini Models").digest("hex");
 const DEEPSEEK = "lunaroute/deepseek-4.1-flash-1214";
 const SOL = "openai-codex/gpt-6.2-sol";
@@ -34,6 +58,43 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
+
+function testSubagentPolicy(
+	name: string,
+	tools?: string[],
+	source: "bundled" | "project" | "user" = "bundled",
+): EffectiveSubagentPolicy {
+	const agent = { ...testAgent(name), ...(tools !== undefined ? { tools } : {}), source };
+	return {
+		discovery: { agents: [agent], projectAgentsDir: null },
+		agentName: name,
+		agent,
+		effectiveAgent: agent,
+		structured: false,
+		schema: { schema: undefined, source: "none", mode: "strict", outputSchemaOverridesAgent: false },
+		planMode: false,
+		isIsolated: false,
+		mergeMode: "patch",
+		applyChanges: true,
+		enableLsp: false,
+		enableIrc: false,
+	};
+}
+
+function deepseekModel(): Model<"openai-completions"> {
+	return buildModel({
+		provider: "lunaroute",
+		id: "deepseek-4.1-flash-1214",
+		name: "DeepSeek 4.1 Flash",
+		api: "openai-completions",
+		baseUrl: "https://api.lunaroute.test/v1",
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 128_000,
+		maxTokens: 16_384,
+	});
+}
 
 function agyAuth(overrides: Partial<ManagedRouteAuthorization> = {}): ManagedRouteAuthorization {
 	return {
@@ -92,7 +153,9 @@ describe("hostExec RPC bridge & capability gating", () => {
 		expect(bridge.isEnabled).toBe(false);
 		await expect(bridge.inventory()).rejects.toThrow(/not enabled/);
 
-		expect(bridge.handleReply({ type: "host_exec_reply", id: "boot", state: "enabled", hostExec: 1, capToken: "cap-1" })).toBe(true);
+		expect(
+			bridge.handleReply({ type: "host_exec_reply", id: "boot", state: "enabled", hostExec: 1, capToken: "cap-1" }),
+		).toBe(true);
 		expect(bridge.isEnabled).toBe(true);
 		expect(bridge.capToken).toBe("cap-1");
 
@@ -104,7 +167,15 @@ describe("hostExec RPC bridge & capability gating", () => {
 			id: invReq.id,
 			state: "offered",
 			capToken: "cap-2",
-			offers: [{ harness: "antigravity", route: HELIUM, displayName: "Gemini Helium", levels: ["low", "medium"], pool: AGY_POOL }],
+			offers: [
+				{
+					harness: "antigravity",
+					route: HELIUM,
+					displayName: "Gemini Helium",
+					levels: ["low", "medium"],
+					pool: AGY_POOL,
+				},
+			],
 		});
 		const offered = await invPromise;
 		expect(offered.offers).toHaveLength(1);
@@ -128,13 +199,23 @@ describe("hostExec RPC bridge & capability gating", () => {
 				cwd: "/tmp/ws",
 				prompt: "review",
 			},
-			{ onStarted: () => { startedSeen = true; } },
+			{
+				onStarted: () => {
+					startedSeen = true;
+				},
+			},
 			abort.signal,
 		);
 		const runReq = sent.at(-1)!;
 		expect(runReq.op).toBe("run");
 		expect((runReq as any).capToken).toBe("cap-2");
-		bridge.handleReply({ type: "host_exec_reply", id: runReq.id, state: "started", nativeSessionId: "agy-s1", spendPossible: true });
+		bridge.handleReply({
+			type: "host_exec_reply",
+			id: runReq.id,
+			state: "started",
+			nativeSessionId: "agy-s1",
+			spendPossible: true,
+		});
 		expect(startedSeen).toBe(true);
 		abort.abort();
 		await expect(runPromise).rejects.toThrow(/aborted/);
@@ -165,7 +246,14 @@ describe("hostExec RPC bridge & capability gating", () => {
 		try {
 			chatClient = new ShardClient(home, {
 				mode: "rpc-ui",
-				extraArgs: ["--no-lsp", "--no-extensions", "--no-skills", "--no-context-files", "--subagent-policy", JSON.stringify(policy)],
+				extraArgs: [
+					"--no-lsp",
+					"--no-extensions",
+					"--no-skills",
+					"--no-context-files",
+					"--subagent-policy",
+					JSON.stringify(policy),
+				],
 			});
 			const spawnedChat = chatClient;
 			cleanups.push(() => (spawnedChat.proc.exitCode === null ? spawnedChat.stop() : undefined));
@@ -220,7 +308,14 @@ describe("hostExec RPC bridge & capability gating", () => {
 		// 4. Sharded v2 managed chat session -> hostExec: 1 routed per session.
 		const shardClient = new ShardClient(home, {
 			mode: "rpc-shard",
-			extraArgs: ["--no-lsp", "--no-extensions", "--no-skills", "--no-context-files", "--subagent-policy", JSON.stringify(policy)],
+			extraArgs: [
+				"--no-lsp",
+				"--no-extensions",
+				"--no-skills",
+				"--no-context-files",
+				"--subagent-policy",
+				JSON.stringify(policy),
+			],
 		});
 		cleanups.push(() => (shardClient.proc.exitCode === null ? shardClient.stop() : undefined));
 		await shardClient.ready();
@@ -239,9 +334,19 @@ describe("offer filtering & runtime-readback verification", () => {
 		const settings = Settings.isolated({ "task.maxEffort": "medium" });
 		const session = makeFakeSession("/tmp/ws", settings, "r-filter");
 		const hostOffers = [
-			{ harness: "antigravity" as const, route: HELIUM, displayName: "Gemini Helium", levels: ["low", "medium", "high"], pool: AGY_POOL },
+			{
+				harness: "antigravity" as const,
+				route: HELIUM,
+				displayName: "Gemini Helium",
+				levels: ["low", "medium", "high"],
+				pool: AGY_POOL,
+			},
 		];
-		const basePolicy = (agentName: string, tools: string[] | undefined, source: "bundled" | "project" | "user" = "bundled") =>
+		const basePolicy = (
+			agentName: string,
+			tools: string[] | undefined,
+			source: "bundled" | "project" | "user" = "bundled",
+		) =>
 			({
 				agentName,
 				agent: { ...testAgent(agentName), tools, source },
@@ -300,7 +405,11 @@ describe("offer filtering & runtime-readback verification", () => {
 			{ output: "ok", served: { ...goodServed, rawStopReason: "max_tokens" }, sessionId: "agy-child-1" },
 			{ output: "ok", served: { ...goodServed, rawStopReason: null }, sessionId: "agy-child-1" },
 			{ output: "   ", served: goodServed, sessionId: "agy-child-1" },
-			{ output: "Individual quota reached. Please upgrade your subscription. Resets in 5h.", served: goodServed, sessionId: "agy-child-1" },
+			{
+				output: "Individual quota reached. Please upgrade your subscription. Resets in 5h.",
+				served: goodServed,
+				sessionId: "agy-child-1",
+			},
 			{ output: "ok", served: { ...goodServed, pool: "other-pool" }, sessionId: "agy-child-1" },
 			{ output: "ok", served: { ...goodServed, level: "low" }, sessionId: "agy-child-1" },
 			{ output: "ok", served: { ...goodServed, route: "acp:antigravity/gemini-4-neon" }, sessionId: "agy-child-1" },
@@ -322,19 +431,22 @@ describe("offer filtering & runtime-readback verification", () => {
 
 		// OMP authorization must never accept runtime-readback.
 		expect(
-			judgeServing(
-				agyAuth({ harness: "omp", route: SOL, hostExec: undefined }),
-				{
-					exitCode: 0,
-					aborted: false,
-					error: undefined,
-					output: "ok",
-					managedEvidence: {
-						sessionId: "omp-child-1",
-						served: { route: SOL, level: "medium", pool: AGY_POOL, attestation: "runtime-readback", isFallback: false },
+			judgeServing(agyAuth({ harness: "omp", route: SOL, hostExec: undefined }), {
+				exitCode: 0,
+				aborted: false,
+				error: undefined,
+				output: "ok",
+				managedEvidence: {
+					sessionId: "omp-child-1",
+					served: {
+						route: SOL,
+						level: "medium",
+						pool: AGY_POOL,
+						attestation: "runtime-readback",
+						isFallback: false,
 					},
 				},
-			).state,
+			}).state,
 		).toBe("unverified");
 	});
 
@@ -396,7 +508,15 @@ const fs = require("node:fs");
 					id: "inv-1",
 					state: "offered",
 					capToken: "cap-barrier",
-					offers: [{ harness: "antigravity", route: HELIUM, displayName: "Gemini Helium", levels: ["low", "medium"], pool: AGY_POOL }],
+					offers: [
+						{
+							harness: "antigravity",
+							route: HELIUM,
+							displayName: "Gemini Helium",
+							levels: ["low", "medium"],
+							pool: AGY_POOL,
+						},
+					],
 				};
 			},
 			async prepare() {
@@ -417,17 +537,7 @@ const fs = require("node:fs");
 
 		const settings = Settings.isolated({ "task.perCallModel": "on" });
 		const session = makeFakeSession(dir, settings, rootId);
-		const makePolicy = (name: string) => ({
-			agentName: name,
-			agent: { ...testAgent(name), tools: ["read", "grep"], source: "bundled" as const },
-			effectiveAgent: { ...testAgent(name), tools: ["read", "grep"], source: "bundled" as const },
-			schema: { source: "none", mode: "strict", outputSchemaOverridesAgent: false },
-			isIsolated: false,
-			mergeMode: "patch",
-			applyChanges: true,
-			enableLsp: false,
-			enableIrc: false,
-		}) as any;
+		const makePolicy = (name: string) => testSubagentPolicy(name, ["read", "grep"], "bundled");
 
 		await expect(
 			prepareManagedSpawns({
@@ -435,8 +545,16 @@ const fs = require("node:fs");
 				session,
 				call: "call-mixed-1",
 				specs: [
-					{ item: "0", request: { session, invocationKind: "task", assignment: "r1", agent: "reviewer" }, policy: makePolicy("reviewer") },
-					{ item: "1", request: { session, invocationKind: "task", assignment: "r2", agent: "security-reviewer" }, policy: makePolicy("security-reviewer") },
+					{
+						item: "0",
+						request: { session, invocationKind: "task", assignment: "r1", agent: "reviewer" },
+						policy: makePolicy("reviewer"),
+					},
+					{
+						item: "1",
+						request: { session, invocationKind: "task", assignment: "r2", agent: "security-reviewer" },
+						policy: makePolicy("security-reviewer"),
+					},
 				],
 				deps: {
 					resolve: async req => makePolicy(req.agent ?? "reviewer"),
@@ -448,7 +566,11 @@ const fs = require("node:fs");
 		expect(prepareCount).toBe(2);
 		expect(cancelled).toHaveLength(1);
 		expect(runCalls).toBe(0);
-		const ops = fs.readFileSync(opsFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
+		const ops = fs
+			.readFileSync(opsFile, "utf8")
+			.trim()
+			.split("\n")
+			.map(line => JSON.parse(line));
 		const settles = ops.filter(o => o.op === "settle");
 		expect(settles.map(s => s.outcome)).toEqual(["refused-pre-spend", "refused-pre-spend"]);
 	});
@@ -490,7 +612,9 @@ const fs = require("node:fs");
 			id: "c-pre",
 			rootSessionId: rootId,
 			managedAuthorization: agyAuth({ root: rootId }),
-			onFirstChatDispatch: () => { dispatched += 1; },
+			onFirstChatDispatch: () => {
+				dispatched += 1;
+			},
 		} as any);
 		expect(resPre.aborted).toBe(true);
 		expect(dispatched).toBe(0);
@@ -511,7 +635,9 @@ const fs = require("node:fs");
 			id: "c-post",
 			rootSessionId: rootId,
 			managedAuthorization: agyAuth({ root: rootId }),
-			onFirstChatDispatch: () => { dispatched += 1; },
+			onFirstChatDispatch: () => {
+				dispatched += 1;
+			},
 		} as any);
 		expect(resPost.aborted).toBe(true);
 		expect(dispatched).toBe(1);
@@ -525,7 +651,14 @@ const fs = require("node:fs");
 			overlay,
 			JSON.stringify({
 				version: 2,
-				tasks: [{ id: "reviews", boardRevision: "plan-094", tiers: { B: [HELIUM, SOL] }, efforts: { [HELIUM]: "medium", [SOL]: "medium" } }],
+				tasks: [
+					{
+						id: "reviews",
+						boardRevision: "plan-094",
+						tiers: { B: [HELIUM, SOL] },
+						efforts: { [HELIUM]: "medium", [SOL]: "medium" },
+					},
+				],
 			}),
 		);
 		const realRootId = "real-omp-root-" + crypto.randomUUID();
@@ -554,7 +687,9 @@ const fs = require("node:fs");
 		void runtimeDir;
 		const prevHome = Bun.env.HOME;
 		Bun.env.HOME = fakeHome;
-		cleanups.push(() => { Bun.env.HOME = prevHome; });
+		cleanups.push(() => {
+			Bun.env.HOME = prevHome;
+		});
 
 		const managedRoot = new ManagedRoot(realPolicy);
 		managedRoot.hostExec = {
@@ -566,7 +701,15 @@ const fs = require("node:fs");
 					id: "inv-real",
 					state: "offered",
 					capToken: "cap-real",
-					offers: [{ harness: "antigravity", route: HELIUM, displayName: "Gemini Helium", levels: ["low", "medium", "high"], pool: AGY_POOL }],
+					offers: [
+						{
+							harness: "antigravity",
+							route: HELIUM,
+							displayName: "Gemini Helium",
+							levels: ["low", "medium", "high"],
+							pool: AGY_POOL,
+						},
+					],
 				};
 			},
 			async prepare() {
@@ -582,7 +725,13 @@ const fs = require("node:fs");
 					nativeSessionId: "agy-sess-1",
 					rawStopReason: "end_turn",
 					output: "Verified read-only review.",
-					served: { route: HELIUM, level: "medium", pool: AGY_POOL, attestation: "runtime-readback", rawStopReason: "end_turn" },
+					served: {
+						route: HELIUM,
+						level: "medium",
+						pool: AGY_POOL,
+						attestation: "runtime-readback",
+						rawStopReason: "end_turn",
+					},
 				};
 			},
 			cancel() {},
@@ -607,7 +756,13 @@ const fs = require("node:fs");
 			root: managedRoot,
 			session,
 			call: "call-real-1",
-			specs: [{ item: "0", request: { session, invocationKind: "task", assignment: "review", agent: "reviewer" }, policy: reviewerPolicy }],
+			specs: [
+				{
+					item: "0",
+					request: { session, invocationKind: "task", assignment: "review", agent: "reviewer" },
+					policy: reviewerPolicy,
+				},
+			],
 			deps: { resolve: async () => reviewerPolicy, runHook: async (_r, p) => p },
 		});
 		expect(prepared!.authorization.kind).toBe("route");
@@ -630,17 +785,8 @@ const fs = require("node:fs");
 	}, 20_000);
 
 	it("classifies writer eligibility, forwards isolated worktree cwd, assigns plan-row child, and returns diffs", async () => {
-		const mkPolicy = (name: string, tools: string[] | undefined, source: "bundled" | "user" = "bundled") => ({
-			agentName: name,
-			agent: { ...testAgent(name), ...(tools ? { tools } : {}), source },
-			effectiveAgent: { ...testAgent(name), ...(tools ? { tools } : {}), source },
-			schema: { source: "none", mode: "strict", outputSchemaOverridesAgent: false },
-			isIsolated: false,
-			mergeMode: "patch",
-			applyChanges: true,
-			enableLsp: false,
-			enableIrc: false,
-		}) as any;
+		const mkPolicy = (name: string, tools: string[] | undefined, source: "bundled" | "user" = "bundled") =>
+			testSubagentPolicy(name, tools, source);
 		const taskPolicy = mkPolicy("task", undefined, "bundled");
 		expect(nativeAgyModeForCandidate(taskPolicy)).toBe("read-write");
 		expect(nativeAgyModeForCandidate(mkPolicy("custom-empty-tools", [], "user"))).toBeNull();
@@ -712,7 +858,14 @@ const fs = require("node:fs");
 		};
 		root.attach(() => rootId);
 		cleanups.push(() => root.detach());
-		const binding = { cwd: dir, path: "README/Plans/p.md", phase: 1, digest: "a".repeat(64), generation: 1, ordinals: [1] };
+		const binding = {
+			cwd: dir,
+			path: "README/Plans/p.md",
+			phase: 1,
+			digest: "a".repeat(64),
+			generation: 1,
+			ordinals: [1],
+		};
 		const auth = agyAuth({
 			root: rootId,
 			agent: "task",
@@ -757,9 +910,12 @@ const fs = require("node:fs");
 
 	it("rejects synchronous output write errors and cancels already-prepared targets on bridge close", async () => {
 		const emitted: any[] = [];
-		const bridge = new RpcHostExecBridge(frame => {
-			emitted.push(frame);
-		}, { initiallyEnabled: true, capToken: "cap-close" });
+		const bridge = new RpcHostExecBridge(
+			frame => {
+				emitted.push(frame);
+			},
+			{ initiallyEnabled: true, capToken: "cap-close" },
+		);
 		const prepPromise = bridge.prepare({
 			requestKey: "rk-prep-close",
 			root: "root-1",
@@ -780,9 +936,12 @@ const fs = require("node:fs");
 		bridge.close("shutting down");
 		expect(emitted.some(f => f.op === "cancel" && f.requestKey === "rk-prep-close")).toBe(true);
 
-		const throwingBridge = new RpcHostExecBridge(() => {
-			throw new Error("transport broken");
-		}, { initiallyEnabled: true, capToken: "cap-throw" });
+		const throwingBridge = new RpcHostExecBridge(
+			() => {
+				throw new Error("transport broken");
+			},
+			{ initiallyEnabled: true, capToken: "cap-throw" },
+		);
 		await expect(throwingBridge.inventory()).rejects.toThrow("transport broken");
 
 		const cancelledRoIso: Array<{ targetId: string; requestKey?: string }> = [];
@@ -815,7 +974,10 @@ const fs = require("node:fs");
 			id: "c-pre-abort",
 			rootSessionId: "root-ro-iso",
 			signal: preAborted.signal,
-			managedAuthorization: agyAuth({ root: "root-ro-iso", hostExec: { capToken: "cap", requestKey: "rk-abort", readOnly: true } }),
+			managedAuthorization: agyAuth({
+				root: "root-ro-iso",
+				hostExec: { capToken: "cap", requestKey: "rk-abort", readOnly: true },
+			}),
 		} as any);
 		expect(preAbortRes.aborted).toBe(true);
 		expect(cancelledRoIso).toEqual([{ targetId: "rk-abort", requestKey: "rk-abort" }]);
@@ -828,7 +990,10 @@ const fs = require("node:fs");
 			index: 0,
 			id: "c-ro-iso",
 			rootSessionId: "root-ro-iso",
-			managedAuthorization: agyAuth({ root: "root-ro-iso", hostExec: { capToken: "cap", requestKey: "rk", readOnly: true } }),
+			managedAuthorization: agyAuth({
+				root: "root-ro-iso",
+				hostExec: { capToken: "cap", requestKey: "rk", readOnly: true },
+			}),
 		} as any);
 		expect(roIsoRes.exitCode).toBe(1);
 		expect(roIsoRes.error).toContain("Isolated worktrees are not supported for read-only");
@@ -886,9 +1051,12 @@ const fs = require("node:fs");
 
 		// Synchronous cancel transport throw does not escape or prevent abort rejection.
 		let throwOnCancel = false;
-		const cancelThrowBridge = new RpcHostExecBridge(frame => {
-			if (throwOnCancel && frame.op === "cancel") throw new Error("cancel transport broke");
-		}, { initiallyEnabled: true, capToken: "cap-cthrow" });
+		const cancelThrowBridge = new RpcHostExecBridge(
+			frame => {
+				if (throwOnCancel && frame.op === "cancel") throw new Error("cancel transport broke");
+			},
+			{ initiallyEnabled: true, capToken: "cap-cthrow" },
+		);
 		const ctAbort = new AbortController();
 		const ctPromise = cancelThrowBridge.run(
 			{
@@ -912,5 +1080,546 @@ const fs = require("node:fs");
 		throwOnCancel = true;
 		expect(() => ctAbort.abort()).not.toThrow();
 		await expect(ctPromise).rejects.toThrow(/aborted/);
+	});
+});
+
+describe("before-prompt AGY review replacement and protected negatives", () => {
+	async function setupRealAgyPolicyFixture(
+		tiers: string[],
+		onRun: (params: RpcHostExecRunParams, callbacks?: HostExecRunCallbacks) => Promise<RpcHostExecTerminalReply>,
+	) {
+		if (!checkout) throw new Error("BORG_POLICY_CHECKOUT is required");
+		const dir = fs.mkdtempSync("/tmp/omp-agy-review-replace-");
+		cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+		const fakeHome = path.join(dir, "home");
+		fs.mkdirSync(path.join(fakeHome, ".borg", "omp"), { recursive: true });
+		const rootId = "agy-review-root-" + crypto.randomUUID();
+		fs.writeFileSync(
+			path.join(fakeHome, ".borg", "omp", "sessions.json"),
+			JSON.stringify([{ modelId: DEEPSEEK, ompSessionFile: `/chat/date_${rootId}.jsonl` }]),
+		);
+		const prevHome = Bun.env.HOME;
+		Bun.env.HOME = fakeHome;
+		cleanups.push(() => {
+			if (prevHome === undefined) delete Bun.env.HOME;
+			else Bun.env.HOME = prevHome;
+		});
+
+		const store = path.join(dir, "routing.sqlite");
+		const overlay = path.join(dir, "board.json");
+		fs.writeFileSync(
+			overlay,
+			JSON.stringify({
+				version: 2,
+				tasks: [
+					{
+						id: "reviews",
+						boardRevision: "plan-107a-p2",
+						tiers: { B: tiers },
+						efforts: Object.fromEntries(tiers.map(route => [route, "medium"])),
+					},
+				],
+			}),
+		);
+		const policy = [
+			path.join(checkout, "apps/cli/bin/borg"),
+			"model",
+			"policy",
+			"--catalog",
+			path.join(checkout, "apps/cli/tests/fixtures/model-preferences.json"),
+			"--overlay",
+			overlay,
+			"--store",
+			store,
+			"--protocol",
+			"2",
+		];
+		const preparedCalls: Array<{ requestKey: string; route: string; attempt: number }> = [];
+		const runCalls: Array<{ requestKey: string; route: string; attempt: number }> = [];
+		const root = new ManagedRoot(policy);
+		root.hostExec = {
+			isEnabled: true,
+			capToken: "cap-rev-replace",
+			async inventory() {
+				return {
+					type: "host_exec_reply",
+					id: "inv-rev",
+					state: "offered",
+					capToken: "cap-rev-replace",
+					offers: [
+						{
+							harness: "antigravity",
+							route: HELIUM,
+							displayName: "Gemini Helium",
+							levels: ["low", "medium", "high"],
+							pool: AGY_POOL,
+						},
+						{
+							harness: "antigravity",
+							route: NEON,
+							displayName: "Gemini 4 Neon",
+							levels: ["low", "medium", "high"],
+							pool: AGY_POOL,
+						},
+					],
+				};
+			},
+			async prepare(params) {
+				preparedCalls.push({ requestKey: params.requestKey, route: params.route, attempt: params.attempt });
+				return { type: "host_exec_reply", id: `prep-${params.attempt}`, state: "prepared", ok: true };
+			},
+			async run(params, callbacks) {
+				runCalls.push({ requestKey: params.requestKey, route: params.route, attempt: params.attempt });
+				return onRun(params, callbacks);
+			},
+			cancel() {},
+		};
+		root.attach(() => rootId);
+		cleanups.push(() => root.detach());
+
+		const auth = await AuthStorage.create(path.join(dir, "auth.db"));
+		cleanups.push(() => auth.close());
+		vi.spyOn(auth.keys, "prefetchUsage").mockResolvedValue(undefined);
+		const modelRegistry = new ModelRegistry(auth);
+		vi.spyOn(modelRegistry, "getAvailable").mockReturnValue([]);
+		const activeModel = deepseekModel();
+
+		const settings = Settings.isolated({ "task.perCallModel": "on" });
+		const reviewerAgent = { ...testAgent("reviewer"), tools: ["read", "grep"] };
+		const taskAgent = testAgent("task");
+		const session = taskSession(undefined, {
+			cwd: dir,
+			settings,
+			getRootSessionId: () => rootId,
+			getSessionId: () => rootId,
+			getActiveModel: () => activeModel,
+			getActiveModelString: () => DEEPSEEK,
+			discoverAgents: async () => ({ agents: [reviewerAgent, taskAgent] }),
+			modelRegistry,
+		});
+		return { dir, store, rootId, root, session, settings, reviewerAgent, taskAgent, preparedCalls, runCalls };
+	}
+
+	it.skipIf(!checkout)(
+		"substitutes a confirmed before-prompt AGY review refusal through settle, re-prepare, and real second executor attempt",
+		async () => {
+			const f = await setupRealAgyPolicyFixture([HELIUM, NEON], async (params, callbacks) => {
+				if (params.route === HELIUM) {
+					return {
+						type: "host_exec_reply",
+						id: "run-1",
+						state: "terminal",
+						status: "failed",
+						spendPossible: false,
+						error: "Selected model not available before prompt.",
+						preSpendUnavailable: true,
+						unavailableReason: "review model unavailable",
+					};
+				}
+				callbacks?.onStarted?.({
+					type: "host_exec_reply",
+					id: "run-2",
+					state: "started",
+					nativeSessionId: "agy-neon-sess-2",
+					spendPossible: true,
+				});
+				return {
+					type: "host_exec_reply",
+					id: "run-2",
+					state: "terminal",
+					status: "completed",
+					spendPossible: true,
+					nativeSessionId: "agy-neon-sess-2",
+					rawStopReason: "end_turn",
+					output: "Second review route verified cleanly.",
+					served: {
+						route: NEON,
+						level: "medium",
+						pool: AGY_POOL,
+						attestation: "runtime-readback",
+						rawStopReason: "end_turn",
+					},
+				};
+			});
+
+			const done = await runStructuredSubagent({
+				session: f.session,
+				invocationKind: "task",
+				agent: "reviewer",
+				assignment: "Audit this change.",
+				parentToolCallId: "call-agy-sub-1",
+			});
+
+			expect(f.preparedCalls).toHaveLength(2);
+			const [firstPrep, secondPrep] = f.preparedCalls;
+			expect(firstPrep).toMatchObject({ route: HELIUM, attempt: 1 });
+			expect(secondPrep).toMatchObject({ route: NEON, attempt: 2 });
+			expect(secondPrep?.requestKey).not.toBe(firstPrep?.requestKey);
+
+			expect(f.runCalls).toHaveLength(2);
+			expect(f.runCalls.map(c => [c.route, c.attempt])).toEqual([
+				[HELIUM, 1],
+				[NEON, 2],
+			]);
+			expect(done.result.exitCode).toBe(0);
+			expect(done.result.output).toBe("Second review route verified cleanly.");
+			expect(done.result.managed?.state).toBe("verified");
+			expect(done.result.managed?.chosen.route).toBe(NEON);
+			expect(done.result.managed?.served?.route).toBe(NEON);
+			expect(done.result.managed?.reason).toContain("review model unavailable");
+			expect(done.result.managed?.preSpendUnavailable).toBeUndefined();
+
+			const db = new Database(f.store, { readonly: true });
+			try {
+				const holds = db
+					.query<{ attempt: number; route: string; state: string; pre_spend_unavailable: number }, []>(
+						"SELECT attempt, route, state, pre_spend_unavailable FROM holds ORDER BY attempt",
+					)
+					.all();
+				expect(holds).toEqual([
+					{ attempt: 1, route: HELIUM, state: "released", pre_spend_unavailable: 1 },
+					{ attempt: 2, route: NEON, state: "spent", pre_spend_unavailable: 0 },
+				]);
+				const cooldowns = db
+					.query<{ route: string; reason: string }, []>(
+						"SELECT route, reason FROM review_cooldowns ORDER BY route",
+					)
+					.all();
+				expect(cooldowns).toEqual([{ route: HELIUM, reason: "model unavailable" }]);
+			} finally {
+				db.close();
+			}
+		},
+		20_000,
+	);
+
+	it.skipIf(!checkout)(
+		"exhausts all confirmed pre-spend AGY review routes without cycling and surfaces preSpendUnavailable on the final block",
+		async () => {
+			const f = await setupRealAgyPolicyFixture([HELIUM, NEON], async params => {
+				const reason = params.route === HELIUM ? "review model unavailable" : "review quota exhausted";
+				return {
+					type: "host_exec_reply",
+					id: `run-${params.attempt}`,
+					state: "terminal",
+					status: "failed",
+					spendPossible: false,
+					error: `Unavailable: ${reason}`,
+					preSpendUnavailable: true,
+					unavailableReason: reason,
+				};
+			});
+
+			const done = await runStructuredSubagent({
+				session: f.session,
+				invocationKind: "task",
+				agent: "reviewer",
+				assignment: "Audit this change.",
+				parentToolCallId: "call-agy-exhaust-1",
+			});
+
+			expect(f.runCalls.map(c => [c.route, c.attempt])).toEqual([
+				[HELIUM, 1],
+				[NEON, 2],
+			]);
+			expect(done.result.exitCode).toBe(1);
+			expect(done.result.managed?.state).toBe("failed");
+			expect(done.result.managed?.spendPossible).toBe(false);
+			expect(done.result.managed?.preSpendUnavailable).toBe(true);
+			expect(done.result.managed?.unavailableReason).toBe("review quota exhausted");
+
+			const db = new Database(f.store, { readonly: true });
+			try {
+				const holds = db
+					.query<{ attempt: number; route: string; state: string; pre_spend_unavailable: number }, []>(
+						"SELECT attempt, route, state, pre_spend_unavailable FROM holds ORDER BY attempt",
+					)
+					.all();
+				expect(holds).toEqual([
+					{ attempt: 1, route: HELIUM, state: "released", pre_spend_unavailable: 1 },
+					{ attempt: 2, route: NEON, state: "released", pre_spend_unavailable: 1 },
+				]);
+				const cooldowns = db
+					.query<{ route: string; reason: string }, []>(
+						"SELECT route, reason FROM review_cooldowns ORDER BY route",
+					)
+					.all();
+				expect(cooldowns).toEqual([
+					{ route: NEON, reason: "quota exhausted" },
+					{ route: HELIUM, reason: "model unavailable" },
+				]);
+			} finally {
+				db.close();
+			}
+		},
+		20_000,
+	);
+
+	it.skipIf(!checkout)(
+		"never substitutes or cools down on post-spend, started-dispatch, usage/served, cancelled, or untyped AGY failures",
+		async () => {
+			const cases: Array<{
+				name: string;
+				reply: RpcHostExecTerminalReply;
+				fireStarted?: boolean;
+				expectedHoldState: "spent" | "released";
+			}> = [
+				{
+					name: "post-spend spoofed preSpendUnavailable",
+					reply: {
+						type: "host_exec_reply",
+						id: "r-post",
+						state: "terminal",
+						status: "failed",
+						spendPossible: true,
+						error: "failed after prompt",
+						preSpendUnavailable: true,
+						unavailableReason: "review quota exhausted",
+					},
+					expectedHoldState: "spent",
+				},
+				{
+					name: "onStarted spendPossible before terminal spendPossible=false",
+					fireStarted: true,
+					reply: {
+						type: "host_exec_reply",
+						id: "r-started",
+						state: "terminal",
+						status: "failed",
+						spendPossible: false,
+						error: "failed after start",
+						preSpendUnavailable: true,
+						unavailableReason: "review model unavailable",
+					},
+					expectedHoldState: "spent",
+				},
+				{
+					name: "non-zero usage on spendPossible=false",
+					reply: {
+						type: "host_exec_reply",
+						id: "r-usage",
+						state: "terminal",
+						status: "failed",
+						spendPossible: false,
+						error: "failed with usage",
+						usage: { requests: 1, input: 10, output: 0, cacheRead: 0, cacheWrite: 0 },
+						preSpendUnavailable: true,
+						unavailableReason: "review model unavailable",
+					},
+					expectedHoldState: "released",
+				},
+				{
+					name: "served evidence on spendPossible=false",
+					reply: {
+						type: "host_exec_reply",
+						id: "r-served",
+						state: "terminal",
+						status: "failed",
+						spendPossible: false,
+						error: "failed with served",
+						served: {
+							route: HELIUM,
+							level: "medium",
+							pool: AGY_POOL,
+							attestation: "runtime-readback",
+							rawStopReason: "end_turn",
+						},
+						preSpendUnavailable: true,
+						unavailableReason: "review model unavailable",
+					},
+					expectedHoldState: "released",
+				},
+				{
+					name: "cancelled terminal",
+					reply: {
+						type: "host_exec_reply",
+						id: "r-cancel",
+						state: "terminal",
+						status: "cancelled",
+						spendPossible: false,
+						error: "cancelled",
+						preSpendUnavailable: true,
+						unavailableReason: "review CLI unavailable",
+					},
+					expectedHoldState: "released",
+				},
+				{
+					name: "untyped rate-limited reason",
+					reply: {
+						type: "host_exec_reply",
+						id: "r-untyped",
+						state: "terminal",
+						status: "failed",
+						spendPossible: false,
+						error: "transient 429",
+						preSpendUnavailable: true,
+						unavailableReason: "rate-limited",
+					},
+					expectedHoldState: "released",
+				},
+				{
+					name: "missing unavailableReason",
+					reply: {
+						type: "host_exec_reply",
+						id: "r-missing",
+						state: "terminal",
+						status: "failed",
+						spendPossible: false,
+						error: "unknown error",
+						preSpendUnavailable: true,
+					},
+					expectedHoldState: "released",
+				},
+			];
+
+			for (const [idx, tc] of cases.entries()) {
+				const f = await setupRealAgyPolicyFixture([HELIUM, NEON], async (_params, callbacks) => {
+					if (tc.fireStarted) {
+						callbacks?.onStarted?.({
+							type: "host_exec_reply",
+							id: "s-1",
+							state: "started",
+							nativeSessionId: "agy-started-1",
+							spendPossible: true,
+						});
+					}
+					return tc.reply;
+				});
+
+				const done = await runStructuredSubagent({
+					session: f.session,
+					invocationKind: "task",
+					agent: "reviewer",
+					assignment: `Negative case: ${tc.name}`,
+					parentToolCallId: `call-neg-${idx}`,
+				});
+
+				expect(f.runCalls).toHaveLength(1);
+				expect(done.result.managed?.preSpendUnavailable).toBeUndefined();
+				expect(done.result.managed?.unavailableReason).toBeUndefined();
+
+				const db = new Database(f.store, { readonly: true });
+				try {
+					const holds = db
+						.query<{ attempt: number; state: string; pre_spend_unavailable: number }, []>(
+							"SELECT attempt, state, pre_spend_unavailable FROM holds ORDER BY attempt",
+						)
+						.all();
+					expect(holds).toEqual([{ attempt: 1, state: tc.expectedHoldState, pre_spend_unavailable: 0 }]);
+					expect(db.query("SELECT * FROM review_cooldowns").all()).toEqual([]);
+				} finally {
+					db.close();
+				}
+			}
+		},
+		30_000,
+	);
+
+	it("rejects untyped rate-limited review replacement, blocks AGY on OMP send gate, and keeps non-review finish behavior", async () => {
+		const replaceCalled = vi.fn<(signal: AbortSignal) => Promise<PreparedManagedSpawn>>();
+		const root = new ManagedRoot(["/usr/bin/false", "--protocol", "2"]);
+		const reviewAuth = agyAuth({
+			harness: "omp",
+			route: SOL,
+			hostExec: undefined,
+			reviewRetry: { digest: "a".repeat(64), tiers: ["B"] },
+			decision: { class: "reviews", tier: "B", reason: "rank" },
+		});
+		await expect(
+			replaceRejectedSpawn(
+				{
+					authorization: reviewAuth,
+					policy: testSubagentPolicy("reviewer", ["read", "grep"]),
+					root,
+					releaseRows: () => {},
+					replace: replaceCalled,
+				},
+				"child-1",
+				"rate-limited",
+				new AbortController().signal,
+			),
+		).rejects.toThrow(/confirmed pre-spend unavailability reason/);
+		expect(replaceCalled).not.toHaveBeenCalled();
+
+		// Cross-harness: OMP send gate never accepts an antigravity grant on checkRequest or replace.
+		const dir = fs.mkdtempSync("/tmp/omp-non-review-settle-");
+		cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+		const authStorage = await AuthStorage.create(path.join(dir, "auth.db"));
+		cleanups.push(() => authStorage.close());
+		const settings = Settings.isolated({});
+		const agyGate = new ManagedSessionGate(agyAuth(), settings);
+		expect(() => agyGate.checkRequest(deepseekModel(), undefined)).toThrow(/OMP send gate/);
+		const scope = new SessionAccountPoolScope(authStorage, {}, "test-session");
+		const ompGate = new ManagedSessionGate(reviewAuth, settings, undefined, scope);
+		expect(() =>
+			ompGate.replace(
+				agyAuth({
+					call: reviewAuth.call,
+					item: reviewAuth.item,
+					root: reviewAuth.root,
+					agent: reviewAuth.agent,
+					attempt: 2,
+					reviewRetry: reviewAuth.reviewRetry,
+				}),
+				() => {},
+			),
+		).toThrow(/Invalid managed attempt transition/);
+
+		// Ordinary non-review (`task`) item never forwards preSpendUnavailable in finishManagedSpawn.
+		const opsFile = path.join(dir, "ops.jsonl");
+		const policyScript = path.join(dir, "policy.js");
+		fs.writeFileSync(
+			policyScript,
+			`
+const fs = require("node:fs");
+(async () => {
+  const input = JSON.parse(await Bun.stdin.text());
+  fs.appendFileSync(${JSON.stringify(opsFile)}, JSON.stringify(input) + "\\n");
+  process.stdout.write(JSON.stringify({ protocol: 2, hold: input.hold, state: "released", changed: true }));
+})();`,
+			{ mode: 0o755 },
+		);
+		const binScript = path.join(dir, "policy");
+		fs.writeFileSync(binScript, `#!/bin/sh\nexec ${process.execPath} ${policyScript}\n`, { mode: 0o755 });
+		const taskRoot = new ManagedRoot([binScript, "--protocol", "2"]);
+		const taskAuth = agyAuth({
+			agent: "task",
+			decision: { class: "software-engineering", tier: "A", reason: "rank" },
+		});
+		const block = await finishManagedSpawn(
+			{
+				authorization: taskAuth,
+				policy: testSubagentPolicy("task"),
+				root: taskRoot,
+				releaseRows: () => {},
+			},
+			{
+				spendPossible: false,
+				result: {
+					exitCode: 1,
+					aborted: false,
+					error: "unavailable",
+					requests: 0,
+					usage: undefined,
+					managedEvidence: {
+						sessionId: "",
+						served: null,
+						preSpendUnavailable: true,
+						unavailableReason: "review model unavailable",
+					},
+				},
+			},
+		);
+		expect(block?.state).toBe("failed");
+		expect(block?.preSpendUnavailable).toBeUndefined();
+		expect(block?.unavailableReason).toBeUndefined();
+		const ops = fs
+			.readFileSync(opsFile, "utf8")
+			.trim()
+			.split("\n")
+			.map(line => JSON.parse(line));
+		expect(ops).toEqual([
+			{ protocol: 2, op: "settle", hold: "hold-1", outcome: "refused-pre-spend", notLaunched: true },
+		]);
 	});
 });

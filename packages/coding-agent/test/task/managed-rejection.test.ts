@@ -62,6 +62,8 @@ const sol = "gpt-6.2-sol";
 const cursorModel = "grok-4.7-fast";
 const delay = 84_777_000;
 const denied = { type: "error", error: { type: "rate_limit_error", message: "Rate limit for this model" } };
+const modelUnavailable = { type: "error", error: { code: "model_unavailable", message: "Model unavailable" } };
+const quotaExceeded = { type: "error", error: { code: "quota_exceeded", message: "Quota exceeded" } };
 const refusal = () => Response.json(denied, { status: 429, headers: { "retry-after-ms": String(delay) } });
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -164,6 +166,11 @@ async function harness(
 		| "cancel"
 		| "followup"
 		| "reviewer"
+		| "reviewer-unavailable"
+		| "reviewer-quota"
+		| "reviewer-untyped"
+		| "reviewer-billed-unavailable"
+		| "ordinary-unavailable"
 		| "terminal"
 		| "dialect"
 		| "partial"
@@ -184,6 +191,12 @@ async function harness(
 ) {
 	const dir = await TempDir.create("omp-managed-denial-");
 	const cursorMode = mode.startsWith("cursor");
+	const reviewerSuiteMode =
+		mode === "reviewer" ||
+		mode === "reviewer-unavailable" ||
+		mode === "reviewer-quota" ||
+		mode === "reviewer-untyped" ||
+		mode === "reviewer-billed-unavailable";
 	cleanups.push(() => dir.remove());
 	const rootId = crypto.randomUUID();
 	const calls: string[] = [];
@@ -250,6 +263,13 @@ async function harness(
 				return new Response(stream, { status: 429, headers: { "content-type": "application/json" } });
 			}
 			if (mode === "billed") return Response.json({ ...denied, usage: { input_tokens: 1 } }, { status: 429 });
+			if (mode === "reviewer-unavailable" || mode === "ordinary-unavailable")
+				return Response.json(modelUnavailable, { status: 503 });
+			if (mode === "reviewer-quota") return Response.json(quotaExceeded, { status: 429 });
+			if (mode === "reviewer-untyped")
+				return Response.json({ error: { message: "model_unavailable quota_exceeded" } }, { status: 429 });
+			if (mode === "reviewer-billed-unavailable")
+				return Response.json({ ...modelUnavailable, usage: { input_tokens: 1 } }, { status: 503 });
 			if (mode === "sse") return events([denied]);
 			if (mode === "parallel") {
 				if (calls.filter(model => model === haiku).length === 2) simultaneous.resolve();
@@ -462,14 +482,13 @@ async function harness(
 		JSON.stringify({
 			version: 2,
 			...(mode === "terminal" ? { lastResortRoute: "lunaroute/glm-5.3" } : {}),
-			tasks:
-				mode === "reviewer"
-					? [{ id: "reviews", tiers: { B: [`anthropic/${haiku}`, `openai-codex/${sol}`] } }]
-					: mode === "cursor-review"
-						? [{ id: "reviews", tiers: { B: [`cursor/${cursorModel}`] } }]
-						: cursorMode
-							? [{ id: "software-engineering", tiers: { B: ["Grok 4.7 Fast", "GPT-6.2 Sol"] } }]
-							: [{ id: "software-engineering", tiers: { C: ["Claude Haiku 5.5"], B: ["GPT-6.2 Sol"] } }],
+			tasks: reviewerSuiteMode
+				? [{ id: "reviews", tiers: { B: [`anthropic/${haiku}`, `openai-codex/${sol}`] } }]
+				: mode === "cursor-review"
+					? [{ id: "reviews", tiers: { B: [`cursor/${cursorModel}`] } }]
+					: cursorMode
+						? [{ id: "software-engineering", tiers: { B: ["Grok 4.7 Fast", "GPT-6.2 Sol"] } }]
+						: [{ id: "software-engineering", tiers: { C: ["Claude Haiku 5.5"], B: ["GPT-6.2 Sol"] } }],
 		}),
 	);
 	const store = dir.join("routing.sqlite");
@@ -524,7 +543,7 @@ async function harness(
 		);
 		argv.unshift(process.execPath, shim);
 	}
-	if (mode === "reviewer" || mode === "cursor-review") {
+	if (reviewerSuiteMode || mode === "cursor-review") {
 		await Bun.write(
 			dir.join(".borg/omp/sessions.json"),
 			JSON.stringify([{ ompSessionFile: `/fixture/date_${rootId}.jsonl`, modelId: "gemini-4-carbon" }]),
@@ -984,6 +1003,156 @@ describe.skipIf(!checkout || !existsSync(path.join(checkout, "apps/cli/bin/borg"
 			expect(h.root.children.get(result.id)?.retry).toBeUndefined();
 		}, 10_000);
 	}
+
+	for (const [mode, expectedKind, expectedCooldown] of [
+		["reviewer-unavailable", "model-unavailable", "model unavailable"],
+		["reviewer-quota", "quota-exhausted", "quota exhausted"],
+	] as const) {
+		it(`replaces a typed pre-spend review ${expectedKind} through the real executor, releases attempt 1, and cools only the first route`, async () => {
+			const h = await harness(mode);
+			const result = await h.run("ReviewSwap", "reviewer");
+			expect(h.calls, result.error ?? result.output).toEqual([haiku, sol, sol]);
+			expect(result.exitCode, result.error ?? result.output).toBe(0);
+			expect(result.managed).toMatchObject({
+				state: "verified",
+				class: "reviews",
+				tier: "B",
+				chosen: { route: `openai-codex/${sol}`, level: "medium" },
+				served: { route: `openai-codex/${sol}`, level: "medium" },
+			});
+			expect(result.managed?.reason).toContain(expectedKind);
+			expect(h.reads).toHaveBeenCalledTimes(1);
+			expect(h.hooks).toEqual([[`anthropic/${haiku}:medium`]]);
+			const winner = h.root.children.get(result.id);
+			expect(winner).toMatchObject({ route: `openai-codex/${sol}`, attempt: 2 });
+			const winnerDigest = winner?.reviewRetry?.digest;
+			expect(winnerDigest).toBeDefined();
+			expect(winner?.retry).toBeUndefined();
+			const db = new Database(h.store, { readonly: true });
+			try {
+				const holds = db
+					.query<
+						{
+							call: string;
+							item: string;
+							attempt: number;
+							route: string;
+							state: string;
+							pre_spend_unavailable: number;
+						},
+						[]
+					>("SELECT call, item, attempt, route, state, pre_spend_unavailable FROM holds ORDER BY attempt")
+					.all();
+				expect(holds).toHaveLength(2);
+				const [firstHold, secondHold] = holds;
+				expect(firstHold).toBeDefined();
+				expect(secondHold).toBeDefined();
+				expect(firstHold?.call).toBe(secondHold?.call);
+				expect(firstHold?.item).toBe(secondHold?.item);
+				expect(
+					holds.map(({ attempt, route, state, pre_spend_unavailable }) => ({
+						attempt,
+						route,
+						state,
+						pre_spend_unavailable,
+					})),
+				).toEqual([
+					{ attempt: 1, route: `anthropic/${haiku}`, state: "released", pre_spend_unavailable: 1 },
+					{ attempt: 2, route: `openai-codex/${sol}`, state: "spent", pre_spend_unavailable: 0 },
+				]);
+				const dispatches = db
+					.query<{ call: string; attempt: number; response: string }, []>(
+						"SELECT call, attempt, response FROM dispatches ORDER BY attempt",
+					)
+					.all();
+				expect(dispatches).toHaveLength(2);
+				const [firstDispatch, secondDispatch] = dispatches;
+				expect(firstDispatch?.call).toBe(firstHold?.call);
+				expect(secondDispatch?.call).toBe(firstHold?.call);
+				const parsed = dispatches.map(
+					row => JSON.parse(row.response) as { decisions: Array<Record<string, unknown>> },
+				);
+				expect(parsed.map(d => d.decisions.length)).toEqual([1, 1]);
+				const [firstParsed, secondParsed] = parsed;
+				expect(firstParsed?.decisions[0]).toMatchObject({
+					item: firstHold?.item,
+					route: `anthropic/${haiku}`,
+					class: "reviews",
+					tier: "B",
+					retry: { digest: winnerDigest, tiers: ["B"] },
+				});
+				expect(secondParsed?.decisions[0]).toMatchObject({
+					item: firstHold?.item,
+					route: `openai-codex/${sol}`,
+					class: "reviews",
+					tier: "B",
+					retry: { digest: winnerDigest, tiers: ["B"] },
+				});
+				expect(db.query("SELECT route, reason FROM review_cooldowns ORDER BY route").all()).toEqual([
+					{ route: `anthropic/${haiku}`, reason: expectedCooldown },
+				]);
+			} finally {
+				db.close();
+			}
+		}, 20_000);
+	}
+
+	for (const [mode, expectedStatus] of [
+		["reviewer-untyped", 429],
+		["reviewer-billed-unavailable", 503],
+	] as const) {
+		it(`does not replace or cool down a reviewer on ${mode}`, async () => {
+			const h = await harness(mode);
+			const result = await h.run("ReviewNoSwap", "reviewer");
+			expect(h.calls, result.error ?? result.output).toEqual([haiku]);
+			expect(result.exitCode).not.toBe(0);
+			expect(result.managed).toMatchObject({ state: "failed", served: null });
+			expect(result.error).toMatch(new RegExp(`HTTP ${expectedStatus}.*not replayed`));
+			expect(h.reads).toHaveBeenCalledTimes(0);
+			expect(h.auth.usage.credentialPools("anthropic", haiku)[0]?.blocked).toBeUndefined();
+			const db = new Database(h.store, { readonly: true });
+			try {
+				expect(
+					db.query("SELECT attempt, route, state, pre_spend_unavailable FROM holds ORDER BY attempt").all(),
+				).toEqual([{ attempt: 1, route: `anthropic/${haiku}`, state: "spent", pre_spend_unavailable: 0 }]);
+				expect(db.query("SELECT route, reason FROM review_cooldowns").all()).toEqual([]);
+			} finally {
+				db.close();
+			}
+		}, 15_000);
+	}
+
+	it("preserves ordinary-only retry authority without review substitution or review cooldown on typed model_unavailable", async () => {
+		const h = await harness("ordinary-unavailable");
+		const result = await h.run("OrdinarySwap", "computer-use");
+		expect(h.calls, result.error ?? result.output).toEqual([haiku, sol, sol]);
+		expect(result.exitCode, result.error ?? result.output).toBe(0);
+		expect(result.managed).toMatchObject({
+			state: "verified",
+			class: "software-engineering",
+			tier: "B",
+			chosen: { route: `openai-codex/${sol}`, level: "medium" },
+			served: { route: `openai-codex/${sol}`, level: "medium" },
+		});
+		expect(result.managed?.reason).toContain("model-unavailable");
+		expect(h.reads).toHaveBeenCalledTimes(1);
+		const winner = h.root.children.get(result.id);
+		expect(winner).toMatchObject({ route: `openai-codex/${sol}`, attempt: 2 });
+		expect(winner?.retry).toBeDefined();
+		expect(winner?.reviewRetry).toBeUndefined();
+		const db = new Database(h.store, { readonly: true });
+		try {
+			expect(
+				db.query("SELECT attempt, route, state, pre_spend_unavailable FROM holds ORDER BY attempt").all(),
+			).toEqual([
+				{ attempt: 1, route: `anthropic/${haiku}`, state: "spent", pre_spend_unavailable: 0 },
+				{ attempt: 2, route: `openai-codex/${sol}`, state: "spent", pre_spend_unavailable: 0 },
+			]);
+			expect(db.query("SELECT route, reason FROM review_cooldowns").all()).toEqual([]);
+		} finally {
+			db.close();
+		}
+	}, 20_000);
 
 	it("reports a follow-up denial as a failure and never replaces the worker", async () => {
 		const h = await harness("followup");

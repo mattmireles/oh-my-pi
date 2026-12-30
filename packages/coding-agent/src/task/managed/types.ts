@@ -30,6 +30,27 @@ export interface ManagedCredentials {
 /** Execution engine serving a managed offer or authorization. */
 export type ManagedHarness = "omp" | "antigravity";
 
+/** Canonical Borg `CONFIRMED_UNAVAILABLE` reasons eligible for pre-spend review substitution and cooldown. */
+export const CONFIRMED_REVIEW_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
+	"review CLI unavailable",
+	"review credential unavailable",
+	"review effort unavailable",
+	"review model unavailable",
+	"review quota exhausted",
+]);
+
+/**
+ * Maps a confirmed OMP provider rejection kind (`"quota-exhausted"` | `"model-unavailable"`) or a
+ * canonical host-exec unavailability reason to Borg's `CONFIRMED_UNAVAILABLE` wire string.
+ * Returns `undefined` for untyped, ambiguous, or transient reasons (including `"rate-limited"`).
+ */
+export function canonicalReviewUnavailableReason(reason: string | undefined): string | undefined {
+	if (typeof reason !== "string") return undefined;
+	if (reason === "quota-exhausted") return "review quota exhausted";
+	if (reason === "model-unavailable") return "review model unavailable";
+	return CONFIRMED_REVIEW_UNAVAILABLE_REASONS.has(reason) ? reason : undefined;
+}
+
 /** How a served turn was verified (`native-stream` for OMP, `runtime-readback` for native Antigravity). */
 export type ServingAttestation = "native-stream" | "runtime-readback";
 
@@ -38,7 +59,7 @@ export interface ManagedHostExecBinding {
 	capToken: string;
 	requestKey: string;
 	readOnly: boolean;
-	reviewPaths?: string[];
+	reviewPaths?: readonly string[];
 }
 
 /**
@@ -81,8 +102,8 @@ export interface ManagedRouteAuthorization {
 	 */
 	retry?: { digest: string; tiers: string[] };
 	/**
-	 * The same wire metadata for a rowless review slot (`class: "reviews"`). Recorded for the review
-	 * board's own authority but never replaces a spawn: only {@link retry} is replacement authority.
+	 * The same wire metadata for a rowless review slot (`class: "reviews"`). Authorizes typed pre-spend
+	 * replacement for review roles only, distinct from non-review {@link retry}.
 	 */
 	reviewRetry?: { digest: string; tiers: string[] };
 	/** Engine-generated opaque offer id the decision referenced. */
@@ -224,6 +245,10 @@ export interface ManagedServedEvidence {
 	served: ServedRoute | null;
 	/** Pre-prompt readback route carried on cancelled native writers strictly for author exclusion. */
 	configuredRoute?: string;
+	/** Confirmed pre-spend route unavailability observed before any prompt/model dispatch. */
+	preSpendUnavailable?: true;
+	/** Canonical Borg `CONFIRMED_UNAVAILABLE` reason paired with `preSpendUnavailable: true`. */
+	unavailableReason?: string;
 }
 
 /** How one attempt ended. `verified` is the only state that covers a plan row. */
@@ -241,5 +266,9 @@ export interface ManagedResultBlock {
 	spendPossible?: boolean;
 	/** Pre-prompt readback route carried on cancelled native writers strictly for author exclusion. */
 	configuredRoute?: string;
+	/** Confirmed pre-spend route unavailability (explicit `spendPossible: false`, never post-spend). */
+	preSpendUnavailable?: true;
+	/** Canonical Borg `CONFIRMED_UNAVAILABLE` reason paired with `preSpendUnavailable: true`. */
+	unavailableReason?: string;
 	state: SettlementState;
 }

@@ -18,7 +18,15 @@ import {
 	telemetrySessionId,
 } from "@oh-my-pi/pi-agent-core";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
-import type { Api, AssistantMessageEvent, ImageContent, Model, ServiceTierByFamily, ToolCall, Usage } from "@oh-my-pi/pi-ai";
+import type {
+	Api,
+	AssistantMessageEvent,
+	ImageContent,
+	Model,
+	ServiceTierByFamily,
+	ToolCall,
+	Usage,
+} from "@oh-my-pi/pi-ai";
 import { SERVICE_TIER_FAMILIES } from "@oh-my-pi/pi-ai/types";
 import { isCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { isFireworksUltraFastRoute } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
@@ -201,9 +209,14 @@ import {
 } from "./model-approval";
 import { authorizedSelector, managedGateOf } from "./managed/authorization";
 import { runHostExecAntigravitySubprocess } from "./managed/host-exec-runner";
-import { ManagedRoutingError } from "./managed/policy";
+import { isManagedRoutingError, ManagedRoutingError } from "./managed/policy";
 import { adoptManagedRoot, managedRootById, type ManagedRootSnapshot, managedRootSnapshot } from "./managed/roots";
-import type { ManagedAuthorization, ManagedRouteAuthorization, ManagedServedEvidence } from "./managed/types";
+import {
+	canonicalReviewUnavailableReason,
+	type ManagedAuthorization,
+	type ManagedRouteAuthorization,
+	type ManagedServedEvidence,
+} from "./managed/types";
 import { assembleYieldResult, endsRunOnYield, yieldItem } from "./yield-sections";
 import {
 	cfgTaskPrewalk,
@@ -5608,8 +5621,71 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
  * read from `options.settings`; a call without settings runs here.
  */
 export async function runSubprocess(options: ExecutorOptions): Promise<SingleResult> {
-	if (options.managedAuthorization?.kind === "route" && options.managedAuthorization.harness === "antigravity") {
-		return runHostExecAntigravitySubprocess(options);
+	while (options.managedAuthorization?.kind === "route" && options.managedAuthorization.harness === "antigravity") {
+		const result = await runHostExecAntigravitySubprocess(options);
+		const auth = options.managedAuthorization;
+		const hasAnyUsage =
+			result.requests > 0 ||
+			(result.usage !== undefined &&
+				(result.usage.input > 0 ||
+					result.usage.output > 0 ||
+					result.usage.cacheRead > 0 ||
+					result.usage.cacheWrite > 0 ||
+					result.usage.totalTokens > 0));
+		const confirmedReason =
+			auth.protocol === 2 &&
+			auth.reviewRetry !== undefined &&
+			options.replaceRejected &&
+			!options.signal?.aborted &&
+			result.exitCode !== 0 &&
+			!result.aborted &&
+			!result.unconfirmed &&
+			!result.unverified &&
+			!hasAnyUsage &&
+			!result.hostExecDiffs?.length &&
+			!result.managedEvidence?.served &&
+			result.managedEvidence?.preSpendUnavailable === true
+				? canonicalReviewUnavailableReason(result.managedEvidence.unavailableReason)
+				: undefined;
+		if (!confirmedReason || !options.replaceRejected) {
+			return result;
+		}
+		const stop = options.signal ?? new AbortController().signal;
+		let next: ManagedRouteAuthorization;
+		try {
+			stop.throwIfAborted();
+			next = await options.replaceRejected(
+				options.id,
+				result.managedEvidence?.sessionId ?? "",
+				confirmedReason,
+				stop,
+			);
+			stop.throwIfAborted();
+		} catch (error) {
+			if (isManagedRoutingError(error)) {
+				return result;
+			}
+			throw error;
+		}
+		if (
+			next.protocol !== 2 ||
+			next.call !== auth.call ||
+			next.item !== auth.item ||
+			next.root !== auth.root ||
+			next.attempt <= auth.attempt ||
+			next.agent !== auth.agent ||
+			next.retry !== undefined
+		) {
+			throw new ManagedRoutingError("Invalid managed review attempt transition.");
+		}
+		options = {
+			...options,
+			managedAuthorization: next,
+			modelOverride: [authorizedSelector(next)],
+		};
+		if (next.harness !== "antigravity") {
+			break;
+		}
 	}
 	// A server-scoped manager view never leaves its thread: the run carries the process manager plus the scope as data.
 	if (options.mcpManager) {
@@ -6790,7 +6866,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// agent has wake turns left to answer held messages in.
 			if (options.keepAlive !== false) releaseIrcWakes = session.holdIrcWakes();
 			const gate = managedGateOf(session);
-			if (gate?.grant?.kind === "route" && gate.grant.retry && options.replaceRejected) {
+			if (gate?.grant?.kind === "route" && (gate.grant.retry || gate.grant.reviewRetry) && options.replaceRejected) {
 				session.agent.replaceRejectedRequest = async (message, signal) => {
 					const denied = await gate.takeRejection(message);
 					const current = gate.grant;
@@ -6804,7 +6880,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					)
 						return false;
 					if (
-						!current.retry ||
+						(!current.retry && !current.reviewRetry) ||
+						(current.reviewRetry && !canonicalReviewUnavailableReason(denied.kind)) ||
 						!options.replaceRejected ||
 						progress.toolCount ||
 						session.agent.hasQueuedMessages()
