@@ -56,6 +56,9 @@ export interface UsageAmount {
 	unit: UsageUnit;
 }
 
+/** `UsageScope.tier` of a budget that meters only media (image, speech, video…) requests; it never gates chat. */
+export const MEDIA_USAGE_TIER = "media";
+
 /** Scope metadata describing what the limit applies to. */
 export interface UsageScope {
 	provider: Provider;

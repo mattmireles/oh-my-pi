@@ -1056,6 +1056,7 @@ export function buildExecutorOptions(
 		parentTelemetry: session.getTelemetry?.(),
 		parentAgentId: session.getAgentId?.() ?? MAIN_AGENT_ID,
 		rootSessionId: spawnRootSessionId(session),
+		ownerKey: session.getOwnerKey?.(),
 		parentSessionKey: session.getAgentSession?.()?.instanceKey,
 		parentSessionId: owningSessionId(session),
 		parentPromptCacheKey: session.getPromptCacheKey?.(),

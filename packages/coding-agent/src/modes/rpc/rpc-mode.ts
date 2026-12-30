@@ -28,6 +28,7 @@ import {
 } from "@oh-my-pi/pi-catalog/fireworks-ultrafast";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { $env, isAmbientKeyLockEnv, isRecord, logger, Snowflake, stringifyJsonLine, toError } from "@oh-my-pi/pi-utils";
+import { modelPresetsState } from "../../config/model-presets";
 import { COMPUTER_PRELUDE } from "../../eval/mentionable-preludes";
 import {
 	type ExtensionAskDialogQuestion,
@@ -76,6 +77,7 @@ import {
 	PromptNotStreamingError,
 	SessionBusyError,
 } from "../../session/agent-session";
+import { computeSessionContextCategories } from "../../session/context-view";
 import type { AgentSessionHandle } from "../../session/agent-session-handle";
 import { agentMesh } from "../../irc/mesh";
 import { disposeLocalMcpHost } from "../../mcp/host/local";
@@ -3299,6 +3301,8 @@ async function serveRpcSessionFlow(
 								examples: tool.examples,
 							})),
 					contextUsage: session.getContextUsage(),
+					modelPresets: modelPresetsState(session.settings),
+					compactionBoundaries: session.compactionBoundaries,
 					goal: session.getGoalModeState() ?? null,
 					managedRouting: managedRootById(session.sessionId)?.protocol,
 					writePolicy: session.writePolicy,
@@ -3735,6 +3739,18 @@ async function serveRpcSessionFlow(
 				await session.hydratePersistedSubagents();
 				const stats = session.getSessionStats();
 				return success(id, "get_session_stats", stats);
+			}
+
+			case "get_context_breakdown": {
+				const breakdown = computeSessionContextCategories(session);
+				if (!breakdown) {
+					return error(
+						id,
+						"get_context_breakdown",
+						"Context usage is unavailable: no model is selected or its context window is unknown",
+					);
+				}
+				return success(id, "get_context_breakdown", breakdown);
 			}
 
 			case "get_session_lease": {
