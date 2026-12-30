@@ -1486,6 +1486,12 @@ export class SessionManager {
 	#artifactManager: ArtifactManager | null = null;
 	#artifactManagerLocalRoot: string | null = null;
 	#adoptedArtifactManager: ArtifactManagerApi | null = null;
+	/**
+	 * Late-bound getter for the session's automatic tool-output sanitizer.
+	 * Kept on this `SessionManager` instance only (never on the shared
+	 * {@link ArtifactManager} or serialized into session entries).
+	 */
+	#getToolOutputSanitizer: (() => ((text: string) => string) | undefined) | undefined;
 
 	#suppressBreadcrumb = false;
 	/**
@@ -4539,11 +4545,37 @@ export class SessionManager {
 		return await this.#artifactManagerForSession().allocatePath();
 	}
 
+	/**
+	 * Install the session-local, late-bound getter for automatic tool-output sanitization.
+	 * Applied by {@link saveArtifact} and exposed via {@link sanitizeToolOutput} without
+	 * mutating the shared {@link ArtifactManager}.
+	 */
+	setToolOutputSanitizer(get: (() => ((text: string) => string) | undefined) | undefined): void {
+		this.#getToolOutputSanitizer = get;
+	}
+
+	/**
+	 * The sanitizer currently installed by {@link setToolOutputSanitizer}, read per call. `undefined`
+	 * when none is installed or it reports nothing to redact, so callers keep unbuffered sink paths.
+	 */
+	getToolOutputSanitizer(): ((text: string) => string) | undefined {
+		return this.#getToolOutputSanitizer?.();
+	}
+
+	/**
+	 * Sanitize automatic tool-output text with this session's installed sanitizer, if any.
+	 * Returns `text` unchanged when no sanitizer is configured.
+	 */
+	sanitizeToolOutput(text: string): string {
+		const sanitizer = this.#getToolOutputSanitizer?.();
+		return sanitizer ? sanitizer(text) : text;
+	}
+
 	/** Save `content` as a spill read back at `spillUrl(id)`; undefined once released. */
 	async saveArtifact(content: string): Promise<string | undefined> {
 		using _writer = this.#moveWriter.enter();
 		if (this.#released) return undefined;
-		return await this.#artifactManagerForSession().save(content);
+		return await this.#artifactManagerForSession().save(this.sanitizeToolOutput(content));
 	}
 
 	async getArtifactPath(id: string): Promise<string | null> {

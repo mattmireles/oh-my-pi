@@ -199,6 +199,7 @@ describe("inline click-to-focus geometry", () => {
 			commands: new Map(),
 			flags: new Map(),
 			shortcuts: new Map(),
+			toolOutputSanitizers: [],
 		};
 	}
 

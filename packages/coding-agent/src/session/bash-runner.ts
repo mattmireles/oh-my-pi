@@ -134,6 +134,9 @@ export class BashRunner {
 							?.definition.shellEnv?.({ command, cwd, env: { ...this.#host.settings.getShellConfig().env } })
 					: undefined;
 
+			// The session's composed tool-output sanitizer (OMP obfuscation, then extensions) reaches the
+			// shell's spills (sink and minimized original) too; undefined keeps the unbuffered path.
+			const toolOutputSanitizer = this.#host.sessionManager.getToolOutputSanitizer();
 			let result: BashResult;
 			const spills: string[] = [];
 			try {
@@ -147,7 +150,9 @@ export class BashRunner {
 					cwd,
 					timeout: clampTimeout("bash", undefined, cfgToolsMaxTimeout.get(this.#host.settings)) * 1000,
 					allocateArtifact: () => this.#claimSpill(target, spills),
-					onMinimizedSave: originalText => this.#saveOriginalArtifact(target, originalText),
+					sanitizeOutput: toolOutputSanitizer,
+					onMinimizedSave: originalText =>
+						this.#saveOriginalArtifact(target, toolOutputSanitizer?.(originalText) ?? originalText),
 					env: {
 						...shellEnv,
 						...sessionShellEnv({ id: target.sessionId, file: this.#host.sessionManager.getSessionFile() }),

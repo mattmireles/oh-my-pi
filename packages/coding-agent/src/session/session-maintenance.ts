@@ -1451,7 +1451,10 @@ export class SessionMaintenance {
 			}
 			if (reservedArtifact.path && reservedArtifact.id) {
 				try {
-					await writeArtifact(reservedArtifact.path, this.#shakeArtifactText(plan.artifactRegions));
+					await writeArtifact(
+						reservedArtifact.path,
+						this.#host.sessionManager.sanitizeToolOutput(this.#shakeArtifactText(plan.artifactRegions)),
+					);
 					reservationFilled = true;
 				} catch {
 					if (opts.requireArtifact) throw new Error("shake could not save a recovery artifact");
@@ -5246,9 +5249,7 @@ export class SessionMaintenance {
 						// summary requests in parallel (chatgpt-codex review on
 						// #3751).
 						completeImpl: async (requestModel, requestContext, requestOptions) => {
-							const fireworksUltraFast = isFireworksUltraFastRoute(requestModel)
-								? fwScope?.permit()
-								: undefined;
+							const fireworksUltraFast = isFireworksUltraFastRoute(requestModel) ? fwScope?.permit() : undefined;
 							const stream = await this.#host.sideStreamFn(requestModel, requestContext, {
 								...requestOptions,
 								...(fireworksUltraFast ? { fireworksUltraFast } : {}),

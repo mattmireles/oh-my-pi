@@ -60,6 +60,7 @@ import type {
 	SourceInfo,
 	TodoBackendDefinition,
 	ToolDefinition,
+	ToolOutputSanitizer,
 	ToolInfo,
 	TranscriptPresenter,
 } from "./types";
@@ -379,6 +380,15 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 		this.extension.assistantTextRenderers.push(renderer);
 	}
 
+	registerToolOutputSanitizer(sanitizer: ToolOutputSanitizer): void {
+		if (typeof sanitizer !== "function") {
+			throw new TypeError(
+				`registerToolOutputSanitizer expects a function, got ${typeof sanitizer} (extension ${this.extension.path})`,
+			);
+		}
+		this.extension.toolOutputSanitizers.push(sanitizer);
+	}
+
 	registerTranscriptPresenter(presenter: TranscriptPresenter): () => void {
 		if (typeof presenter !== "function") {
 			throw new TypeError(
@@ -556,6 +566,7 @@ function createExtension(extensionPath: string, resolvedPath: string): Extension
 		toolRegistrationListeners: new Set(),
 		assistantThinkingRenderers: [],
 		assistantTextRenderers: [],
+		toolOutputSanitizers: [],
 		transcriptPresenters: [],
 		linkSchemes: [],
 		fileWriteFallbackHandlers: [],

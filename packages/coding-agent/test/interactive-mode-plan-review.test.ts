@@ -134,6 +134,7 @@ function planReviewExtension(
 		commands: new Map(),
 		flags: new Map(),
 		shortcuts: new Map(),
+		toolOutputSanitizers: [],
 	};
 }
 

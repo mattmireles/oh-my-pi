@@ -1229,7 +1229,13 @@ type PromptDispatchOutcome = { sessionClaimed: boolean };
 
 type CustomPromptOptions = Pick<
 	PromptOptions,
-	"streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "onPromptQueued" | "followUps" | "throwOnDrop" | "admission"
+	| "streamingBehavior"
+	| "toolChoice"
+	| "onPromptAdmitted"
+	| "onPromptQueued"
+	| "followUps"
+	| "throwOnDrop"
+	| "admission"
 > & {
 	/** What the user typed, when the message rewrites it: magic keywords apply from this text. */
 	keywordSource?: string;
@@ -3455,7 +3461,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// the next request so the continuation runs in the destination checkout.
 			const pendingSwitch = takePendingWorktreeSwitch(this.sessionManager);
 			if (signal?.aborted) {
-				if (pendingSwitch) await this.#reportWorktreeSwitchFailure("The turn was cancelled before the worktree switch landed.");
+				if (pendingSwitch)
+					await this.#reportWorktreeSwitchFailure("The turn was cancelled before the worktree switch landed.");
 				return;
 			}
 			if (pendingSwitch) await this.#performWorktreeSwitch(pendingSwitch);
@@ -5477,12 +5484,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	async #formatAsyncResultForFollowUp(result: string, meta?: OutputMeta): Promise<string> {
-		if (result.length <= ASYNC_INLINE_RESULT_MAX_CHARS) {
-			return result;
+		const sanitized = this.sessionManager.sanitizeToolOutput(result);
+		if (sanitized.length <= ASYNC_INLINE_RESULT_MAX_CHARS) {
+			return sanitized;
 		}
 		// Strip the already-rendered source notice before taking the smaller preview,
 		// then retain its capture warning once even when the original footer is elided.
-		const body = meta?.artifactError ? stripOutputNotice(result, meta).trimEnd() : result;
+		const body = meta?.artifactError ? stripOutputNotice(sanitized, meta).trimEnd() : sanitized;
 		const preview = `${body.slice(0, ASYNC_PREVIEW_MAX_CHARS)}\n\n[Output truncated. Showing first ${ASYNC_PREVIEW_MAX_CHARS.toLocaleString()} characters.]`;
 		if (meta?.artifactError) return `${preview}\n[${formatArtifactErrorNotice(meta.artifactError)}]`;
 		// The producing tool's output sink already mirrored the raw stream to an
@@ -5492,16 +5500,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const rawArtifactId =
 			meta?.truncation?.artifactId ?? meta?.limits?.columnTruncated?.artifactId ?? meta?.minimized?.artifactId;
 		if (rawArtifactId) {
-			const headTail = truncateMiddle(result, {
+			const headTail = truncateMiddle(sanitized, {
 				maxBytes: ASYNC_PREVIEW_MAX_CHARS,
 				maxHeadBytes: ASYNC_PREVIEW_MAX_CHARS - ASYNC_PREVIEW_TAIL_CHARS,
 			}).content;
 			return `${headTail}\nFull output: ${spillUrl(rawArtifactId)}`;
 		}
 		try {
-			const { path: artifactPath, id: artifactId } = await this.sessionManager.allocateArtifactPath();
-			if (artifactPath && artifactId) {
-				await writeArtifact(artifactPath, result);
+			const artifactId = await this.sessionManager.saveArtifact(sanitized);
+			if (artifactId) {
 				return `${preview}\nFull output: ${spillUrl(artifactId)}`;
 			}
 		} catch (error) {
@@ -13008,7 +13015,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const missingReason = refreshFailure
 				? `could not refresh the ${model.provider} login`
 				: `no credential for ${model.provider}`;
-			if (!startedOnFireworks && !apiKey && !(await this.#recovery.applyMissingCredentialFallback(setupSignal, missingReason))) {
+			if (
+				!startedOnFireworks &&
+				!apiKey &&
+				!(await this.#recovery.applyMissingCredentialFallback(setupSignal, missingReason))
+			) {
 				if (setupSignal.aborted) return false;
 				if (refreshFailure) {
 					const cause =
@@ -16817,7 +16828,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (!result.ok) {
 			if (result.rollbackFailed) {
 				this.agent.abort("Worktree switch rollback failed");
-				await this.#reportWorktreeSwitchFailure(`Worktree switch failed and rollback did not complete. ${result.message}`);
+				await this.#reportWorktreeSwitchFailure(
+					`Worktree switch failed and rollback did not complete. ${result.message}`,
+				);
 			} else {
 				await this.#reportWorktreeSwitchFailure(`Worktree switch failed: ${result.message}`);
 			}
@@ -16827,7 +16840,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const repo = vcs.git(result.cwd);
 		const branch = repo ? await repo.currentBranch().catch(() => undefined) : undefined;
 		const head = repo ? await repo.headSha().catch(() => undefined) : undefined;
-		const outcome = request.created ? "A fresh clean worktree was created from HEAD." : "Existing registered worktree.";
+		const outcome = request.created
+			? "A fresh clean worktree was created from HEAD."
+			: "Existing registered worktree.";
 		await this.sendCustomMessage({
 			customType: "worktree-switch",
 			content: `Switched to ${result.cwd}${branch ? ` on branch ${branch}` : " (detached HEAD)"} at ${head ? head.slice(0, 12) : "unknown commit"}. ${outcome} Continue the user's request in this checkout.`,

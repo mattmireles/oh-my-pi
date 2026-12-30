@@ -665,6 +665,12 @@ type ExtensionReloader = () => Promise<
 	() => Promise<{ extensions: Extension[]; errors: ExtensionReloadResult["errors"] }>
 >;
 
+/**
+ * Stand-in for tool output that a registered sanitizer failed on. Written instead of the raw
+ * text, so a failing sanitizer never lets the original reach a spill artifact.
+ */
+export const TOOL_OUTPUT_WITHHELD = "[tool output withheld: a tool output sanitizer failed]";
+
 export class ExtensionRunner {
 	#uiContext: ExtensionHostUIContext;
 	#ownedUi = new Map<string, ExtensionUIContext>();
@@ -1828,6 +1834,52 @@ export class ExtensionRunner {
 	#drawingExtensions(): Extension[] {
 		const parent = this.#suspensionParent;
 		return parent ? this.extensions.filter(ext => !parent.isExtensionSuspended(ext.resolvedPath)) : this.extensions;
+	}
+
+	/** True when any loaded extension registered a tool output sanitizer. */
+	hasToolOutputSanitizers(): boolean {
+		return this.getLoadedExtensions().some(ext => ext.toolOutputSanitizers.length > 0);
+	}
+
+	/**
+	 * The tool output sanitize function, or `undefined` when no loaded extension registered one, so
+	 * default paths (streaming, unbuffered sinks) stay untouched. Read per call, so it tracks reloads.
+	 */
+	toolOutputSanitizer(): ((text: string) => string) | undefined {
+		return this.hasToolOutputSanitizers() ? this.#sanitizeToolOutputFn : undefined;
+	}
+
+	readonly #sanitizeToolOutputFn = (text: string): string => this.sanitizeToolOutput(text);
+
+	/**
+	 * Run automatic tool output text through every loaded extension's sanitizers, in load order.
+	 * Not hidden by suspension: redaction is a safety boundary. Fails closed: when a sanitizer
+	 * throws or returns a non-string, the whole text is replaced by {@link TOOL_OUTPUT_WITHHELD}
+	 * and the failure is reported without the exception message, so raw text is never returned.
+	 */
+	sanitizeToolOutput(text: string): string {
+		let out = text;
+		// The loaded list, not `this.extensions`: suspension splices the latter down to the active set.
+		for (const ext of this.getLoadedExtensions()) {
+			for (const sanitizer of ext.toolOutputSanitizers) {
+				let next: unknown;
+				try {
+					next = sanitizer(out);
+				} catch {
+					next = undefined;
+				}
+				if (typeof next !== "string") {
+					this.emitError({
+						extensionPath: ext.path,
+						event: "tool_output_sanitizer",
+						error: "tool output sanitizer threw or returned a non-string; output withheld",
+					});
+					return TOOL_OUTPUT_WITHHELD;
+				}
+				out = next;
+			}
+		}
+		return out;
 	}
 
 	/** Registered assistant text renderers; none while `extensionRenderers.assistantText` is off. */

@@ -55,6 +55,8 @@ describe("startup-deferred extensions", () => {
 			extension("message-renderer.ts", `pi.registerMessageRenderer("demo-message", () => undefined);`),
 			extension("text-renderer.ts", `pi.registerAssistantTextRenderer(() => undefined);`),
 			extension("thinking-renderer.ts", `pi.registerAssistantThinkingRenderer(() => undefined);`),
+			// The first spill write (possibly before the first frame) must already be redacted.
+			extension("sanitizer.ts", `pi.registerToolOutputSanitizer(text => text);`),
 		];
 		// A resumed session's list goes to the selected todo backend as soon as the session starts.
 		const todoBackend = extension("todo-backend.ts", `pi.registerTodoBackend({ id: "demo", replace() {} });`);
@@ -82,6 +84,26 @@ describe("startup-deferred extensions", () => {
 			eager: [toolOnly, withShortcut, ...drawing, neverLoaded],
 			deferred: [todoBackend],
 		});
+	});
+
+	it("keeps a sanitizer source eager even under a stale v3 verdict that predates the sanitizer count", async () => {
+		const storage = await AgentStorage.open(kit.dir.join("agent.db"));
+		const sanitizer = extension("sanitizer.ts", `pi.registerToolOutputSanitizer(text => text);`);
+		const { size, mtimeMs } = fs.statSync(sanitizer);
+		const expiresAtSec = Math.floor(Date.now() / 1000) + 3600;
+		// What the v3 engine recorded for this unchanged file: it did not count sanitizers, so it said deferrable.
+		storage.setCache(
+			`extension_startup:v3:${sanitizer}`,
+			JSON.stringify({ fingerprint: `${size}:${mtimeMs}`, deferrable: true, todoBackends: [] }),
+			expiresAtSec,
+		);
+		const partition = () => partitionStartupExtensions(storage, [sanitizer], kit.dir.path(), "native");
+		expect(await partition()).toEqual({ eager: [sanitizer], deferred: [] });
+
+		const loaded = await loadExtensions([sanitizer], kit.dir.path());
+		expect(loaded.errors).toEqual([]);
+		await recordStartupVerdicts(storage, loaded.extensions);
+		expect(await partition()).toEqual({ eager: [sanitizer], deferred: [] });
 	});
 
 	it("binds a deferred extension into the live session and replays session_start to it alone", async () => {

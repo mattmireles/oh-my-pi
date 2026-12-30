@@ -794,8 +794,24 @@ export async function enforceInlineByteCap(text: string, options: InlineByteCapO
 	return composed;
 }
 
-/** Write `text` to a new session output artifact and return its id; undefined when none can be allocated or written. */
-export async function saveOutputArtifact(session: ToolSession, text: string): Promise<string | undefined> {
+/** Write already-allocated artifact file `path` with `text`, after the session's extension sanitizers (identity when none). */
+export async function writeOutputArtifactFile(session: ToolSession, path: string, text: string): Promise<void> {
+	await Bun.write(path, session.toolOutputSanitizer?.()?.(text) ?? text);
+}
+
+/**
+ * Write raw automatic text to a new session output artifact and return its id; undefined when none can be
+ * allocated or written. Extension sanitizers apply once, here, before the first write.
+ */
+export function saveOutputArtifact(session: ToolSession, text: string): Promise<string | undefined> {
+	return saveSanitizedOutputArtifact(session, session.toolOutputSanitizer?.()?.(text) ?? text);
+}
+
+/**
+ * As {@link saveOutputArtifact}, for text already through the session's secret boundary (bash's
+ * `toolSecrets.sanitizeText` runs the extension sanitizers too), so they do not run twice.
+ */
+export async function saveSanitizedOutputArtifact(session: ToolSession, text: string): Promise<string | undefined> {
 	try {
 		const alloc = await session.allocateOutputArtifact?.();
 		if (!alloc?.path || !alloc.id) return undefined;

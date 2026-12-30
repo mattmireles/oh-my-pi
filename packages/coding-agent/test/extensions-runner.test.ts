@@ -320,6 +320,7 @@ describe("ExtensionRunner", () => {
 			commands: new Map(),
 			flags: new Map(),
 			shortcuts: new Map(),
+			toolOutputSanitizers: [],
 		};
 	};
 

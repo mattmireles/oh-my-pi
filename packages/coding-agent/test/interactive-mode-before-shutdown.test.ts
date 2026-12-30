@@ -67,6 +67,7 @@ describe("InteractiveMode pre-quit extension gate", () => {
 		commands: new Map(),
 		flags: new Map(),
 		shortcuts: new Map(),
+		toolOutputSanitizers: [],
 	};
 	// The prompts run on the shell: keys reach them through the terminal.
 	const h = useModeHarness({

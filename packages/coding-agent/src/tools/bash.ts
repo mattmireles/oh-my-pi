@@ -74,7 +74,7 @@ import {
 } from "../internal-urls/url-filesystem";
 import { PipeTextSources, TextTap } from "../job-widgets";
 import bashDescription from "../prompts/tools/bash.md" with { type: "text" };
-import { enforceInlineByteCap, saveOutputArtifact } from "./streaming-output";
+import { enforceInlineByteCap, saveSanitizedOutputArtifact } from "./streaming-output";
 import { resolveCliEntryCmd } from "../subprocess/worker-client";
 import { quotePosixArgument } from "../utils/shell-quote";
 import type { ToolSession } from ".";
@@ -1534,7 +1534,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 				? undefined
 				: (full: string) =>
 						(!published?.length && result.artifactId) ||
-						saveOutputArtifact(this.session, sanitizeOutput?.(full) ?? full),
+						saveSanitizedOutputArtifact(this.session, sanitizeOutput?.(full) ?? full),
 		};
 
 		if (isTimeout) {
@@ -1881,7 +1881,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 								}
 							: undefined,
 						onMinimizedSave: originalText =>
-							saveOutputArtifact(this.session, sanitizeOutput?.(originalText) ?? originalText),
+							saveSanitizedOutputArtifact(this.session, sanitizeOutput?.(originalText) ?? originalText),
 						streams,
 						onStart: probe => {
 							pids = probe;
@@ -2527,7 +2527,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 								}
 							: undefined,
 					onMinimizedSave: originalText =>
-						saveOutputArtifact(this.session, sanitizeOutput?.(originalText) ?? originalText),
+						saveSanitizedOutputArtifact(this.session, sanitizeOutput?.(originalText) ?? originalText),
 				}).finally(() => {
 					commandSignal.end();
 					toolCommandFrames?.stop();

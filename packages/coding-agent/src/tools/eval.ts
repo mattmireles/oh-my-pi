@@ -637,6 +637,7 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 
 		const outputSink = new OutputSink({
 			allocateArtifact: session.allocateOutputArtifact,
+			sanitizeOutput: session.toolOutputSanitizer?.(),
 			...resolveOutputSinkWindows(session.settings),
 			artifactMaxBytes: resolveOutputSinkArtifactMaxBytes(session.settings),
 			maxColumns: resolveOutputMaxColumns(session.settings),

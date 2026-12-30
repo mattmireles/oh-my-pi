@@ -441,6 +441,12 @@ export interface ToolSession {
 	getArtifactManager?: () => ArtifactManagerApi | null;
 	/** Claim a spill id and file (`local://<id>.log`) for session-scoped truncated output. */
 	allocateOutputArtifact?: () => Promise<{ id?: string; path?: string }>;
+	/**
+	 * Late-bound extension tool-output sanitizer (see `ExtensionAPI.registerToolOutputSanitizer`). Returns
+	 * `undefined` when none are registered, so default paths stay unchanged. Automatic text must pass
+	 * through it before its first write to a spill.
+	 */
+	toolOutputSanitizer?: () => ((text: string) => string) | undefined;
 	/** Get session spawns */
 	getSessionSpawns: () => string | null;
 	/** Session-scoped agent definitions (user-tagged model pseudonyms) merged after discovered agents. */

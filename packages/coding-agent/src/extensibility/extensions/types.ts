@@ -2477,6 +2477,16 @@ export interface ExtensionAPI {
 	registerAssistantTextRenderer(renderer: AssistantTextRenderer): void;
 
 	/**
+	 * Rewrite automatic tool output text before it is first written to a spill artifact
+	 * (bash, eval, fetch, read, and the other spilling tools). Sanitizers run in load order,
+	 * after OMP's built-in secret obfuscation, and must be synchronous and return a string.
+	 * A sanitizer that throws or returns anything else withholds the whole output: the raw text
+	 * is never written, and the extension is reported through the error listeners without its
+	 * exception message. Register from the extension factory so it is active before the first write.
+	 */
+	registerToolOutputSanitizer(sanitizer: ToolOutputSanitizer): void;
+
+	/**
 	 * Choose how the main session's transcript blocks are drawn (see {@link TranscriptBlock}).
 	 * Presenters are asked in extension load order, the first answer other than `undefined` wins;
 	 * a suspended extension's presenter is skipped. One that throws or answers anything but a
@@ -2952,6 +2962,8 @@ export interface Extension {
 	toolRegistrationListeners?: Set<ToolRegistrationListener>;
 	assistantThinkingRenderers: AssistantThinkingRenderer[];
 	assistantTextRenderers: AssistantTextRenderer[];
+	/** Sanitizers registered with `registerToolOutputSanitizer`, in registration order. */
+	toolOutputSanitizers: ToolOutputSanitizer[];
 	/** Presenters registered with `registerTranscriptPresenter`, in registration order. */
 	transcriptPresenters: TranscriptPresenter[];
 	/** Link schemes claimed with `registerLinkScheme`, lowercase. */
@@ -2993,6 +3005,9 @@ export interface LoadExtensionsResult {
 // ============================================================================
 // Extension Error
 // ============================================================================
+
+/** Synchronous rewrite of automatic tool output text; see `ExtensionAPI.registerToolOutputSanitizer`. */
+export type ToolOutputSanitizer = (text: string) => string;
 
 export interface ExtensionError {
 	extensionPath: string;

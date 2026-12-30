@@ -5,10 +5,11 @@
  * Only a previous load can tell whether an extension's factory registers state
  * that must exist before the first frame: model providers (startup model
  * resolution), keyboard shortcuts (bound once at editor setup), composer shapes
- * (installed at UI init), file-mutation fallbacks (installed at runner init), or
- * custom message renderers, assistant reply renderers and link schemes (the
- * first frame replays the transcript with them, and the schemes reach the
- * markdown renderer at UI init), or the todo backend `todo.backend` selects
+ * (installed at UI init), file-mutation fallbacks (installed at runner init), tool output
+ * sanitizers (the first spill write must already be redacted), or custom message
+ * renderers, assistant reply renderers and link schemes (the first frame replays
+ * the transcript with them, and the schemes reach the markdown renderer at UI
+ * init), or the todo backend `todo.backend` selects
  * (a resumed session's list goes to it at `session_start`; an extension whose
  * backends are all unselected may defer). Each load records that verdict in agent.db,
  * keyed by the module's resolved path and fingerprinted by its size and mtime.
@@ -22,8 +23,8 @@ import { resolvePath } from "../utils";
 import type { Extension } from "./types";
 
 // Bumped whenever canBindAfterStartup counts a new registration, so verdicts recorded without it
-// are not trusted.
-const CACHE_PREFIX = "extension_startup:v3:";
+// are not trusted. v4: tool output sanitizers are counted, so v3 "deferrable" verdicts are stale.
+const CACHE_PREFIX = "extension_startup:v4:";
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 interface StartupVerdict {
@@ -81,6 +82,7 @@ export function canBindAfterStartup(extension: Extension): boolean {
 		extension.fileWriteFallbackHandlers.length === 0 &&
 		extension.fileDeleteFallbackHandlers.length === 0 &&
 		extension.assistantTextRenderers.length === 0 &&
+		extension.toolOutputSanitizers.length === 0 &&
 		extension.assistantThinkingRenderers.length === 0 &&
 		extension.linkSchemes.length === 0 &&
 		extension.messageRenderers.size === 0

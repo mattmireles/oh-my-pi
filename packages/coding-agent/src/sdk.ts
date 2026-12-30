@@ -3420,6 +3420,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					return {};
 				}
 			},
+			toolOutputSanitizer: () => composedToolOutputSanitizer(),
 			getArtifactManager: () => sessionManager.getArtifactManager(),
 			settings,
 			authStorage,
@@ -4673,9 +4674,47 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		 * details. Consumed once; cleared when delivery returns.
 		 */
 		let deliveringDetails: ToolDetailsRedaction | undefined;
+		// Present only when there are secrets to scrub or an extension tool-output sanitizer to run, so
+		// default sessions keep the unboxed paths (streaming, unbuffered sinks). Sanitizers are read per
+		// call; `sanitizeText` runs OMP's obfuscator first, then the extension sanitizers.
+		/**
+		 * Automatic tool-output redaction for this session: OMP obfuscation first (when outbound
+		 * obfuscation is on, or `forced` by placeholder substitution), then the extension sanitizers.
+		 * Redactors are idempotent, so already-redacted text comes back unchanged. Reads the
+		 * obfuscator and the runner per call, so reconfiguration takes effect immediately.
+		 */
+		const redactAutomaticOutput = (text: string, forced: boolean): string => {
+			const obfuscator = secrets.obfuscator;
+			let redacted = text;
+			if (obfuscator?.hasSecrets() && (forced || obfuscator.obfuscates())) {
+				redacted = obfuscator.withOutputRedaction(() => obfuscator.obfuscate(text));
+			}
+			return extensionRunner.toolOutputSanitizer()?.(redacted) ?? redacted;
+		};
+		const automaticOutputRedactor = (text: string): string => redactAutomaticOutput(text, false);
+		/**
+		 * The one tool-output sanitizer shared by every ToolSession, the session manager's spill gate and
+		 * the secret boundary. `undefined` when there is nothing to redact (no secrets and no extension
+		 * sanitizer), so default sinks keep their unbuffered paths.
+		 */
+		const composedToolOutputSanitizer = (): ((text: string) => string) | undefined =>
+			secrets.obfuscator?.hasSecrets() || extensionRunner.toolOutputSanitizer()
+				? automaticOutputRedactor
+				: undefined;
+		sessionManager.setToolOutputSanitizer(composedToolOutputSanitizer);
+
 		const toolSecretBoundary = (): ToolSecretBoundary | undefined => {
 			const obfuscator = secrets.obfuscator;
-			if (!obfuscator?.hasSecrets()) return undefined;
+			if (!obfuscator?.hasSecrets()) {
+				if (!extensionRunner.toolOutputSanitizer()) return undefined;
+				return {
+					prepareArguments: args => args,
+					sanitizeArguments: args => args,
+					transformResult: result => result,
+					deliverUpdate: (update, _toolName, deliver) => deliver(update),
+					sanitizeText: automaticOutputRedactor,
+				};
+			}
 			let redactOutput = obfuscator.obfuscates();
 			return {
 				prepareArguments: (args, toolName) => {
@@ -4699,8 +4738,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						deliveringDetails = undefined;
 					}
 				},
-				sanitizeText: text =>
-					redactOutput ? obfuscator.withOutputRedaction(() => obfuscator.obfuscate(text)) : text,
+				sanitizeText: text => redactAutomaticOutput(text, redactOutput),
 			};
 		};
 		const getSessionContext = () => ({

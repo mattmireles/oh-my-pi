@@ -22,7 +22,7 @@ import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { Settings } from "../config/settings";
 import type { ToolSession } from "../sdk";
 import { URL_SEARCH_DIR } from "../session/artifacts-dir-entries";
-import { DEFAULT_MAX_BYTES, truncateHead, truncateHeadBytes } from "./streaming-output";
+import { DEFAULT_MAX_BYTES, truncateHead, truncateHeadBytes, writeOutputArtifactFile } from "./streaming-output";
 import { webpExclusionForModel } from "../utils/image-input";
 import { formatDimensionNote, resizeImage } from "../utils/image-resize";
 import { resolveGitlabApiToken } from "../utils/gitlab";
@@ -583,7 +583,7 @@ async function persistReadUrlArtifact(
 ): Promise<{ id?: string; path?: string } | undefined> {
 	const artifact = await session.allocateOutputArtifact?.();
 	if (!artifact?.path) return undefined;
-	await Bun.write(artifact.path, output);
+	await writeOutputArtifactFile(session, artifact.path, output);
 	return artifact;
 }
 
