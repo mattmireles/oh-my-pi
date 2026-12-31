@@ -44,7 +44,7 @@ import type { RpcMessagesPage } from "./rpc-messages";
 import type { GoalModeState } from "../../goals/state";
 import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
 import type { RpcLoopState } from "./rpc-loop";
-import type { BtwHistoryRecord } from "../../session/btw-history";
+import type { SavedBtwRecord } from "../../session/btw-history";
 import type { WritePolicy } from "../../task/write-policy";
 import type { SessionDelegation } from "../../task/managed/policy";
 import type { RemoteChildImage } from "./remote-child";
@@ -1047,10 +1047,10 @@ export type RpcResponse =
 // ============================================================================
 
 /**
- * A BTW topic as sent to RPC hosts. The TUI-only `title` heading is never on the wire,
- * which keeps the released record shape: hosts show the topic's opening question.
+ * A BTW topic as sent to RPC hosts. The TUI-only `title` heading and thinking are never on the
+ * wire, which keeps the released record shape: hosts show the topic's opening question.
  */
-export type RpcBtwHistoryRecord = Omit<BtwHistoryRecord, "title">;
+export type RpcBtwHistoryRecord = SavedBtwRecord;
 
 /** Text appended to the running side question's latest answer. */
 export interface RpcBtwDeltaFrame {
